@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Runs OrcaSlicer's own slice_mesh() or slice_mesh_ex() on a job from the conformance tool and prints the contours or
-// regions. Never shipped.
+// Runs OrcaSlicer's own slice_mesh(), slice_mesh_ex(), or that and then detect_surfaces_type(), on a job from the
+// conformance tool, and prints the contours, regions or surfaces. Never shipped.
 
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +9,7 @@
 #include <oneapi/tbb/global_control.h>
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/TriangleMeshSlicer.hpp"
+#include "surfaces.hpp"
 
 using namespace Slic3r;
 
@@ -44,6 +45,7 @@ int main(int argc, char **argv)
 
     auto header   = read<uint32_t>(file, 5);
     auto lengths  = read<double>(file, 3);
+    auto surfaces = read<double>(file, 6);
     auto matrix   = read<double>(file, 12);
     auto vertices = read<float>(file, 3 * header[0]);
     auto indices  = read<int32_t>(file, 3 * header[1]);
@@ -73,7 +75,15 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    for (const ExPolygons &layer : slice_mesh_ex(mesh, heights, params)) {
+    std::vector<ExPolygons> layers = slice_mesh_ex(mesh, heights, params);
+
+    if (header[4] == 2) {
+        print_surfaces(layers, { surfaces[0], surfaces[1], int(surfaces[2]), surfaces[3] != 0, surfaces[4] != 0,
+                                 int(surfaces[5]) }, "layer\n");
+        return 0;
+    }
+
+    for (const ExPolygons &layer : layers) {
         printf("layer\n");
         for (const ExPolygon &region : layer) {
             print("contour", region.contour);

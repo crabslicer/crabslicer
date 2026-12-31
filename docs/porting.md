@@ -37,11 +37,18 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 |---|---|---|
 | Contours from a mesh | `slice_mesh` | Done |
 | Regions with holes from contours | `slice_mesh_ex`, Clipper, part of `ClipperUtils` | Done |
-| Top and bottom surfaces | `slice_mesh_slabs` | Next |
-| Classic walls | `PerimeterGenerator` | |
+| Top, bottom and bridge surfaces | `PrintObject::detect_surfaces_type` | Done, but for what is listed below |
+| Classic walls | `PerimeterGenerator` | Next |
 | Infill | `Fill` | |
 | G-code | `GCode`, `GCodeWriter` | |
 | Supports, Arachne, seams, multi-material | | |
+
+Left out of the surfaces so far:
+
+- **Several materials.** Tops and bottoms where one material meets another (`interface_shells`).
+- **Counterbore holes** that are bridged or filled, which needs walls first.
+- **Cutting the areas to fill** to the new surfaces, which also needs walls.
+- **The order of a layer's islands**, by distance. The surfaces come in the order of the regions they are found in.
 
 ## Ported tests
 
@@ -50,4 +57,6 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 | `fff_print/test_trianglemesh.cpp`, slice behavior | `crates/slicing/tests/slice_mesh.rs` | |
 | `libslic3r/test_clipper_utils.cpp` | `crates/clipper/tests/clipper.rs` | Ordering a tree's contours by distance |
 | `libslic3r/test_clipper_offset.cpp` | `crates/clipper/tests/clipper.rs` | A different offset for each side (`variable_offset`) |
-| `libslic3r/test_stl.cpp` | `crates/mesh-io/tests/read.rs` | |
+| `libslic3r/test_stl.cpp` | `crates/mesh/tests/read.rs` | |
+
+OrcaSlicer has no test of its own for the surfaces, so `crates/slicing/tests/surfaces.rs` is new.

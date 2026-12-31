@@ -15,6 +15,15 @@ export interface Sliced {
   size: [number, number, number];
   triangles: number;
   milliseconds: number;
+  /** The solid areas of each layer. */
+  regions: Outlines;
+  /** The same areas, split by what is above and below them. */
+  surfaces: Outlines;
+  /** For each outline of the surfaces, a number in SURFACE_KINDS. */
+  surfaceKinds: Uint8Array<ArrayBuffer>;
+}
+
+export interface Outlines {
   /** x and y in millimetres, in turn, of every outline of every layer. Holes run clockwise. */
   points: Float32Array<ArrayBuffer>;
   /** For each outline, the number of the first point after it. */
@@ -23,8 +32,18 @@ export interface Sliced {
   layerEnds: Uint32Array<ArrayBuffer>;
 }
 
+export const SURFACE_KINDS = ['internal', 'top', 'bottom', 'bridge'] as const;
+export type SurfaceKind = (typeof SURFACE_KINDS)[number];
+
+/** The numbers of a layer's outlines. */
+export function outlinesOf({ layerEnds }: Outlines, layer: number): number[] {
+  const start = layer ? layerEnds[layer - 1] : 0;
+
+  return Array.from({ length: layerEnds[layer] - start }, (_, index) => start + index);
+}
+
 /** In mm², and negative for a hole. */
-export function outlineArea({ points, outlineEnds }: Sliced, outline: number): number {
+export function outlineArea({ points, outlineEnds }: Outlines, outline: number): number {
   const start = outline ? outlineEnds[outline - 1] : 0;
   const end = outlineEnds[outline];
   let doubled = 0;

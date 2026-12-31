@@ -2,20 +2,24 @@
 // Ported from OrcaSlicer 2.4.2: TriangleMeshSlicer.cpp (slice_mesh, slice_mesh_ex and what they call).
 
 //! Cuts a mesh with horizontal planes, joins the cuts into closed contours, and those into solid regions with holes.
+//! Then finds which parts of each layer are a top or a bottom of the model.
 
 mod closest;
 mod facet;
 mod loops;
 mod regions;
+mod surfaces;
 
 use std::fmt;
 
+use crabslicer_clipper::ClipError;
 use crabslicer_geometry::{Polygon, Scale};
 use crabslicer_mesh::{Transform, TriangleMesh, face_edge_ids};
 
 use facet::Segment;
 
 pub use regions::{RegionParams, slice_regions};
+pub use surfaces::{Surface, SurfaceKind, SurfaceParams, find_surfaces};
 
 /// How the contours of a layer are treated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,6 +82,15 @@ impl fmt::Display for SliceError {
 }
 
 impl std::error::Error for SliceError {}
+
+impl From<ClipError> for SliceError {
+    fn from(error: ClipError) -> Self {
+        match error {
+            ClipError::Failed => SliceError::Unresolved,
+            ClipError::OutOfRange => SliceError::OutOfRange,
+        }
+    }
+}
 
 /// The contours of `mesh` at each of `heights` (millimetres, ascending).
 ///

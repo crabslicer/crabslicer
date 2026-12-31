@@ -13,7 +13,6 @@ crabslicer-clipper = { path = "crates/clipper" }
 crabslicer-geometry = { path = "crates/geometry" }
 crabslicer-mesh = { path = "crates/mesh" }
 crabslicer-slicing = { path = "crates/slicing", default-features = false }
-mesh-io = { path = "crates/mesh-io" }
 
 [profile.release]
 debug = 1

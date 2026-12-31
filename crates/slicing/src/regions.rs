@@ -57,10 +57,7 @@ pub fn slice_regions(
             return Err(SliceError::Cancelled);
         }
 
-        make_regions(&contours, params, params.slice.mode_of(layer)).map_err(|error| match error {
-            ClipError::Failed => SliceError::Unresolved,
-            ClipError::OutOfRange => SliceError::OutOfRange,
-        })
+        Ok(make_regions(&contours, params, params.slice.mode_of(layer))?)
     })
 }
 

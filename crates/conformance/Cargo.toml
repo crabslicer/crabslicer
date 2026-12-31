@@ -16,4 +16,3 @@ crabslicer-clipper.workspace = true
 crabslicer-geometry.workspace = true
 crabslicer-mesh.workspace = true
 crabslicer-slicing.workspace = true
-mesh-io.workspace = true

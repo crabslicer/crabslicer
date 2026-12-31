@@ -2,8 +2,8 @@
 // Ported from OrcaSlicer 2.4.2: tests/libslic3r/test_clipper_utils.cpp and test_clipper_offset.cpp.
 
 use crabslicer_clipper::{
-    ClipError, Clipper, Corner, FillRule, Operation, Role, clip, clip_to_regions, cut_paths, offset, offset_to_regions,
-    offset_twice, simplify, unite,
+    ClipError, Clipper, Corner, FillRule, Operation, Role, clip, clip_to_regions, cut_paths, offset, offset_contours,
+    offset_one_to_regions, offset_to_regions, offset_twice, simplify, unite,
 };
 use crabslicer_geometry::{Point, Polygon, Region, path_length};
 
@@ -352,4 +352,22 @@ fn areas_of_random_polygons_add_up() {
             assert!(only_a > -slack && only_a < one + slack, "round {round}: {only_a} {one}");
         }
     }
+}
+
+#[test]
+fn offsets_contours_without_uniting_them() {
+    let far = |x| polygon([(x, 0), (x + 100, 0), (x + 100, 100), (x, 100)]);
+    let grown = offset_contours(&[far(0), far(110)], 10.0, Corner::Miter(3.0)).unwrap();
+
+    // They overlap by 10 now, but there are still two.
+    assert_eq!(grown.iter().map(|contour| contour.area()).collect::<Vec<_>>(), [14_400.0, 14_400.0]);
+}
+
+#[test]
+fn offsets_one_region_with_its_hole() {
+    let region = square_with_hole();
+    let grown = offset_one_to_regions(&region, 5.0, Corner::default()).unwrap();
+
+    assert_eq!(grown, offset_to_regions(std::slice::from_ref(&region), 5.0, Corner::default()).unwrap());
+    assert_eq!(offset_one_to_regions(&region, -1000.0, Corner::default()).unwrap(), []);
 }

@@ -17,4 +17,3 @@ crabslicer-mesh.workspace = true
 rayon = { version = "1.12", optional = true }
 
 [dev-dependencies]
-mesh-io.workspace = true

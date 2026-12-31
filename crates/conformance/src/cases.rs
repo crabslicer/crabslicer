@@ -3,7 +3,7 @@
 //! What each model is tried with: ordinary layers, planes exactly on its flat faces, turned, and broken.
 
 use crabslicer_mesh::{Transform, TriangleMesh};
-use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode};
+use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
 
 pub struct Case {
     pub name: &'static str,
@@ -13,10 +13,11 @@ pub struct Case {
     pub heights: Vec<f32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum Stage {
     Contours,
     Regions,
+    Surfaces(SurfaceParams),
 }
 
 pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
@@ -49,10 +50,24 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         heights: heights.clone(),
     };
 
+    let surface_case = |name, mesh: TriangleMesh, params, surfaces, heights: &Vec<f32>| Case {
+        name,
+        mesh,
+        stage: Stage::Surfaces(surfaces),
+        params,
+        heights: heights.clone(),
+    };
+
     let plain = with_mode(upright, Regular);
     // What OrcaSlicer closes gaps by unless told otherwise.
     let closing = RegionParams { closing_radius: 0.049, ..plain };
     let turned_closing = RegionParams { closing_radius: 0.049, ..with_mode(turned, Regular) };
+
+    let usual = SurfaceParams::default();
+    let thin = SurfaceParams { outer_wall_width: 0.1, inner_wall_width: 0.12, walls: 1, ..usual };
+    let second_bridge = SurfaceParams { has_second_bridge_layer: true, ..usual };
+    let supported = SurfaceParams { is_fully_supported: true, ..second_bridge };
+    let vase = |layers| SurfaceParams { vase_bottom_layers: Some(layers), ..usual };
 
     vec![
         case("layers", mesh.clone(), upright, Regular, &layers),
@@ -80,6 +95,25 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         region_case("regions, missing triangles", without_some_triangles(mesh), closing, &layers),
         region_case("regions, flipped triangles", with_some_flipped(mesh), closing, &layers),
         region_case("regions, cracked and turned", cracked(mesh), turned_closing, &turned_layers),
+        surface_case("surfaces", mesh.clone(), closing, usual, &layers),
+        surface_case("surfaces, on vertices", mesh.clone(), closing, usual, &on_vertices),
+        surface_case("surfaces, turned", mesh.clone(), turned_closing, usual, &turned_layers),
+        surface_case("surfaces, single layer", mesh.clone(), closing, usual, &vec![layers[layers.len() / 2]]),
+        surface_case("surfaces, thin walls", mesh.clone(), closing, thin, &layers),
+        surface_case("surfaces, second bridge", mesh.clone(), closing, second_bridge, &layers),
+        surface_case(
+            "surfaces, second thin bridge",
+            mesh.clone(),
+            turned_closing,
+            SurfaceParams { has_second_bridge_layer: true, ..thin },
+            &turned_layers,
+        ),
+        surface_case("surfaces, supported", mesh.clone(), closing, supported, &layers),
+        surface_case("surfaces, vase", mesh.clone(), closing, vase(3), &layers),
+        surface_case("surfaces, vase of one layer", mesh.clone(), closing, vase(1), &layers),
+        surface_case("surfaces, vase without a bottom", mesh.clone(), closing, vase(0), &layers),
+        surface_case("surfaces, missing triangles", without_some_triangles(mesh), closing, second_bridge, &layers),
+        surface_case("surfaces, cracked and turned", cracked(mesh), turned_closing, second_bridge, &turned_layers),
     ]
 }
 

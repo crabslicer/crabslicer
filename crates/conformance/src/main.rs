@@ -13,14 +13,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crabslicer_geometry::{Point, Polygon, Region};
-use crabslicer_mesh::TriangleMesh;
-use crabslicer_slicing::{SlicingMode, slice_mesh, slice_regions};
+use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
+use crabslicer_slicing::{SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces, slice_mesh, slice_regions};
 
 use cases::{Case, Stage};
 
 type Failure = Box<dyn std::error::Error>;
-/// Contours, too, are regions here: ones without holes.
-type Layers = Vec<Vec<Region>>;
+/// Contours, too, are regions here: ones without holes. The word is what the reference calls the region.
+type Layers = Vec<Vec<(&'static str, Region)>>;
+
+const PLAIN: &str = "contour";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -47,20 +49,50 @@ fn main() -> ExitCode {
 fn read_model(path: &Path) -> Result<TriangleMesh, Failure> {
     let bytes = std::fs::read(path)?;
     let is_obj = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("obj"));
-    let raw = if is_obj { mesh_io::read_obj(&String::from_utf8_lossy(&bytes))? } else { mesh_io::read_stl(&bytes)? };
 
-    Ok(TriangleMesh::new(raw.vertices, raw.triangles))
+    Ok(if is_obj { read_obj(&String::from_utf8_lossy(&bytes))? } else { read_stl(&bytes)? })
 }
 
 fn run_port(case: &Case) -> Result<Layers, Failure> {
-    if case.stage == Stage::Regions {
-        return Ok(slice_regions(&case.mesh, &case.heights, &case.params, &|| false)?);
+    if matches!(case.stage, Stage::Contours) {
+        let layers = slice_mesh(&case.mesh, &case.heights, &case.params.slice, &|| false)?;
+        let to_region = |contour| (PLAIN, Region::new(contour, Vec::new()));
+
+        return Ok(layers.into_iter().map(|layer| layer.into_iter().map(to_region).collect()).collect());
     }
 
-    let layers = slice_mesh(&case.mesh, &case.heights, &case.params.slice, &|| false)?;
-    let to_region = |contour| Region::new(contour, Vec::new());
+    let layers = slice_regions(&case.mesh, &case.heights, &case.params, &|| false)?;
 
-    Ok(layers.into_iter().map(|layer| layer.into_iter().map(to_region).collect()).collect())
+    let Stage::Surfaces(params) = &case.stage else {
+        return Ok(layers.into_iter().map(|layer| layer.into_iter().map(|region| (PLAIN, region)).collect()).collect());
+    };
+
+    let surfaces = find_surfaces(&layers, params, &|| false)?;
+
+    Ok(surfaces.into_iter().map(|layer| layer.into_iter().map(named).collect()).collect())
+}
+
+fn named(surface: Surface) -> (&'static str, Region) {
+    let name = match surface.kind {
+        SurfaceKind::Top => "top",
+        SurfaceKind::Bottom => "bottom",
+        SurfaceKind::Bridge => "bridge",
+        SurfaceKind::Internal => "internal",
+    };
+
+    (name, surface.region)
+}
+
+/// What the reference reads: the two widths, the walls, the support, the second bridge layer, and the vase's layers.
+fn surface_numbers(params: &SurfaceParams) -> [f64; 6] {
+    [
+        params.outer_wall_width.into(),
+        params.inner_wall_width.into(),
+        params.walls.into(),
+        f64::from(u8::from(params.is_fully_supported)),
+        f64::from(u8::from(params.has_second_bridge_layer)),
+        params.vase_bottom_layers.map_or(-1.0, |count| count as f64),
+    ]
 }
 
 fn print_polygon(kind: &str, polygon: &Polygon) {
@@ -77,8 +109,8 @@ fn print(models: &[&str]) -> Result<bool, Failure> {
             for layer in run_port(&case)? {
                 println!("layer");
 
-                for region in layer {
-                    print_polygon("contour", &region.outline);
+                for (name, region) in layer {
+                    print_polygon(name, &region.outline);
                     region.holes.iter().for_each(|hole| print_polygon("hole", hole));
                 }
             }
@@ -153,7 +185,7 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 
     for (index, (expected, actual)) in expected.into_iter().zip(actual).enumerate() {
         tally.layers += 1;
-        tally.contours += expected.iter().map(|region| 1 + region.holes.len()).sum::<usize>();
+        tally.contours += expected.iter().map(|(_, region)| 1 + region.holes.len()).sum::<usize>();
 
         if expected == actual {
             tally.identical += 1;
@@ -181,14 +213,17 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
     Ok(())
 }
 
+/// A region's name, outline and holes.
+type Canonical = (&'static str, Vec<Point>, Vec<Vec<Point>>);
+
 /// The same contours always give the same list, whatever their order and wherever each starts.
-fn canonical(regions: Vec<Region>) -> Vec<(Vec<Point>, Vec<Vec<Point>>)> {
+fn canonical(regions: Vec<(&'static str, Region)>) -> Vec<Canonical> {
     let mut regions: Vec<_> = regions
         .into_iter()
-        .map(|region| {
+        .map(|(name, region)| {
             let mut holes: Vec<_> = region.holes.into_iter().map(from_smallest).collect();
             holes.sort();
-            (from_smallest(region.outline), holes)
+            (name, from_smallest(region.outline), holes)
         })
         .collect();
 
@@ -219,6 +254,11 @@ fn encode(case: &Case) -> Vec<u8> {
     let stage = match case.stage {
         Stage::Contours => 0,
         Stage::Regions => 1,
+        Stage::Surfaces(_) => 2,
+    };
+    let surfaces = match &case.stage {
+        Stage::Surfaces(params) => surface_numbers(params),
+        _ => [0.0; 6],
     };
     let [vertices, triangles, heights] =
         [case.mesh.vertices.len(), case.mesh.triangles.len(), case.heights.len()].map(|count| count as u32);
@@ -226,7 +266,7 @@ fn encode(case: &Case) -> Vec<u8> {
 
     let mut bytes = Vec::new();
     [vertices, triangles, heights, mode, stage].iter().for_each(|value: &u32| bytes.extend(value.to_ne_bytes()));
-    lengths.iter().for_each(|value: &f64| bytes.extend(value.to_ne_bytes()));
+    lengths.iter().chain(&surfaces).for_each(|value: &f64| bytes.extend(value.to_ne_bytes()));
     case.params.slice.transform.0.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.mesh.vertices.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.mesh.triangles.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
@@ -255,9 +295,13 @@ fn decode(text: &str) -> Result<Layers, Failure> {
         let layer = layers.last_mut().ok_or("a contour outside any layer")?;
 
         match kind {
-            "contour" => layer.push(Region::new(polygon, Vec::new())),
-            "hole" => layer.last_mut().ok_or("a hole outside any contour")?.holes.push(polygon),
-            _ => return Err("unexpected output from the reference".into()),
+            "hole" => layer.last_mut().ok_or("a hole outside any contour")?.1.holes.push(polygon),
+            kind => {
+                let names = [PLAIN, "top", "bottom", "bridge", "internal"];
+                let name =
+                    names.into_iter().find(|&name| name == kind).ok_or("unexpected output from the reference")?;
+                layer.push((name, Region::new(polygon, Vec::new())));
+            }
         }
     }
 

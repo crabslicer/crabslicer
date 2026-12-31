@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Clips and offsets random polygons that cross themselves and each other, with every setting.
+//! Clips and offsets random polygons that cross themselves and each other, with every setting, and finds the tops and
+//! bottoms of layers made of them.
 //!
 //! Without the `system-math` feature a few in a million differ, by a point rounded the other way.
 
@@ -14,14 +15,24 @@ use crabslicer_clipper::{
     simplify, unite,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_slicing::{SliceError, SurfaceParams, find_surfaces};
 
-use crate::{Failure, canonical, decode};
+use crate::{Failure, PLAIN, canonical, decode, named};
 
 /// Few enough for one run of the reference to be quick to repeat.
 const CASES_PER_ROUND: usize = 5000;
 
-const KINDS: [&str; 8] =
-    ["paths", "strictly simple", "tree", "open paths", "offset", "offset to regions", "offset twice", "simplify"];
+const KINDS: [&str; 9] = [
+    "paths",
+    "strictly simple",
+    "tree",
+    "open paths",
+    "offset",
+    "offset to regions",
+    "offset twice",
+    "simplify",
+    "surfaces",
+];
 const OPERATIONS: [Operation; 4] = [Operation::Intersection, Operation::Union, Operation::Difference, Operation::Xor];
 const RULES: [FillRule; 4] = [FillRule::EvenOdd, FillRule::NonZero, FillRule::Positive, FillRule::Negative];
 
@@ -86,7 +97,7 @@ impl Random {
             (_, 1) => size * (self.below(100) + 1) as f64 / 1000.0,
             _ => 1.0 + self.below(40) as f64 / 10.0,
         };
-        let (subject_count, clip_count) = (self.below(4) + 1, if kind < 4 { self.below(4) } else { 0 });
+        let (subject_count, clip_count) = (self.below(4) + 1, if kind < 4 || kind == 8 { self.below(4) } else { 0 });
 
         Case {
             kind,
@@ -140,7 +151,30 @@ fn regions_of(tree: &Tree, node: &Node, regions: &mut Vec<Region>) {
     }
 }
 
-fn run_port(case: &Case) -> Result<Vec<Region>, ClipError> {
+fn run_port(case: &Case) -> Result<Vec<(&'static str, Region)>, SliceError> {
+    if case.kind < 8 {
+        return Ok(clip(case)?.into_iter().map(|region| (PLAIN, region)).collect());
+    }
+
+    // The same layer below and above another one.
+    let rule = RULES[case.rule];
+    let (outer, middle) = (unite(&case.subject, rule)?, unite(&case.clip, rule)?);
+    let [outer_wall_width, inner_wall_width] = case.deltas.map(|units| ((f64::from(units.abs()) + 1.0) * 1e-6) as f32);
+
+    let params = SurfaceParams {
+        outer_wall_width,
+        inner_wall_width,
+        walls: case.operation as u32,
+        has_second_bridge_layer: case.corner > 0,
+        is_fully_supported: case.corner == 2,
+        ..SurfaceParams::default()
+    };
+    let layers = find_surfaces(&[outer.clone(), middle, outer], &params, &|| false)?;
+
+    Ok(layers.into_iter().flatten().map(named).collect())
+}
+
+fn clip(case: &Case) -> Result<Vec<Region>, ClipError> {
     let (operation, rule) = (OPERATIONS[case.operation], RULES[case.rule]);
 
     if case.kind < 4 {

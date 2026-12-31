@@ -1,6 +1,6 @@
 [package]
 name = "crabslicer-mesh"
-description = "Indexed triangle meshes, transforms and edge numbering"
+description = "Triangle meshes: reading STL and OBJ files, transforms and edge numbering"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

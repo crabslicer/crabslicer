@@ -13,6 +13,5 @@ crate-type = ["cdylib", "rlib"]
 crabslicer-geometry.workspace = true
 crabslicer-mesh.workspace = true
 crabslicer-slicing.workspace = true
-mesh-io.workspace = true
 # The same version as the wasm-bindgen command, which web/build-engine.sh checks.
 wasm-bindgen = "=0.2.130"

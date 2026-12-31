@@ -25,8 +25,8 @@ CrabSlicer is a port of [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer)'s
 libraries that run anywhere: in a web page, in a desktop app, on a command line or in a service.
 
 > [!IMPORTANT]
-> This is the very beginning. CrabSlicer cuts models into layers of solid areas, exactly as OrcaSlicer does. It does
-> **not** make G-code yet, so you cannot print with it. To print something today, use OrcaSlicer.
+> This is the very beginning. CrabSlicer cuts models into layers and finds their tops, bottoms and bridges,
+> exactly as OrcaSlicer does. It does **not** make G-code yet, so you cannot print with it. To print something today, use OrcaSlicer.
 
 ## Why CrabSlicer?
 
@@ -49,21 +49,21 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
 ```bash
-cargo add --git https://github.com/srs/crabslicer mesh-io crabslicer-mesh crabslicer-slicing
+cargo add --git https://github.com/srs/crabslicer crabslicer-mesh crabslicer-slicing
 ```
 
 ```rust
-use crabslicer_mesh::TriangleMesh;
+use crabslicer_mesh::read_stl;
 use crabslicer_slicing::{SliceParams, slice_mesh};
 
-let file = mesh_io::read_stl(&bytes)?;
-let mesh = TriangleMesh::new(file.vertices, file.triangles);
+let mesh = read_stl(&bytes)?;
 
 // Contours at 0.1, 0.3 and 0.5 mm. The last argument lets you stop a long job.
 let layers = slice_mesh(&mesh, &[0.1, 0.3, 0.5], &SliceParams::default(), &|| false)?;
 ```
 
-`slice_regions` does the same and gives solid regions, each with its holes.
+`slice_regions` does the same and gives solid regions, each with its holes. `find_surfaces` splits those into tops,
+bottoms, bridges and what is inside.
 
 ## The same result as OrcaSlicer
 
@@ -72,8 +72,8 @@ their output is compared point by point.
 
 | | Compared | Identical to OrcaSlicer 2.4.2 |
 |---|---|---|
-| **Layers**, from 26 models sliced 25 ways | 60,688 | 60,688 |
-| **Random polygons**, united, cut and offset | 2,000,000 | 2,000,000 |
+| **Layers**, from 26 models sliced 38 ways | 92,351 | 92,351 |
+| **Random polygons**, united, cut, offset and split into surfaces | 2,000,000 | 2,000,000 |
 
 [docs/porting.md](docs/porting.md) tells how, and lists the few places where the port differs on purpose. OrcaSlicer's
 own tests are ported too, stage by stage.
@@ -82,11 +82,10 @@ own tests are ported too, stage by stage.
 
 | | |
 |---|---|
-| **[`mesh-io`](crates/mesh-io)** | Reads STL and OBJ files from bytes. MIT or Apache-2.0. |
 | **[`crabslicer-geometry`](crates/geometry)** | Points, polygons and the coordinate scale. |
-| **[`crabslicer-mesh`](crates/mesh)** | Triangle meshes and transforms. |
+| **[`crabslicer-mesh`](crates/mesh)** | Reads STL and OBJ files into triangle meshes. |
 | **[`crabslicer-clipper`](crates/clipper)** | Unites, intersects, subtracts and offsets polygons. |
-| **[`crabslicer-slicing`](crates/slicing)** | Cuts a mesh into contours and solid regions. |
+| **[`crabslicer-slicing`](crates/slicing)** | Cuts a mesh into contours and solid regions, and finds tops, bottoms and bridges. |
 | **[`crabslicer-web`](crates/web)** and **[`web/`](web)** | The browser demo. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
 
@@ -97,8 +96,10 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Read STL and OBJ files
 - [x] Cut a mesh into contours
 - [x] Turn contours into solid regions with holes
+- [x] Find top, bottom and bridge surfaces
 - [x] A browser demo that shows them, layer by layer
-- [ ] Classic walls, top and bottom layers, infill
+- [ ] Classic walls
+- [ ] Solid layers and infill
 - [ ] G-code: the first printable cube
 - [ ] A desktop and browser app with a preview
 
@@ -125,9 +126,9 @@ cargo test --workspace
 ## Licence
 
 [GNU Affero General Public License, version 3](LICENSE), as OrcaSlicer. In short: you may use, change and sell it, but
-whoever gets it from you, or uses your changed version over a network, must be able to get its source. `mesh-io` is
-written from scratch and may be used under [MIT](LICENSES/MIT.txt) or [Apache-2.0](LICENSES/Apache-2.0.txt). What you
-slice stays yours.
+whoever gets it from you, or uses your changed version over a network, must be able to get its source. A few files are
+written from scratch and say at the top that they may be used under [MIT](LICENSES/MIT.txt) or
+[Apache-2.0](LICENSES/Apache-2.0.txt). What you slice stays yours.
 
 ## Thanks
 

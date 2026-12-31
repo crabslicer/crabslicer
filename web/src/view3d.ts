@@ -134,7 +134,7 @@ export class View3d {
 
   show(sliced: Sliced, resetCamera: boolean): void {
     const { gl } = this;
-    const { points, outlineEnds, layerEnds } = sliced;
+    const { points, outlineEnds, layerEnds } = sliced.regions;
 
     // A closed outline has as many segments as points.
     const segments = new Float32Array((points.length / 2) * FLOATS_PER_SEGMENT);

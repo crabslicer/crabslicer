@@ -2,8 +2,9 @@
 
 //! The engine for a web page: a file's bytes in, flat arrays of outlines out.
 
-use crabslicer_mesh::{Transform, TriangleMesh};
-use crabslicer_slicing::{RegionParams, SliceParams, slice_regions};
+use crabslicer_geometry::{Region, Scale};
+use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
+use crabslicer_slicing::{RegionParams, SliceParams, SurfaceKind, SurfaceParams, find_surfaces, slice_regions};
 use wasm_bindgen::prelude::*;
 
 /// More than any printer makes of one model, and few enough for a browser tab.
@@ -26,19 +27,19 @@ impl Model {
     #[wasm_bindgen(constructor)]
     pub fn new(name: &str, bytes: &[u8]) -> Result<Model, String> {
         let is_obj = name.to_ascii_lowercase().ends_with(".obj");
-        let file = if is_obj { mesh_io::read_obj(&String::from_utf8_lossy(bytes)) } else { mesh_io::read_stl(bytes) }
+        let mesh = if is_obj { read_obj(&String::from_utf8_lossy(bytes)) } else { read_stl(bytes) }
             .map_err(|error| error.to_string())?;
 
-        if file.triangles.is_empty() {
+        if mesh.triangles.is_empty() {
             return Err("the file has no triangles".into());
         }
 
         let mut low = [f32::MAX; 3];
         let mut high = [f32::MIN; 3];
 
-        for &index in file.triangles.iter().flatten() {
+        for &index in mesh.triangles.iter().flatten() {
             for axis in 0..3 {
-                let value = file.vertices[index as usize][axis];
+                let value = mesh.vertices[index as usize][axis];
                 low[axis] = low[axis].min(value);
                 high[axis] = high[axis].max(value);
             }
@@ -53,7 +54,7 @@ impl Model {
                 [0.0, 0.0, 1.0, -low[2] as f64],
             ]),
             size: [0, 1, 2].map(|axis| high[axis] - low[axis]),
-            mesh: TriangleMesh::new(file.vertices, file.triangles),
+            mesh,
         })
     }
 
@@ -67,7 +68,7 @@ impl Model {
     }
 
     /// Cuts the model through the middle of each layer.
-    pub fn slice(&self, layer_height: f64) -> Result<Outlines, String> {
+    pub fn slice(&self, layer_height: f64) -> Result<Layers, String> {
         if !(layer_height.is_finite() && layer_height > 0.0) {
             return Err("the layer height must be more than zero".into());
         }
@@ -84,33 +85,59 @@ impl Model {
         let params = RegionParams { slice, closing_radius: CLOSING_RADIUS, ..RegionParams::default() };
         let layers = slice_regions(&self.mesh, &heights, &params, &|| false).map_err(|error| error.to_string())?;
 
-        let mm_per_unit = slice.scale.mm_per_unit();
-        let mut outlines = Outlines { points: Vec::new(), outline_ends: Vec::new(), layer_ends: Vec::new() };
+        let surfaces =
+            find_surfaces(&layers, &SurfaceParams::default(), &|| false).map_err(|error| error.to_string())?;
 
-        for layer in layers {
-            for polygon in layer.iter().flat_map(|region| region.polygons()) {
-                for point in &polygon.points {
-                    outlines.points.push((point.x as f64 * mm_per_unit) as f32);
-                    outlines.points.push((point.y as f64 * mm_per_unit) as f32);
-                }
+        let mut result = Layers::default();
 
-                outlines.outline_ends.push(outlines.points.len() as u32 / 2);
-            }
-
-            outlines.layer_ends.push(outlines.outline_ends.len() as u32);
+        for layer in &layers {
+            layer.iter().for_each(|region| result.regions.add(region, slice.scale));
+            result.regions.end_layer();
         }
 
-        Ok(outlines)
+        for surface in surfaces.iter().flat_map(|layer| layer.iter().map(Some).chain([None])) {
+            let Some(surface) = surface else {
+                result.surfaces.end_layer();
+                continue;
+            };
+
+            result.surfaces.add(&surface.region, slice.scale);
+
+            let kind = match surface.kind {
+                SurfaceKind::Internal => 0,
+                SurfaceKind::Top => 1,
+                SurfaceKind::Bottom => 2,
+                SurfaceKind::Bridge => 3,
+            };
+            result.surface_kinds.resize(result.surfaces.outline_ends.len(), kind);
+        }
+
+        Ok(result)
     }
 }
 
 /// Every layer's outlines, one after another: that of a solid area, which runs counter-clockwise, and then those of its
 /// holes, which run clockwise.
 #[wasm_bindgen]
+#[derive(Clone, Default)]
 pub struct Outlines {
     points: Vec<f32>,
     outline_ends: Vec<u32>,
     layer_ends: Vec<u32>,
+}
+
+impl Outlines {
+    fn add(&mut self, region: &Region, scale: Scale) {
+        for polygon in region.polygons() {
+            let coordinates = polygon.points.iter().flat_map(|point| [point.x, point.y]);
+            self.points.extend(coordinates.map(|value| (value as f64 * scale.mm_per_unit()) as f32));
+            self.outline_ends.push(self.points.len() as u32 / 2);
+        }
+    }
+
+    fn end_layer(&mut self) {
+        self.layer_ends.push(self.outline_ends.len() as u32);
+    }
 }
 
 #[wasm_bindgen]
@@ -131,6 +158,32 @@ impl Outlines {
     }
 }
 
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Layers {
+    regions: Outlines,
+    surfaces: Outlines,
+    surface_kinds: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl Layers {
+    /// The solid areas of each layer.
+    pub fn regions(&mut self) -> Outlines {
+        std::mem::take(&mut self.regions)
+    }
+
+    /// The same areas, split by what is above and below them.
+    pub fn surfaces(&mut self) -> Outlines {
+        std::mem::take(&mut self.surfaces)
+    }
+
+    /// For each outline of the surfaces: 0 internal, 1 top, 2 bottom, 3 bridge.
+    pub fn surface_kinds(&self) -> Vec<u8> {
+        self.surface_kinds.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_model_stands_on_the_middle_of_the_bed() {
-        let outlines = cube().slice(0.2).unwrap();
+        let outlines = cube().slice(0.2).unwrap().regions();
 
         assert_eq!(cube().size(), [20.0, 20.0, 20.0]);
         assert_eq!(outlines.layer_ends().len(), 100);
@@ -152,8 +205,18 @@ mod tests {
 
     #[test]
     fn the_last_layer_may_be_cut_short() {
-        assert_eq!(cube().slice(0.3).unwrap().layer_ends().len(), 67);
-        assert_eq!(cube().slice(50.0).unwrap().layer_ends().len(), 1);
+        assert_eq!(cube().slice(0.3).unwrap().regions().layer_ends().len(), 67);
+        assert_eq!(cube().slice(50.0).unwrap().regions().layer_ends().len(), 1);
+    }
+
+    #[test]
+    fn a_cube_has_one_bottom_and_one_top() {
+        let mut layers = cube().slice(0.2).unwrap();
+        let kinds = layers.surface_kinds();
+
+        assert_eq!(layers.surfaces().layer_ends(), (1..=100).collect::<Vec<u32>>());
+        assert_eq!((kinds[0], kinds[99]), (2, 1));
+        assert!(kinds[1..99].iter().all(|&kind| kind == 0));
     }
 
     #[test]

@@ -3,8 +3,10 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <boost/log/core.hpp>
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
+#include "surfaces.hpp"
 
 using namespace Slic3r;
 
@@ -65,6 +67,9 @@ static void print(const ClipperLib::PolyNode &outline)
 
 int main()
 {
+    // The log would go to standard output, among the results.
+    boost::log::core::get()->set_logging_enabled(false);
+
     for (int count = int(number()); count > 0; -- count) {
         int   kind   = int(number());
         auto  op     = ClipperLib::ClipType(int(number()));
@@ -93,6 +98,12 @@ int main()
         }
 
         ExPolygons regions = union_ex(subject, rule);
+        if (kind == 8) {
+            print_surfaces({ regions, union_ex(clip, rule), regions },
+                           { (std::abs(double(delta1)) + 1) * 1e-6, (std::abs(double(delta2)) + 1) * 1e-6, int(op),
+                             corner == 2, corner > 0, -1 }, "");
+            continue;
+        }
         if (kind == 4)
             print(offset(regions, delta1, corner, limit));
         else if (kind == 5)

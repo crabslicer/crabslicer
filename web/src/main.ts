@@ -6,7 +6,7 @@ import frogLegs from '../../tests/data/frog_legs.obj?url';
 import idler from '../../tests/data/extruder_idler.obj?url';
 import slopingHole from '../../tests/data/sloping_hole.obj?url';
 
-import { outlineArea, type Sliced } from './messages';
+import { outlineArea, outlinesOf, type Sliced } from './messages';
 import { Slicer } from './slicer';
 import { readTheme } from './theme';
 import { View2d } from './view2d';
@@ -44,9 +44,9 @@ function start(): void {
     },
     onSliced(result) {
       // A new model opens cut a little above the middle; another layer height stays as far up as it was.
-      const layers = result.layerEnds.length;
+      const layers = result.regions.layerEnds.length;
       const isNewModel = result.model !== sliced?.model;
-      const howFarUp = isNewModel || !sliced ? 0.6 : Number(layerSlider.value) / sliced.layerEnds.length;
+      const howFarUp = isNewModel || !sliced ? 0.6 : Number(layerSlider.value) / sliced.regions.layerEnds.length;
       const layer = Math.max(1, Math.round(howFarUp * layers));
 
       sliced = result;
@@ -142,8 +142,8 @@ function showFacts(result: Sliced): void {
     '#name': result.name,
     '#size': `${result.size.map((length) => length.toFixed(1)).join(' × ')} mm`,
     '#triangles': number.format(result.triangles),
-    '#layers': number.format(result.layerEnds.length),
-    '#outlines': number.format(result.outlineEnds.length),
+    '#layers': number.format(result.regions.layerEnds.length),
+    '#outlines': number.format(result.regions.outlineEnds.length),
   };
 
   for (const [selector, text] of Object.entries(facts)) {
@@ -158,8 +158,8 @@ function showLayer(result: Sliced, layer: number): void {
   let solids = 0;
   let holes = 0;
 
-  for (let outline = layer ? result.layerEnds[layer - 1] : 0; outline < result.layerEnds[layer]; outline++) {
-    const own = outlineArea(result, outline);
+  for (const outline of outlinesOf(result.regions, layer)) {
+    const own = outlineArea(result.regions, outline);
     area += own;
     if (own >= 0) solids++;
     else holes++;
@@ -171,7 +171,7 @@ function showLayer(result: Sliced, layer: number): void {
   element('#layer-number').textContent = `${layer + 1}`;
   element('#layer-detail').textContent =
     `cut at ${height} mm: ${count(solids, 'solid area')}, ${count(holes, 'hole')}, ${area.toFixed(1)} mm²`;
-  layerSlider.setAttribute('aria-valuetext', `Layer ${layer + 1} of ${result.layerEnds.length}, ${height} mm`);
+  layerSlider.setAttribute('aria-valuetext', `Layer ${layer + 1} of ${result.regions.layerEnds.length}, ${height} mm`);
 }
 
 function acceptDrops(open: (file: File) => void): void {

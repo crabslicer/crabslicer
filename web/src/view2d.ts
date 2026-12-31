@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-/** One layer seen from above. */
+/** One layer seen from above, coloured by what is above and below each part. */
 
-import { outlineArea, type Sliced } from './messages';
+import { outlinesOf, SURFACE_KINDS, type Outlines, type Sliced } from './messages';
 import type { Theme } from './theme';
 
 export class View2d {
@@ -24,7 +24,7 @@ export class View2d {
 
   show(sliced: Sliced): void {
     this.sliced = sliced;
-    this.layer = sliced.layerEnds.length - 1;
+    this.layer = sliced.regions.layerEnds.length - 1;
     this.draw();
   }
 
@@ -57,36 +57,37 @@ export class View2d {
     const zoom = Math.min((width - 2 * margin) / sliced.size[0], (height - 2 * margin) / sliced.size[1]);
     context.setTransform(scale * zoom, 0, 0, -scale * zoom, (width / 2) * scale, (height / 2) * scale);
 
-    const { points, outlineEnds, layerEnds } = sliced;
-    const solid = new Path2D();
-    const outer = new Path2D();
-    const holes = new Path2D();
+    const { surfaces, surfaceKinds, regions } = sliced;
+    const areas = SURFACE_KINDS.map(() => new Path2D());
 
-    for (let outline = this.layer ? layerEnds[this.layer - 1] : 0; outline < layerEnds[this.layer]; outline++) {
-      const start = outline ? outlineEnds[outline - 1] : 0;
-      const end = outlineEnds[outline];
-      const path = new Path2D();
-
-      for (let point = start; point < end; point++) {
-        path.lineTo(points[2 * point], points[2 * point + 1]);
-      }
-
-      path.closePath();
-      solid.addPath(path);
-      (outlineArea(sliced, outline) >= 0 ? outer : holes).addPath(path);
+    for (const outline of outlinesOf(surfaces, this.layer)) {
+      areas[surfaceKinds[outline]].addPath(outlinePath(surfaces, outline));
     }
 
     // Holes run the other way round, so they are left empty.
-    context.globalAlpha = 0.2;
-    context.fillStyle = theme.accent;
-    context.fill(solid, 'nonzero');
-    context.globalAlpha = 1;
+    areas.forEach((area, kind) => {
+      context.fillStyle = theme[SURFACE_KINDS[kind]];
+      context.fill(area, 'nonzero');
+    });
 
     context.lineJoin = 'round';
-    context.lineWidth = 2 / zoom;
-    context.strokeStyle = theme.accent;
-    context.stroke(outer);
-    context.strokeStyle = theme.hole;
-    context.stroke(holes);
+    context.lineWidth = 1.5 / zoom;
+    context.strokeStyle = theme.ink;
+
+    for (const outline of outlinesOf(regions, this.layer)) {
+      context.stroke(outlinePath(regions, outline));
+    }
   }
+}
+
+function outlinePath({ points, outlineEnds }: Outlines, outline: number): Path2D {
+  const path = new Path2D();
+
+  for (let point = outline ? outlineEnds[outline - 1] : 0; point < outlineEnds[outline]; point++) {
+    path.lineTo(points[2 * point], points[2 * point + 1]);
+  }
+
+  path.closePath();
+
+  return path;
 }

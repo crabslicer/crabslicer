@@ -2,16 +2,27 @@
 
 /** Slices away from the page's own thread, so that the page keeps responding. */
 
-import startEngine, { Model } from '../engine/crabslicer_web.js';
+import startEngine, { Model, type Outlines as EngineOutlines } from '../engine/crabslicer_web.js';
 import engineUrl from '../engine/crabslicer_web_bg.wasm?url';
 
-import type { Request, Response } from './messages';
+import type { Outlines, Request, Response } from './messages';
 
 const engine = startEngine({ module_or_path: engineUrl });
 let open: { id: number; name: string; model: Model } | undefined;
 
 function reply(response: Response, transfer: Transferable[] = []): void {
   postMessage(response, { transfer });
+}
+
+function take(outlines: EngineOutlines): Outlines {
+  const taken = {
+    points: outlines.points() as Float32Array<ArrayBuffer>,
+    outlineEnds: outlines.outline_ends() as Uint32Array<ArrayBuffer>,
+    layerEnds: outlines.layer_ends() as Uint32Array<ArrayBuffer>,
+  };
+  outlines.free();
+
+  return taken;
 }
 
 async function handle(request: Request): Promise<void> {
@@ -31,7 +42,7 @@ async function handle(request: Request): Promise<void> {
   const { model } = open;
 
   const start = performance.now();
-  const outlines = model.slice(request.layerHeight);
+  const layers = model.slice(request.layerHeight);
   const milliseconds = performance.now() - start;
 
   const result = {
@@ -41,16 +52,19 @@ async function handle(request: Request): Promise<void> {
     size: Array.from(model.size()) as [number, number, number],
     triangles: model.triangle_count(),
     milliseconds,
-    points: outlines.points() as Float32Array<ArrayBuffer>,
-    outlineEnds: outlines.outline_ends() as Uint32Array<ArrayBuffer>,
-    layerEnds: outlines.layer_ends() as Uint32Array<ArrayBuffer>,
+    regions: take(layers.regions()),
+    surfaces: take(layers.surfaces()),
+    surfaceKinds: layers.surface_kinds() as Uint8Array<ArrayBuffer>,
   };
 
-  outlines.free();
+  layers.free();
   reply({ type: 'sliced', id: request.id, result }, [
-    result.points.buffer,
-    result.outlineEnds.buffer,
-    result.layerEnds.buffer,
+    ...[result.regions, result.surfaces].flatMap(({ points, outlineEnds, layerEnds }) => [
+      points.buffer,
+      outlineEnds.buffer,
+      layerEnds.buffer,
+    ]),
+    result.surfaceKinds.buffer,
   ]);
 }
 

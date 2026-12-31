@@ -9,7 +9,11 @@
   --body: #a9b8b6;
   --accent: #d9481c;
   --on-accent: #ffffff;
-  --hole: #0d6f82;
+  --focus: #0d6f82;
+  --top: #e8703f;
+  --bottom: #2f8fa3;
+  --bridge: #8a5fc4;
+  --internal: #dfe4e0;
   --grid: #cdd3cf;
   color-scheme: light dark;
   font: 15px/1.5 ui-sans-serif, system-ui, sans-serif;
@@ -25,7 +29,11 @@
     --body: #8fa3a0;
     --accent: #ff7040;
     --on-accent: #1a0d07;
-    --hole: #4fc0d4;
+    --focus: #4fc0d4;
+    --top: #f07a48;
+    --bottom: #3fa9be;
+    --bridge: #a481dc;
+    --internal: #38433f;
     --grid: #2b3432;
   }
 }
@@ -118,7 +126,7 @@ input[type='number'] {
 
 :focus-visible,
 .open:focus-within .button {
-  outline: 2px solid var(--hole);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -224,7 +232,8 @@ figure {
 
 figcaption {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.9rem;
   padding: 0.4rem 0.8rem;
   border-top: 1px solid var(--rule);
   font-size: 0.875rem;
@@ -233,15 +242,28 @@ figcaption {
 .key::before {
   content: '';
   display: inline-block;
-  width: 0.9rem;
-  height: 3px;
-  margin-right: 0.4rem;
-  vertical-align: middle;
-  background: var(--accent);
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-right: 0.35rem;
+  vertical-align: -0.1rem;
+  border-radius: 2px;
+  background: var(--color);
 }
 
-.key.hole::before {
-  background: var(--hole);
+.key.top {
+  --color: var(--top);
+}
+
+.key.bottom {
+  --color: var(--bottom);
+}
+
+.key.bridge {
+  --color: var(--bridge);
+}
+
+.key.internal {
+  --color: var(--internal);
 }
 
 .layer {

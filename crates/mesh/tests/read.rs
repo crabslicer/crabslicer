@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use mesh_io::{RawMesh, read_obj, read_stl};
+use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
 
-fn size(mesh: &RawMesh) -> [f32; 3] {
+fn size(mesh: &TriangleMesh) -> [f32; 3] {
     [0, 1, 2].map(|axis| {
         let values = mesh.vertices.iter().map(|vertex| vertex[axis]);
         values.clone().fold(f32::MIN, f32::max) - values.fold(f32::MAX, f32::min)

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { SURFACE_KINDS, type SurfaceKind } from './messages';
+
 /** The colours of what is drawn on canvases, from the page's own. All are written #rrggbb in style.css. */
-export interface Theme {
+export interface Theme extends Record<SurfaceKind, string> {
   body: string;
   accent: string;
-  hole: string;
+  ink: string;
   grid: string;
 }
 
@@ -12,7 +14,15 @@ export function readTheme(): Theme {
   const style = getComputedStyle(document.documentElement);
   const color = (name: string) => style.getPropertyValue(name).trim();
 
-  return { body: color('--body'), accent: color('--accent'), hole: color('--hole'), grid: color('--grid') };
+  const surfaces = Object.fromEntries(SURFACE_KINDS.map((kind) => [kind, color(`--${kind}`)]));
+
+  return {
+    ...(surfaces as Record<SurfaceKind, string>),
+    body: color('--body'),
+    accent: color('--accent'),
+    ink: color('--ink'),
+    grid: color('--grid'),
+  };
 }
 
 export function hexToRgb(hex: string): [number, number, number] {

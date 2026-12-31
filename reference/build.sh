@@ -44,14 +44,15 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # Slicing reads no CAD files, so OpenCASCADE is left out: this stands in for Format/STEP.hpp.
 FLAGS+=(-include no_step.hpp)
 
-FILES=(slice_mesh.cpp clip.cpp)
-for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper; do
+FILES=(slice_mesh.cpp clip.cpp surfaces.cpp)
+for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper Surface; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
 done
 FILES+=("$SOURCE/deps_src/clipper/clipper_z.cpp")
 
-# Where two edges, gaps or crossings are equal, OrcaSlicer takes whichever std::sort happens to leave first, which depends on the
-# C++ library. A stable sort takes the first in the file, as the port does. UNMODIFIED=1 builds without this change.
+# Where two edges, gaps or crossings are equal, OrcaSlicer takes whichever std::sort happens to leave first, which
+# depends on the C++ library. A stable sort takes the first in the file, as the port does. UNMODIFIED=1 builds without
+# this change.
 SORT=std::stable_sort
 [ -z "${UNMODIFIED:-}" ] || SORT=std::sort
 for name in TriangleMesh TriangleMeshSlicer; do
@@ -66,12 +67,20 @@ sed -e "s/std::sort(/$SORT(/g" -e "s/return static_cast<IType>(v);/return IType(
 grep -q x86_to_integer build/clipper.new
 cmp -s build/clipper.new build/clipper/clipper.cpp || cp build/clipper.new build/clipper/clipper.cpp
 
+# One function of PrintObject.cpp, as it is. surfaces.cpp has the few things around it that it uses.
+awk '/^void PrintObject::detect_surfaces_type\(\)/ { inside = 1 } inside { print } inside && /^}/ { exit }' \
+    "$SOURCE/src/libslic3r/PrintObject.cpp" > build/detect_surfaces_type.new
+grep -q 'm_typed_slices = true' build/detect_surfaces_type.new
+cmp -s build/detect_surfaces_type.new build/detect_surfaces_type.inc ||
+    cp build/detect_surfaces_type.new build/detect_surfaces_type.inc
+
 OBJECTS=() PIDS=()
 for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
     OBJECTS+=("$object")
     if [ ! "$object" -nt "$file" ] || [ ! "$object" -nt build.sh ] || [ ! "$object" -nt x86_rounding.hpp ] ||
-        [ ! "$object" -nt build/clipper/clipper.cpp ]; then
+        [ ! "$object" -nt build/clipper/clipper.cpp ] || [ ! "$object" -nt build/detect_surfaces_type.inc ] ||
+        [ ! "$object" -nt surfaces.hpp ]; then
         clang++ "${FLAGS[@]}" -c "$file" -o "$object" & PIDS+=($!)
     fi
 done

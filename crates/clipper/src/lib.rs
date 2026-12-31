@@ -179,6 +179,25 @@ pub fn offset_to_regions(regions: &[Region], delta: f32, corner: Corner) -> Resu
     Ok(to_regions(unite_to_tree(&paths, FillRule::NonZero)?))
 }
 
+/// As [`offset_to_regions`], for one region. Where the result overlaps itself, it is left empty.
+pub fn offset_one_to_regions(region: &Region, delta: f32, corner: Corner) -> Result<Vec<Region>, ClipError> {
+    let mut paths = Paths::new();
+    offset_region(region, delta, corner, &mut paths)?;
+
+    Ok(to_regions(unite_to_tree(&paths, FillRule::EvenOdd)?))
+}
+
+/// Offsets every contour by itself, holes the other way, and leaves the results as they are, overlaps and all.
+pub fn offset_contours<'a>(
+    polygons: impl IntoIterator<Item = &'a Polygon>,
+    delta: f32,
+    corner: Corner,
+) -> Result<Vec<Polygon>, ClipError> {
+    let paths = slices(polygons).map(<[Point]>::to_vec).collect::<Paths>();
+
+    Ok(to_polygons(offset::offset_each(&paths, delta, corner)?))
+}
+
 /// Offsets twice. Out and then in closes narrow gaps; in and then out removes narrow parts.
 pub fn offset_twice(regions: &[Region], first: f32, second: f32, corner: Corner) -> Result<Vec<Region>, ClipError> {
     let paths = offset_paths(regions, first, corner)?;

@@ -37,9 +37,11 @@ cargo run --release -p crabslicer-conformance --features system-math -- clip ref
 The script fetches OrcaSlicer 2.4.2 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
 the libraries are; only macOS has been tried so far.
 
-- **`compare`** slices each model 25 ways: upright, turned, cut exactly along flat faces, with triangles missing or
-  flipped, torn into loose triangles, overlapping themselves, grown and shrunk.
-- **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, 5,000 a round.
+- **`compare`** slices each model 38 ways: upright, turned, cut exactly along flat faces, with triangles missing or
+  flipped, torn into loose triangles, overlapping themselves, grown and shrunk, and with
+  tops, bottoms and bridges found for different walls and settings.
+- **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, and finds the surfaces of
+  random layers, 5,000 a round.
 
 The original is built with small changes, so that exact ties, and rounding on ARM, come out the same way every time.
 [porting.md](porting.md) explains those.

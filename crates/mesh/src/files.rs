@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Reads STL (binary and text) and OBJ files into plain arrays. Works on bytes, so it needs no file system.
+//! Reads STL (binary and text) and OBJ files. Works on bytes, so it needs no file system.
 
 use std::collections::HashMap;
 use std::fmt;
 
-/// Vertices in the file's own unit, and triangles as indices into them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct RawMesh {
-    pub vertices: Vec<[f32; 3]>,
-    pub triangles: Vec<[u32; 3]>,
-}
+use crate::TriangleMesh;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadError(String);
@@ -30,7 +25,7 @@ fn error<T>(message: impl Into<String>) -> Result<T, ReadError> {
 /// Joins vertices that are exactly equal, since an STL repeats each one for every triangle that uses it.
 #[derive(Default)]
 struct VertexMerger {
-    mesh: RawMesh,
+    mesh: TriangleMesh,
     seen: HashMap<[u32; 3], u32>,
 }
 
@@ -61,7 +56,8 @@ impl VertexMerger {
     }
 }
 
-pub fn read_stl(bytes: &[u8]) -> Result<RawMesh, ReadError> {
+/// Reads a binary or a text file. Neither says what its unit is; it is taken to be millimetres.
+pub fn read_stl(bytes: &[u8]) -> Result<TriangleMesh, ReadError> {
     const HEADER: usize = 84;
     const RECORD: usize = 50;
 
@@ -77,7 +73,7 @@ pub fn read_stl(bytes: &[u8]) -> Result<RawMesh, ReadError> {
     read_text_stl(bytes)
 }
 
-fn read_binary_stl(records: &[u8]) -> Result<RawMesh, ReadError> {
+fn read_binary_stl(records: &[u8]) -> Result<TriangleMesh, ReadError> {
     let mut merger = VertexMerger::default();
 
     for record in records.as_chunks::<50>().0 {
@@ -93,7 +89,7 @@ fn read_binary_stl(records: &[u8]) -> Result<RawMesh, ReadError> {
     Ok(merger.mesh)
 }
 
-fn read_text_stl(bytes: &[u8]) -> Result<RawMesh, ReadError> {
+fn read_text_stl(bytes: &[u8]) -> Result<TriangleMesh, ReadError> {
     let text = String::from_utf8_lossy(bytes);
 
     if !text.trim_start().to_ascii_lowercase().starts_with("solid") {
@@ -134,8 +130,8 @@ fn read_text_stl(bytes: &[u8]) -> Result<RawMesh, ReadError> {
 }
 
 /// Reads vertices and faces; everything else in the file is ignored. A face of more than three corners becomes a fan.
-pub fn read_obj(text: &str) -> Result<RawMesh, ReadError> {
-    let mut mesh = RawMesh::default();
+pub fn read_obj(text: &str) -> Result<TriangleMesh, ReadError> {
+    let mut mesh = TriangleMesh::default();
 
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;

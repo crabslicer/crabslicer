@@ -77,7 +77,7 @@ fn framed<'a>(paths: impl IntoIterator<Item = &'a [Point]>) -> Clipper {
 }
 
 /// Offsets every contour by itself, holes the other way, without uniting the results.
-fn offset_each(paths: &[Vec<Point>], delta: f32, corner: Corner) -> Result<Vec<Vec<Point>>, ClipError> {
+pub(crate) fn offset_each(paths: &[Vec<Point>], delta: f32, corner: Corner) -> Result<Vec<Vec<Point>>, ClipError> {
     let mut result = Vec::new();
 
     for path in paths {
