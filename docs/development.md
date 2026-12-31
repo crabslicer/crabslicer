@@ -1,0 +1,45 @@
+# Development
+
+You need a recent stable [Rust](https://rustup.rs).
+
+```sh
+cargo test --workspace
+```
+
+## Run the demo
+
+You also need [Bun](https://bun.sh).
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130
+cd web
+bun install
+bun run dev
+```
+
+`bun run build` puts the finished page in `web/dist`. It is only files, so any web host will do, in any folder. Every
+push to `main` that passes the tests is published to [the demo's page](https://srs.github.io/crabslicer/).
+
+The engine builds for `wasm32-unknown-unknown` without the `parallel` feature.
+
+## Compare with OrcaSlicer
+
+This builds OrcaSlicer's own code and compares its output with the port's. On macOS with Homebrew:
+
+```sh
+brew install boost tbb eigen cereal
+./reference/build.sh
+cargo run --release -p crabslicer-conformance -- compare reference/build/slice_mesh tests/data/*.obj tests/data/stl/*.stl
+cargo run --release -p crabslicer-conformance --features system-math -- clip reference/build/clip 400
+```
+
+The script fetches OrcaSlicer 2.4.2 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
+the libraries are; only macOS has been tried so far.
+
+- **`compare`** slices each model 25 ways: upright, turned, cut exactly along flat faces, with triangles missing or
+  flipped, torn into loose triangles, overlapping themselves, grown and shrunk.
+- **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, 5,000 a round.
+
+The original is built with small changes, so that exact ties, and rounding on ARM, come out the same way every time.
+[porting.md](porting.md) explains those.
