@@ -2,6 +2,8 @@
 
 **OrcaSlicer's slicing engine, ported to Rust: one engine for the desktop, the browser, the command line and servers.**
 
+[**Try the demo in your browser**](https://srs.github.io/crabslicer/)
+
 > [!IMPORTANT]
 > This is the very beginning. CrabSlicer cuts models into layers of solid areas, exactly as OrcaSlicer does. It does
 > **not** make G-code yet, so you cannot print with it. To print something today, use
@@ -99,10 +101,11 @@ feature they build for `wasm32-unknown-unknown`.
 
 ## Try the browser demo
 
-Open an STL or OBJ file and scroll through its layers. The slicing happens in the page, so the model stays on your
-computer. The demo shows solid areas only: there is nothing to print yet.
+[The demo](https://srs.github.io/crabslicer/) opens an STL or OBJ file and lets you scroll through its layers.
+The slicing happens in the page, so the model stays on your computer. The demo shows solid areas only: there is nothing
+to print yet.
 
-You need [Rust](https://rustup.rs) and [Bun](https://bun.sh).
+To run it yourself, you need [Rust](https://rustup.rs) and [Bun](https://bun.sh).
 
 ```sh
 rustup target add wasm32-unknown-unknown
