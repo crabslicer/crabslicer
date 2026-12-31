@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! OrcaSlicer's tests of its export (test_printgcode.cpp and test_skirt_brim.cpp), as far as they are about what the
+//! port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
+
+use crabslicer_gcode::{Gcode, GcodeError, GcodeParams, make_gcode};
+use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_slicing::{SurfaceParams, find_surfaces};
+use crabslicer_toolpaths::{InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
+
+const MM: i64 = 1_000_000;
+
+fn block(size: i64) -> Region {
+    let corners = [(0, 0), (size, 0), (size, size), (0, size)];
+
+    Region::new(Polygon::new(corners.map(|(x, y)| Point::new(x * MM, y * MM)).to_vec()), Vec::new())
+}
+
+fn try_print(
+    layers: &[Vec<Region>],
+    print: &InfillParams,
+    params: &GcodeParams,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Gcode, GcodeError> {
+    let walls = WallParams::usual(print.nozzle_diameter, print.layer_height as f32).unwrap();
+    let surfaces = find_surfaces(layers, &SurfaceParams::default(), &|| false).unwrap();
+    let walls = make_walls(layers, &walls, &|| false).unwrap();
+    let areas = find_fill_areas(layers, &surfaces, &walls, print, &|| false).unwrap();
+    let infill = make_infill(&areas, print, &|| false).unwrap();
+
+    make_gcode(layers, &walls, &infill, print, params, is_cancelled)
+}
+
+/// A cube of 20 mm, or its lowest layers.
+fn print_cube(layers: usize, params: &GcodeParams) -> Gcode {
+    try_print(&vec![vec![block(20)]; layers], &InfillParams::usual(0.4, 0.2), params, &|| false).unwrap()
+}
+
+/// The number after a letter in a command.
+fn word(line: &str, letter: char) -> Option<f64> {
+    let command = line.split(';').next().unwrap_or_default();
+
+    command.split(' ').skip(1).find_map(|word| word.strip_prefix(letter)?.parse().ok())
+}
+
+fn moves(gcode: &Gcode) -> impl Iterator<Item = &str> {
+    gcode.layers.iter().flat_map(|layer| layer.lines()).filter(|line| line.starts_with("G1 "))
+}
+
+#[test]
+fn prints_a_cube() {
+    let gcode = print_cube(100, &GcodeParams::usual(0.4));
+    let text = gcode.layers.concat();
+
+    assert_eq!(gcode.layers.len(), 100);
+
+    for role in ["Skirt", "Outer wall", "Inner wall", "Sparse infill", "Bottom surface", "Top surface"] {
+        assert!(text.contains(&format!(";TYPE:{role}\n")), "{role}");
+    }
+
+    // The markers for the cooling are gone.
+    assert!(!text.contains(";_"), "{text}");
+
+    // It ends at the top, and never goes higher or below the first layer.
+    let heights: Vec<f64> = moves(&gcode).filter_map(|line| word(line, 'Z')).collect();
+    assert_eq!(heights.last(), Some(&20.0));
+    assert!(heights.iter().all(|height| (0.2..=20.0).contains(height)));
+
+    // Everything is on the model or its skirt.
+    let places = moves(&gcode).flat_map(|line| [word(line, 'X'), word(line, 'Y')]).flatten();
+    assert!(places.into_iter().all(|place| (-3.0..=23.0).contains(&place)));
+}
+
+#[test]
+fn uses_as_much_filament_as_a_solid_block_needs() {
+    let mut params = GcodeParams::usual(0.4);
+    params.skirt.height = 0;
+    let gcode = print_cube(5, &params);
+
+    let filament: f64 = moves(&gcode).filter_map(|line| word(line, 'E')).sum();
+    let volume = filament * 1.75f64.powi(2) * std::f64::consts::PI / 4.0;
+
+    assert!((volume / 400.0 - 1.0).abs() < 0.02, "{volume} mm³, not 400 mm³");
+}
+
+#[test]
+fn pulls_back_and_pushes_forward_as_much() {
+    let mut params = GcodeParams::usual(0.4);
+    params.retraction.wipes = true;
+    params.retraction.before_wipe = 40.0;
+    let gcode = print_cube(8, &params);
+
+    let mut missing = 0.0;
+
+    for line in moves(&gcode) {
+        let filament = word(line, 'E').unwrap_or(0.0);
+        let is_across = word(line, 'X').is_some();
+
+        if filament < 0.0 {
+            missing -= filament;
+        } else if filament > 0.0 && !is_across {
+            assert!((filament - missing).abs() < 1e-4, "{missing} mm were pulled back: {line}");
+            missing = 0.0;
+        } else if filament > 0.0 {
+            assert_eq!(missing, 0.0, "prints with the filament pulled back: {line}");
+        }
+    }
+}
+
+#[test]
+fn layers_start_at_their_heights() {
+    let print = InfillParams { first_layer_height: 0.3, ..InfillParams::usual(0.4, 0.2) };
+    let gcode = try_print(&vec![vec![block(10)]; 4], &print, &GcodeParams::usual(0.4), &|| false).unwrap();
+    let heights: Vec<&str> =
+        gcode.layers.iter().filter_map(|layer| layer.lines().find_map(|line| line.strip_prefix(";Z:"))).collect();
+
+    assert_eq!(heights, ["0.3", "0.5", "0.7", "0.9"]);
+}
+
+#[test]
+fn skirt_is_as_high_as_set() {
+    let mut params = GcodeParams::usual(0.4);
+
+    for height in [0, 1, 3] {
+        params.skirt.height = height;
+        let gcode = print_cube(5, &params);
+        let with_skirt = gcode.layers.iter().filter(|layer| layer.contains(";TYPE:Skirt")).count();
+        assert_eq!(with_skirt, height as usize);
+    }
+}
+
+#[test]
+fn skirt_uses_enough_filament() {
+    let mut params = GcodeParams::usual(0.4);
+    params.skirt.least_filament = 20.0;
+    let gcode = print_cube(1, &params);
+    let skirt = gcode.layers[0].split(";TYPE:Skirt").nth(1).unwrap().split(";TYPE:").next().unwrap();
+    let filament: f64 = skirt.lines().filter(|line| word(line, 'X').is_some()).filter_map(|line| word(line, 'E')).sum();
+
+    assert!(filament >= 20.0, "only {filament} mm");
+}
+
+#[test]
+fn seams_of_a_cube_are_in_line() {
+    let gcode = print_cube(30, &GcodeParams::usual(0.4));
+
+    let starts: Vec<(f64, f64)> = gcode
+        .layers
+        .iter()
+        .map(|layer| {
+            let before = layer.split(";TYPE:Outer wall").next().unwrap();
+            let travel = before.lines().rev().find(|line| word(line, 'X').is_some()).unwrap();
+            (word(travel, 'X').unwrap(), word(travel, 'Y').unwrap())
+        })
+        .collect();
+
+    // At one of the corners at the back.
+    let (x, y) = starts[0];
+    assert!((x < 0.3 || x > 19.7) && y > 19.7, "{starts:?}");
+    assert!(starts.iter().all(|&(other_x, other_y)| (x - other_x).abs() < 0.05 && (y - other_y).abs() < 0.05));
+}
+
+#[test]
+fn position_moves_everything() {
+    let mut params = GcodeParams::usual(0.4);
+    params.position = Point::new(100 * MM, 50 * MM);
+    let places = |gcode: &Gcode, letter| moves(gcode).filter_map(|line| word(line, letter)).collect::<Vec<_>>();
+    let moved = print_cube(1, &params);
+
+    assert!(places(&moved, 'X').iter().all(|x| (97.0..=123.0).contains(x)));
+    assert!(places(&moved, 'Y').iter().all(|y| (47.0..=73.0).contains(y)));
+}
+
+#[test]
+fn layers_may_be_empty() {
+    let print = InfillParams::usual(0.4, 0.2);
+    let params = GcodeParams::usual(0.4);
+    let floating = [vec![], vec![block(10)], vec![], vec![block(10), block(5)]];
+
+    assert_eq!(try_print(&floating, &print, &params, &|| false).unwrap().layers.len(), 4);
+    assert!(try_print(&[], &print, &params, &|| false).unwrap().layers.is_empty());
+}
+
+#[test]
+fn refuses_settings_that_make_no_sense() {
+    let layers = vec![vec![block(10)]; 2];
+    let print = InfillParams::usual(0.4, 0.2);
+    let usual = GcodeParams::usual(0.4);
+
+    let refused: [fn(&mut GcodeParams); 9] = [
+        |params| params.speeds.travel = 0.0,
+        |params| params.speeds.outer_wall = f64::NAN,
+        |params| params.speeds.skirt = -10.0,
+        |params| params.filament.diameter = 0.0,
+        |params| params.retraction.length = f64::INFINITY,
+        |params| params.retraction.lift_slope = 90.0,
+        |params| params.cooling.overhang_fan = 200,
+        |params| params.cooling.least_speed = 0.0,
+        |params| params.temperatures.nozzle = 2000,
+    ];
+
+    for (number, spoil) in refused.iter().enumerate() {
+        let mut params = usual;
+        spoil(&mut params);
+        assert_eq!(try_print(&layers, &print, &params, &|| false), Err(GcodeError::OutOfRange), "setting {number}");
+    }
+
+    // As fast as the filament melts, but nobody said how fast that is.
+    let mut params = usual;
+    params.speeds.sparse = 0.0;
+    assert!(try_print(&layers, &print, &params, &|| false).is_ok());
+    params.filament.max_volume = 0.0;
+    assert_eq!(try_print(&layers, &print, &params, &|| false), Err(GcodeError::OutOfRange));
+}
+
+#[test]
+fn stops_when_cancelled_or_given_other_layers() {
+    let layers = vec![vec![block(10)]; 2];
+    let print = InfillParams::usual(0.4, 0.2);
+    let params = GcodeParams::usual(0.4);
+
+    assert_eq!(try_print(&layers, &print, &params, &|| true), Err(GcodeError::Cancelled));
+    assert_eq!(make_gcode(&layers, &[], &[], &print, &params, &|| false), Err(GcodeError::LayersDiffer));
+}

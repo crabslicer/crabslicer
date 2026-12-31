@@ -7,6 +7,11 @@
 //! Coordinates are whole numbers of a small unit. How small is a [`Scale`], passed to whatever needs it. OrcaSlicer
 //! keeps it in a global that changes with the printer's bed; here two jobs with different scales can run side by side.
 
+pub mod math;
+mod tree;
+
+pub use tree::{Coordinate, PointTree};
+
 /// The length in millimetres of one coordinate unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale(f64);
@@ -53,6 +58,40 @@ impl Point {
     }
 }
 
+/// An upright rectangle. Its sides belong to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bounds {
+    pub min: Point,
+    pub max: Point,
+}
+
+impl Bounds {
+    /// Around `points`, or `None` when there are none.
+    pub fn of(points: impl IntoIterator<Item = Point>) -> Option<Self> {
+        let mut points = points.into_iter();
+        let first = points.next()?;
+
+        Some(points.fold(Self { min: first, max: first }, |Self { min, max }, point| Self {
+            min: Point::new(min.x.min(point.x), min.y.min(point.y)),
+            max: Point::new(max.x.max(point.x), max.y.max(point.y)),
+        }))
+    }
+
+    /// Around `polygons`, or `None` when they have no points.
+    pub fn of_polygons<'a>(polygons: impl IntoIterator<Item = &'a Polygon>) -> Option<Self> {
+        Self::of(polygons.into_iter().flat_map(|polygon| polygon.points.iter().copied()))
+    }
+
+    /// With every side `by` further out.
+    pub fn grown(self, by: i64) -> Self {
+        Self { min: Point::new(self.min.x - by, self.min.y - by), max: Point::new(self.max.x + by, self.max.y + by) }
+    }
+
+    pub fn overlaps(self, other: Self) -> bool {
+        self.max.x >= other.min.x && self.min.x <= other.max.x && self.max.y >= other.min.y && self.min.y <= other.max.y
+    }
+}
+
 /// The length of an open path through `points`.
 pub fn path_length(points: &[Point]) -> f64 {
     points.windows(2).map(|pair| pair[1].distance_squared(pair[0]).sqrt()).sum()
@@ -73,6 +112,13 @@ pub fn signed_area(points: &[Point]) -> f64 {
     }
 
     0.5 * doubled
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Inside,
+    OnSide,
+    Outside,
 }
 
 /// A closed contour. The last point joins the first and is not repeated.
@@ -112,6 +158,60 @@ impl Polygon {
             self.points.reverse();
         }
     }
+
+    /// Whether `point` lies inside, whichever way the contour runs. One on a side does.
+    pub fn contains(&self, point: Point) -> bool {
+        self.place_of(point) != Place::Outside
+    }
+
+    fn place_of(&self, point: Point) -> Place {
+        if self.points.len() < 3 {
+            return Place::Outside;
+        }
+
+        let mut is_inside = false;
+        let mut from = self.points[0];
+
+        for index in 1..=self.points.len() {
+            let to = self.points[index % self.points.len()];
+
+            if to.y == point.y && (to.x == point.x || (from.y == point.y && (to.x > point.x) == (from.x < point.x))) {
+                return Place::OnSide;
+            }
+
+            if (from.y < point.y) != (to.y < point.y) {
+                if from.x >= point.x && to.x > point.x {
+                    is_inside = !is_inside;
+                } else if from.x >= point.x || to.x > point.x {
+                    let side = (from.x - point.x) as f64 * (to.y - point.y) as f64
+                        - (to.x - point.x) as f64 * (from.y - point.y) as f64;
+
+                    if side == 0.0 {
+                        return Place::OnSide;
+                    }
+
+                    if (side > 0.0) == (to.y > from.y) {
+                        is_inside = !is_inside;
+                    }
+                }
+            }
+
+            from = to;
+        }
+
+        if is_inside { Place::Inside } else { Place::Outside }
+    }
+
+    /// Without the points that lie within `tolerance` of the contour without them. The first point stays.
+    pub fn simplified(&self, tolerance: f64) -> Polygon {
+        let mut closed = self.points.clone();
+        closed.extend(self.points.first());
+
+        let mut points = simplify_path(&closed, tolerance);
+        points.pop();
+
+        Polygon::new(points)
+    }
 }
 
 /// A solid area with holes. The outline runs counter-clockwise and the holes clockwise. OrcaSlicer's `ExPolygon`.
@@ -129,6 +229,11 @@ impl Region {
     /// The outline, then the holes.
     pub fn polygons(&self) -> impl Iterator<Item = &Polygon> {
         std::iter::once(&self.outline).chain(&self.holes)
+    }
+
+    /// Whether `point` lies in the solid part. One on a side does.
+    pub fn contains(&self, point: Point) -> bool {
+        self.outline.contains(point) && self.holes.iter().all(|hole| hole.place_of(point) != Place::Inside)
     }
 
     /// The area without the holes.
@@ -213,6 +318,35 @@ mod tests {
 
         polygon.make_counter_clockwise();
         assert_eq!(polygon.area(), 100.0);
+    }
+
+    #[test]
+    fn contains_points_inside_and_on_the_sides() {
+        let mut polygon = square();
+
+        for _ in 0..2 {
+            for (x, y, is_inside) in
+                [(5, 5, true), (0, 5, true), (10, 10, true), (3, 0, true), (11, 5, false), (-1, 10, false)]
+            {
+                assert_eq!(polygon.contains(Point::new(x, y)), is_inside, "{x},{y}");
+            }
+
+            polygon.points.reverse();
+        }
+
+        assert!(!Polygon::default().contains(Point::new(0, 0)));
+    }
+
+    #[test]
+    fn bounds_go_around_everything() {
+        let bounds = Bounds::of([Point::new(3, -2), Point::new(-1, 5), Point::new(0, 0)]).unwrap();
+        assert_eq!((bounds.min, bounds.max), (Point::new(-1, -2), Point::new(3, 5)));
+        assert_eq!(Bounds::of([]), None);
+        assert_eq!(Bounds::of_polygons([&Polygon::default(), &square()]), Bounds::of_polygons([&square()]));
+
+        let beside = Bounds { min: Point::new(4, 0), max: Point::new(9, 9) };
+        assert!(!bounds.overlaps(beside));
+        assert!(bounds.grown(1).overlaps(beside));
     }
 
     #[test]

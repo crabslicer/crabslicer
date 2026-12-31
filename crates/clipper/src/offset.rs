@@ -6,9 +6,9 @@
 
 use std::f64::consts::PI;
 
-use crabslicer_geometry::{Point, Polygon};
+use crabslicer_geometry::{Bounds, Point, Polygon, math};
 
-use crate::engine::{Bounds, ClipError, Clipper, FillRule, Operation, Role, Tree, round};
+use crate::engine::{ClipError, Clipper, FillRule, Operation, Role, Tree, round};
 
 /// How the gap at an outer corner is filled.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +60,47 @@ pub(crate) fn offset_contour(points: &[Point], delta: f64, corner: Corner) -> Re
 
         Ok(result)
     }
+}
+
+/// How an open path ends once it has a width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// Where the path does.
+    Flat,
+    Round,
+}
+
+/// Gives a path a width: twice `delta`. One that ends where it starts becomes a ring.
+pub(crate) fn offset_path(
+    points: &[Point],
+    delta: f64,
+    corner: Corner,
+    end: End,
+) -> Result<Vec<Vec<Point>>, ClipError> {
+    if points.is_empty() || delta <= 0.0 {
+        return Ok(Vec::new());
+    }
+
+    let shortest = delta * SHORTEST_EDGE;
+    let is_closed = end == End::Round && points.first() == points.last();
+    let contour = if is_closed { without_short_sides(points, shortest) } else { without_near_points(points, shortest) };
+    let mut moved = Vec::new();
+
+    if is_closed && contour.len() > 1 {
+        let mut contour = Polygon::new(contour);
+        contour.make_counter_clockwise();
+        moved.push(Offsetter::new(delta, corner).run(&contour.points));
+
+        // The other side: the same contour the other way round, though from the same point.
+        contour.points.reverse();
+        moved.push(Offsetter::new(delta, corner).run(&contour.points));
+    } else {
+        moved.push(Offsetter::new(delta, corner).run_open(&contour, end));
+    }
+
+    let mut clipper = Clipper::new();
+    clipper.add(moved.iter().map(Vec::as_slice), Role::Subject);
+    clipper.execute(Operation::Union, FillRule::Positive)
 }
 
 /// Shrunk contours overlap themselves with the wrong winding. Put in a frame that is then turned inside out, what is
@@ -115,32 +156,55 @@ pub(crate) fn offset_tree(paths: &[Vec<Point>], delta: f32, corner: Corner) -> R
     Ok(tree)
 }
 
-fn without_short_sides(points: &[Point], shortest: f64) -> Vec<Point> {
-    let is_same = |a: Point, b: Point| {
-        if shortest > 0.0 { a.distance_squared(b) < shortest * shortest } else { a == b }
-    };
+/// As [`offset_tree`], without telling what lies in what.
+pub(crate) fn offset_united(paths: &[Vec<Point>], delta: f32, corner: Corner) -> Result<Vec<Vec<Point>>, ClipError> {
+    let moved = offset_each(paths, delta, corner)?;
+    let moved = moved.iter().map(Vec::as_slice);
 
-    let Some((&first, mut rest)) = points.split_first() else {
+    if delta > 0.0 {
+        let mut clipper = Clipper::new();
+        clipper.add(moved, Role::Subject);
+        return clipper.execute(Operation::Union, FillRule::NonZero);
+    }
+
+    if moved.len() == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut result = framed(moved).execute(Operation::Union, FillRule::Negative)?;
+
+    // The frame.
+    if !result.is_empty() {
+        result.remove(0);
+    }
+
+    Ok(result)
+}
+
+fn without_short_sides(points: &[Point], shortest: f64) -> Vec<Point> {
+    let Some(&first) = points.first() else {
         return Vec::new();
     };
 
-    while let Some((&last, before)) = rest.split_last() {
-        if !is_same(last, first) {
-            break;
-        }
+    let count = points.iter().rposition(|&last| !is_near(last, first, shortest)).map_or(1, |last| last + 1);
 
-        rest = before;
-    }
+    without_near_points(&points[..count], shortest)
+}
 
-    let mut result = vec![first];
+fn without_near_points(points: &[Point], shortest: f64) -> Vec<Point> {
+    let mut result: Vec<Point> = Vec::with_capacity(points.len());
 
-    for &point in rest {
-        if !is_same(point, result[result.len() - 1]) {
+    for &point in points {
+        if result.last().is_none_or(|&last| !is_near(point, last, shortest)) {
             result.push(point);
         }
     }
 
     result
+}
+
+fn is_near(a: Point, b: Point, shortest: f64) -> bool {
+    if shortest > 0.0 { a.distance_squared(b) < shortest * shortest } else { a == b }
 }
 
 /// The direction square to the side from `a` to `b`, on its right.
@@ -162,6 +226,7 @@ struct Offsetter {
     /// One step round a rounded corner.
     sin: f64,
     cos: f64,
+    steps: f64,
     steps_per_radian: f64,
     result: Vec<Point>,
 }
@@ -187,6 +252,7 @@ impl Offsetter {
             miter_limit,
             sin: if delta < 0.0 { -sin } else { sin },
             cos,
+            steps,
             steps_per_radian: steps / (2.0 * PI),
             result: Vec::new(),
         }
@@ -208,6 +274,74 @@ impl Offsetter {
         }
 
         self.result
+    }
+
+    /// Goes along one side of an open path, round its end, and back along the other side.
+    fn run_open(mut self, path: &[Point], end: End) -> Vec<Point> {
+        let count = path.len();
+        let last = count - 1;
+
+        if count == 1 {
+            return self.run_point(path[0]);
+        }
+
+        let there: Vec<_> = path.windows(2).map(|side| normal(side[0], side[1])).collect();
+        let opposite = |(x, y): (f64, f64)| (-x, -y);
+        let mut before = 0;
+
+        for index in 1..last {
+            if self.move_corner(path[index], there[before], there[index]) {
+                before = index;
+            }
+        }
+
+        self.turn(path[last], there[last - 1], end);
+
+        // The normal of a point on the way back is that of the side it leads to.
+        let back = |index: usize| opposite(there[index - 1]);
+        let mut before = last;
+
+        for index in (1..last).rev() {
+            if self.move_corner(path[index], back(before), back(index)) {
+                before = index;
+            }
+        }
+
+        self.turn(path[0], back(1), end);
+
+        self.result
+    }
+
+    fn run_point(mut self, point: Point) -> Vec<Point> {
+        let delta = self.delta;
+
+        if matches!(self.corner, Corner::Round(_)) {
+            let (mut x, mut y) = (1.0, 0.0);
+
+            for _ in 0..self.steps as i64 {
+                self.push(point, x * delta, y * delta);
+                (x, y) = (x * self.cos - self.sin * y, x * self.sin + y * self.cos);
+            }
+        } else {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                self.push(point, x * delta, y * delta);
+            }
+        }
+
+        self.result
+    }
+
+    /// At an end, from the side with this normal to the other one.
+    fn turn(&mut self, point: Point, normal: (f64, f64), end: End) {
+        let other = (-normal.0, -normal.1);
+
+        match end {
+            End::Flat => {
+                self.push(point, normal.0 * self.delta, normal.1 * self.delta);
+                self.push(point, other.0 * self.delta, other.1 * self.delta);
+            }
+            End::Round => self.round_corner(point, 0.0, normal, other),
+        }
     }
 
     fn push(&mut self, from: Point, x: f64, y: f64) {
@@ -270,34 +404,5 @@ impl Offsetter {
         }
 
         self.push(point, j.0 * self.delta, j.1 * self.delta);
-    }
-}
-
-/// The last digit of a sine differs between systems, so by default all use the same ones.
-#[cfg(not(feature = "system-math"))]
-mod math {
-    pub use libm::{acos, atan2, cos, sin, tan};
-}
-
-#[cfg(feature = "system-math")]
-mod math {
-    pub fn acos(value: f64) -> f64 {
-        value.acos()
-    }
-
-    pub fn atan2(y: f64, x: f64) -> f64 {
-        y.atan2(x)
-    }
-
-    pub fn cos(angle: f64) -> f64 {
-        angle.cos()
-    }
-
-    pub fn sin(angle: f64) -> f64 {
-        angle.sin()
-    }
-
-    pub fn tan(angle: f64) -> f64 {
-        angle.tan()
     }
 }

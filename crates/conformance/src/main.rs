@@ -5,22 +5,33 @@
 //!     crabslicer-conformance compare <reference program> <model>...
 //!     crabslicer-conformance print <model>...
 //!     crabslicer-conformance clip <reference program> <rounds>
+//!
+//! With `ONLY=infill` in the environment, only the cases with that in their names are compared. With
+//! `DUMP=folder`, both sides of the first layer that differs are written there.
 
 mod cases;
 mod clip;
+mod gcode;
+mod infill;
+mod walls;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use crabslicer_gcode::make_gcode;
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
 use crabslicer_slicing::{SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces, slice_mesh, slice_regions};
+use crabslicer_toolpaths::{find_fill_areas, make_infill, make_walls};
 
 use cases::{Case, Stage};
+use gcode::{gcode_numbers, named_gcode};
+use infill::{infill_numbers, named_area, named_infill};
+use walls::{NUMBERS, named_walls, wall_numbers};
 
 type Failure = Box<dyn std::error::Error>;
 /// Contours, too, are regions here: ones without holes. The word is what the reference calls the region.
-type Layers = Vec<Vec<(&'static str, Region)>>;
+type Layers = Vec<Vec<(String, Region)>>;
 
 const PLAIN: &str = "contour";
 
@@ -56,23 +67,51 @@ fn read_model(path: &Path) -> Result<TriangleMesh, Failure> {
 fn run_port(case: &Case) -> Result<Layers, Failure> {
     if matches!(case.stage, Stage::Contours) {
         let layers = slice_mesh(&case.mesh, &case.heights, &case.params.slice, &|| false)?;
-        let to_region = |contour| (PLAIN, Region::new(contour, Vec::new()));
+        let to_region = |contour| (PLAIN.to_owned(), Region::new(contour, Vec::new()));
 
         return Ok(layers.into_iter().map(|layer| layer.into_iter().map(to_region).collect()).collect());
     }
 
     let layers = slice_regions(&case.mesh, &case.heights, &case.params, &|| false)?;
 
-    let Stage::Surfaces(params) = &case.stage else {
-        return Ok(layers.into_iter().map(|layer| layer.into_iter().map(|region| (PLAIN, region)).collect()).collect());
-    };
+    match &case.stage {
+        Stage::Surfaces(params) => {
+            let surfaces = find_surfaces(&layers, params, &|| false)?;
+            Ok(surfaces.into_iter().map(|layer| layer.into_iter().map(named).collect()).collect())
+        }
+        Stage::Walls(params) => Ok(make_walls(&layers, params, &|| false)?.into_iter().map(named_walls).collect()),
+        Stage::Areas(print) | Stage::Fills(print) => {
+            let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
+            let walls = make_walls(&layers, &print.walls, &|| false)?;
+            let areas = find_fill_areas(&layers, &surfaces, &walls, &print.infill, &|| false)?;
+            let fills = if matches!(case.stage, Stage::Fills(_)) {
+                make_infill(&areas, &print.infill, &|| false)?
+            } else {
+                vec![Vec::new(); areas.len()]
+            };
+            let named = |(areas, fills): (Vec<_>, Vec<_>)| {
+                areas.into_iter().map(named_area).chain(named_infill(fills)).collect()
+            };
 
-    let surfaces = find_surfaces(&layers, params, &|| false)?;
+            Ok(areas.into_iter().zip(fills).map(named).collect())
+        }
+        Stage::Gcode(settings) => {
+            let (print, params) = &**settings;
+            let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
+            let walls = make_walls(&layers, &print.walls, &|| false)?;
+            let areas = find_fill_areas(&layers, &surfaces, &walls, &print.infill, &|| false)?;
+            let infill = make_infill(&areas, &print.infill, &|| false)?;
 
-    Ok(surfaces.into_iter().map(|layer| layer.into_iter().map(named).collect()).collect())
+            Ok(named_gcode(make_gcode(&layers, &walls, &infill, &print.infill, params, &|| false)?))
+        }
+        _ => {
+            let to_named = |layer: Vec<Region>| layer.into_iter().map(|region| (PLAIN.to_owned(), region)).collect();
+            Ok(layers.into_iter().map(to_named).collect())
+        }
+    }
 }
 
-fn named(surface: Surface) -> (&'static str, Region) {
+fn named(surface: Surface) -> (String, Region) {
     let name = match surface.kind {
         SurfaceKind::Top => "top",
         SurfaceKind::Bottom => "bottom",
@@ -80,7 +119,7 @@ fn named(surface: Surface) -> (&'static str, Region) {
         SurfaceKind::Internal => "internal",
     };
 
-    (name, surface.region)
+    (name.to_owned(), surface.region)
 }
 
 /// What the reference reads: the two widths, the walls, the support, the second bridge layer, and the vase's layers.
@@ -95,9 +134,19 @@ fn surface_numbers(params: &SurfaceParams) -> [f64; 6] {
     ]
 }
 
-fn print_polygon(kind: &str, polygon: &Polygon) {
-    let points: Vec<String> = polygon.points.iter().map(|point| format!("{},{}", point.x, point.y)).collect();
-    println!("{kind} {}", points.join(" "));
+/// In the reference program's format.
+fn lines_of(layer: &[(String, Region)]) -> String {
+    let line = |kind: &str, polygon: &Polygon| {
+        let points: Vec<String> = polygon.points.iter().map(|point| format!("{},{}", point.x, point.y)).collect();
+        format!("{kind} {}\n", points.join(" "))
+    };
+
+    layer
+        .iter()
+        .flat_map(|(name, region)| {
+            std::iter::once(line(name, &region.outline)).chain(region.holes.iter().map(move |hole| line("hole", hole)))
+        })
+        .collect()
 }
 
 /// Prints the port's own contours, in the reference program's format, so that two builds can be compared.
@@ -109,10 +158,7 @@ fn print(models: &[&str]) -> Result<bool, Failure> {
             for layer in run_port(&case)? {
                 println!("layer");
 
-                for (name, region) in layer {
-                    print_polygon(name, &region.outline);
-                    region.holes.iter().for_each(|hole| print_polygon("hole", hole));
-                }
+                print!("{}", lines_of(&layer));
             }
         }
     }
@@ -135,12 +181,17 @@ fn compare(reference: &Path, models: &[&str]) -> Result<bool, Failure> {
     std::fs::create_dir_all(&folder)?;
 
     let mut tally = Tally::default();
+    let only = std::env::var("ONLY").unwrap_or_default();
 
     for model in models {
         let name = Path::new(model).file_name().unwrap_or_default().to_string_lossy();
         let before = tally.different;
 
         for case in cases::cases_for(&read_model(Path::new(model))?) {
+            if !case.name.contains(&only) {
+                continue;
+            }
+
             compare_case(reference, &folder.join("job.bin"), &name, &case, &mut tally)?;
         }
 
@@ -174,7 +225,8 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
         return Err(format!("{model}, {}: the reference failed ({}): {message}", case.name, output.status).into());
     }
 
-    let expected = decode(std::str::from_utf8(&output.stdout)?)?;
+    let text = std::str::from_utf8(&output.stdout)?;
+    let expected = if matches!(case.stage, Stage::Gcode(_)) { gcode::decode(text) } else { decode(text)? };
     let actual = run_port(case)?;
 
     if expected.len() != actual.len() {
@@ -194,18 +246,28 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 
         let (expected_count, actual_count) = (expected.len(), actual.len());
 
-        if canonical(expected) == canonical(actual) {
+        // Of walls, the order and the starts matter.
+        if !matches!(case.stage, Stage::Walls(_) | Stage::Areas(_) | Stage::Fills(_) | Stage::Gcode(_))
+            && canonical(expected.clone()) == canonical(actual.clone())
+        {
             tally.same_contours += 1;
             continue;
         }
 
         tally.different += 1;
 
+        if let Some(folder) = std::env::var_os("DUMP").filter(|_| tally.different == 1) {
+            let folder = PathBuf::from(folder);
+            std::fs::write(folder.join("expected.txt"), lines_of(&expected))?;
+            std::fs::write(folder.join("actual.txt"), lines_of(&actual))?;
+        }
+
         if tally.different <= 40 {
-            let height = case.heights[index];
+            // G-code has a part before the first layer and one after the last.
             println!(
-                "  {model}, {}: layer {index} at {height} mm: {actual_count} areas, reference {expected_count}",
-                case.name
+                "  {model}, {}: part {index} of {}: {actual_count} entries, reference {expected_count}",
+                case.name,
+                case.heights.len()
             );
         }
     }
@@ -214,10 +276,10 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 }
 
 /// A region's name, outline and holes.
-type Canonical = (&'static str, Vec<Point>, Vec<Vec<Point>>);
+type Canonical = (String, Vec<Point>, Vec<Vec<Point>>);
 
 /// The same contours always give the same list, whatever their order and wherever each starts.
-fn canonical(regions: Vec<(&'static str, Region)>) -> Vec<Canonical> {
+fn canonical(regions: Vec<(String, Region)>) -> Vec<Canonical> {
     let mut regions: Vec<_> = regions
         .into_iter()
         .map(|(name, region)| {
@@ -255,18 +317,27 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Contours => 0,
         Stage::Regions => 1,
         Stage::Surfaces(_) => 2,
+        Stage::Walls(_) => 3,
+        Stage::Areas(_) => 4,
+        Stage::Fills(_) => 5,
+        Stage::Gcode(_) => 6,
     };
-    let surfaces = match &case.stage {
-        Stage::Surfaces(params) => surface_numbers(params),
-        _ => [0.0; 6],
+    let mut settings = match &case.stage {
+        Stage::Surfaces(params) => surface_numbers(params).to_vec(),
+        Stage::Walls(params) => wall_numbers(params),
+        Stage::Areas(print) | Stage::Fills(print) => infill_numbers(print),
+        Stage::Gcode(settings) => gcode_numbers(&settings.0, &settings.1),
+        _ => Vec::new(),
     };
+    settings.resize(NUMBERS, 0.0);
+
     let [vertices, triangles, heights] =
         [case.mesh.vertices.len(), case.mesh.triangles.len(), case.heights.len()].map(|count| count as u32);
     let lengths = [case.params.closing_radius.into(), case.params.extra_offset.into(), case.params.resolution];
 
     let mut bytes = Vec::new();
     [vertices, triangles, heights, mode, stage].iter().for_each(|value: &u32| bytes.extend(value.to_ne_bytes()));
-    lengths.iter().chain(&surfaces).for_each(|value: &f64| bytes.extend(value.to_ne_bytes()));
+    lengths.iter().chain(&settings).for_each(|value: &f64| bytes.extend(value.to_ne_bytes()));
     case.params.slice.transform.0.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.mesh.vertices.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.mesh.triangles.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
@@ -296,12 +367,7 @@ fn decode(text: &str) -> Result<Layers, Failure> {
 
         match kind {
             "hole" => layer.last_mut().ok_or("a hole outside any contour")?.1.holes.push(polygon),
-            kind => {
-                let names = [PLAIN, "top", "bottom", "bridge", "internal"];
-                let name =
-                    names.into_iter().find(|&name| name == kind).ok_or("unexpected output from the reference")?;
-                layer.push((name, Region::new(polygon, Vec::new())));
-            }
+            kind => layer.push((kind.to_owned(), Region::new(polygon, Vec::new()))),
         }
     }
 

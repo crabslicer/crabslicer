@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Clips and offsets random polygons that cross themselves and each other, with every setting, and finds the tops and
-//! bottoms of layers made of them.
+//! Clips and offsets random polygons that cross themselves and each other, with every setting, and finds the tops,
+//! bottoms and walls of layers made of them.
 //!
 //! Without the `system-math` feature a few in a million differ, by a point rounded the other way.
 
@@ -15,14 +15,18 @@ use crabslicer_clipper::{
     simplify, unite,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
-use crabslicer_slicing::{SliceError, SurfaceParams, find_surfaces};
+use crabslicer_slicing::{SurfaceParams, find_surfaces};
+use crabslicer_toolpaths::{
+    Flow, Flows, Length, OverhangReversal, WallDirection, WallParams, WallSequence, make_walls,
+};
 
+use crate::walls::{named_walls, wall_numbers};
 use crate::{Failure, PLAIN, canonical, decode, named};
 
 /// Few enough for one run of the reference to be quick to repeat.
 const CASES_PER_ROUND: usize = 5000;
 
-const KINDS: [&str; 9] = [
+const KINDS: [&str; 10] = [
     "paths",
     "strictly simple",
     "tree",
@@ -32,6 +36,7 @@ const KINDS: [&str; 9] = [
     "offset twice",
     "simplify",
     "surfaces",
+    "walls",
 ];
 const OPERATIONS: [Operation; 4] = [Operation::Intersection, Operation::Union, Operation::Difference, Operation::Xor];
 const RULES: [FillRule; 4] = [FillRule::EvenOdd, FillRule::NonZero, FillRule::Positive, FillRule::Negative];
@@ -44,6 +49,7 @@ struct Case {
     /// The miter limit, the arc tolerance, or how far to simplify.
     limit: f64,
     deltas: [f32; 2],
+    walls: Option<WallParams>,
     subject: Vec<Polygon>,
     clip: Vec<Polygon>,
 }
@@ -84,10 +90,69 @@ impl Random {
         Polygon::new(points)
     }
 
+    /// Any settings at all, with lines that fit a few times to many times in `size` millimetres.
+    fn walls(&mut self, size: f64) -> WallParams {
+        let share = 1.0 / (self.below(60) + 2) as f64;
+        let height = ((size * share + 0.0003) * (self.below(50) + 5) as f64 / 100.0) as f32;
+        let mut width = || ((size * share + 0.0003) * (self.below(100) + 100) as f64 / 100.0) as f32;
+        let widths = [width(), width(), width(), width(), width(), width()];
+        let mut is = || self.below(2) == 0;
+        let (is_thread, is_same_first) = (is(), is());
+
+        let line = |width| Flow::new(width, height).expect("wider than it is high");
+        let overhang = if is_thread { Flow::bridge(widths[2]) } else { Flow::new(widths[2], height) };
+        let flows = Flows {
+            outer: line(widths[0]),
+            inner: line(widths[1]),
+            overhang: overhang.expect("wider than it is high"),
+            solid_infill: line(widths[3]),
+        };
+        let first = Flows { outer: line(widths[4]), inner: line(widths[5]), ..flows };
+        let nozzle_diameter = f64::from(widths[2]);
+
+        let mut length = || match self.below(6) {
+            0 | 1 => Some(Length::Percent(self.below(400) as f64)),
+            2 => Some(Length::Millimetres(
+                nozzle_diameter * self.below(200) as f64 / [100.0, 5000.0][self.below(2) as usize],
+            )),
+            _ => None,
+        };
+        let (threshold, one_wall_on_top) = (length(), length());
+
+        WallParams {
+            flows,
+            first_layer_flows: if is_same_first { flows } else { first },
+            nozzle_diameter,
+            walls: self.below(7) as u32,
+            sequence: [WallSequence::InnerOuter, WallSequence::OuterInner, WallSequence::InnerOuterInner]
+                [self.below(3) as usize],
+            direction: [WallDirection::CounterClockwise, WallDirection::Clockwise][self.below(2) as usize],
+            is_outer_wall_precise: self.below(2) == 0,
+            finds_overhangs: self.below(4) > 0,
+            overhang_reversal: threshold
+                .map(|threshold| OverhangReversal { threshold, is_only_inside: self.below(2) == 0 }),
+            has_alternate_extra_wall: self.below(3) == 0,
+            has_one_wall_on_first_layer: self.below(4) == 0,
+            one_wall_on_top,
+            finds_gaps: self.below(4) > 0,
+            infill_width: nozzle_diameter,
+            infill_density: (self.below(5) * 25) as f64,
+            infill_overlap: self.below(101) as f64,
+            top_bottom_infill_overlap: self.below(101) as f64,
+            resolution: nozzle_diameter * self.below(20) as f64 / 100.0,
+            keeps_arcs: self.below(2) == 0,
+            starts_outside_on_first_layer: self.below(4) == 0,
+            vase_bottom_layers: (self.below(6) == 0).then_some(1),
+            ..WallParams::usual(0.4, 0.2).expect("OrcaSlicer's own settings")
+        }
+    }
+
     fn case(&mut self) -> Case {
         // Small grids make points and edges coincide; the largest is a kilometre.
         let grid = [6, 16, 1000, 100_000_000, 1_000_000_000_000][self.below(5) as usize];
         let (kind, corner) = (self.below(KINDS.len() as u64) as usize, self.below(3) as usize);
+        // Thinner walls do not count as any, and thicker ones are refused.
+        let grid = if kind == 9 { grid.clamp(1000, 100_000_000_000) } else { grid };
         let mut delta = || (self.below(2001) as f32 / 1000.0 - 1.0) * (grid as f32 / 4.0).max(6.0);
         let deltas = [delta(), delta()];
         let size = f64::from(deltas[0].abs().max(deltas[1].abs()));
@@ -97,7 +162,9 @@ impl Random {
             (_, 1) => size * (self.below(100) + 1) as f64 / 1000.0,
             _ => 1.0 + self.below(40) as f64 / 10.0,
         };
-        let (subject_count, clip_count) = (self.below(4) + 1, if kind < 4 || kind == 8 { self.below(4) } else { 0 });
+        let (subject_count, clip_count) = (self.below(4) + 1, if !(4..8).contains(&kind) { self.below(4) } else { 0 });
+
+        let walls = (kind == 9).then(|| self.walls(grid as f64 * 1e-6));
 
         Case {
             kind,
@@ -106,6 +173,7 @@ impl Random {
             corner,
             limit,
             deltas,
+            walls,
             subject: self.polygons(subject_count, grid),
             clip: self.polygons(clip_count, grid),
         }
@@ -131,6 +199,10 @@ fn encode(cases: &[Case]) -> String {
             }
         }
 
+        for number in case.walls.iter().flat_map(wall_numbers) {
+            let _ = write!(text, " {number}");
+        }
+
         text.push('\n');
     }
 
@@ -151,15 +223,21 @@ fn regions_of(tree: &Tree, node: &Node, regions: &mut Vec<Region>) {
     }
 }
 
-fn run_port(case: &Case) -> Result<Vec<(&'static str, Region)>, SliceError> {
+fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     if case.kind < 8 {
-        return Ok(clip(case)?.into_iter().map(|region| (PLAIN, region)).collect());
+        return Ok(clip(case)?.into_iter().map(|region| (PLAIN.to_owned(), region)).collect());
     }
 
     // The same layer below and above another one.
     let rule = RULES[case.rule];
     let (outer, middle) = (unite(&case.subject, rule)?, unite(&case.clip, rule)?);
     let [outer_wall_width, inner_wall_width] = case.deltas.map(|units| ((f64::from(units.abs()) + 1.0) * 1e-6) as f32);
+
+    if let Some(params) = &case.walls {
+        let layers = make_walls(&[outer.clone(), middle, outer], params, &|| false)?;
+
+        return Ok(layers.into_iter().flat_map(named_walls).collect());
+    }
 
     let params = SurfaceParams {
         outer_wall_width,
@@ -259,7 +337,9 @@ fn compare_round(reference: &Path, round: usize) -> Result<Tally, Failure> {
         match run_port(case) {
             Err(_) if is_failed => tally.both_failed += 1,
             Ok(actual) if !is_failed && actual == expected => tally.identical += 1,
-            Ok(actual) if !is_failed && canonical(actual.clone()) == canonical(expected.clone()) => {
+            Ok(actual)
+                if !is_failed && case.walls.is_none() && canonical(actual.clone()) == canonical(expected.clone()) =>
+            {
                 tally.reordered += 1;
             }
             actual => {

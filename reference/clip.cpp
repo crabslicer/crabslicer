@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Runs OrcaSlicer's own Clipper and offsets on cases from the conformance tool and prints the results. Never shipped.
+// Runs OrcaSlicer's own Clipper, offsets, surfaces and walls on cases from the conformance tool and prints the results. Never shipped.
 
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +7,7 @@
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "surfaces.hpp"
+#include "walls.hpp"
 
 using namespace Slic3r;
 
@@ -18,12 +19,21 @@ static double number()
     return value;
 }
 
+// A number that is no count means that the input was read out of step. Making room for it could take all memory.
+static size_t count()
+{
+    double value = number();
+    if (!(value >= 0 && value <= 100000))
+        exit(3);
+    return size_t(value);
+}
+
 static Polygons polygons()
 {
     Polygons result;
-    result.resize(size_t(number()));
+    result.resize(count());
     for (Polygon &polygon : result) {
-        polygon.points.resize(size_t(number()));
+        polygon.points.resize(count());
         for (Point &point : polygon.points) {
             point.x() = coord_t(number());
             point.y() = coord_t(number());
@@ -70,7 +80,7 @@ int main()
     // The log would go to standard output, among the results.
     boost::log::core::get()->set_logging_enabled(false);
 
-    for (int count = int(number()); count > 0; -- count) {
+    for (size_t cases = count(); cases > 0; -- cases) {
         int   kind   = int(number());
         auto  op     = ClipperLib::ClipType(int(number()));
         auto  rule   = ClipperLib::PolyFillType(int(number()));
@@ -98,6 +108,13 @@ int main()
         }
 
         ExPolygons regions = union_ex(subject, rule);
+        if (kind == 9) {
+            std::vector<double> settings(WALL_NUMBERS);
+            for (double &value : settings)
+                value = number();
+            print_walls({ regions, union_ex(clip, rule), regions }, settings, "");
+            continue;
+        }
         if (kind == 8) {
             print_surfaces({ regions, union_ex(clip, rule), regions },
                            { (std::abs(double(delta1)) + 1) * 1e-6, (std::abs(double(delta2)) + 1) * 1e-6, int(op),

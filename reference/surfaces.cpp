@@ -11,7 +11,8 @@
 #include "libslic3r/Surface.hpp"
 #include "surfaces.hpp"
 
-namespace Slic3r {
+// In a namespace of their own, since walls.cpp uses the real ones.
+namespace Slic3r::stand_in {
 
 template<typename T> struct Option {
     T value;
@@ -121,12 +122,15 @@ static void print(const char *kind, const Points &points)
     printf("\n");
 }
 
-} // namespace Slic3r
+} // namespace Slic3r::stand_in
 
 using namespace Slic3r;
 
 void print_surfaces(const std::vector<ExPolygons> &layers, const SurfaceSettings &settings, const char *heading)
 {
+    using namespace Slic3r::stand_in;
+    using Slic3r::stand_in::print;
+
     Print       print_settings { { { settings.vase_bottom_layers >= 0 } } };
     PrintObject object { &print_settings };
     object.m_region.settings.bottom_shell_layers.value = std::max(0, settings.vase_bottom_layers);

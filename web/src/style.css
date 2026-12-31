@@ -14,6 +14,11 @@
   --bottom: #2f8fa3;
   --bridge: #8a5fc4;
   --internal: #dfe4e0;
+  --sparse: #b98f1f;
+  --solid: #6c8f4e;
+  --outer: #26312e;
+  --inner: #83918d;
+  --overhang: #c81e68;
   --grid: #cdd3cf;
   color-scheme: light dark;
   font: 15px/1.5 ui-sans-serif, system-ui, sans-serif;
@@ -34,6 +39,11 @@
     --bottom: #3fa9be;
     --bridge: #a481dc;
     --internal: #38433f;
+    --sparse: #c9a545;
+    --solid: #7fa063;
+    --outer: #e3e9e6;
+    --inner: #8b9995;
+    --overhang: #ff6aa2;
     --grid: #2b3432;
   }
 }
@@ -91,7 +101,12 @@ dt,
   cursor: pointer;
 }
 
-.button:hover {
+.button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.button:not(:disabled):hover {
   filter: brightness(1.07);
 }
 
@@ -128,6 +143,39 @@ input[type='number'] {
 .open:focus-within .button {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+#bed-width,
+#bed-depth,
+#nozzle-temperature,
+#bed-temperature {
+  width: 4.4rem;
+}
+
+#printer .unit {
+  white-space: nowrap;
+}
+
+#printer {
+  display: grid;
+  gap: 0.6rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--rule);
+}
+
+#printer .button {
+  margin-top: 0.4rem;
+  border: 0;
+  font: inherit;
+  font-weight: 600;
+}
+
+#gcode-status {
+  font-weight: 600;
+}
+
+#gcode-status:empty {
+  display: none;
 }
 
 #status {
@@ -217,7 +265,7 @@ figure {
   position: absolute;
   top: 1rem;
   right: 1rem;
-  width: min(17rem, 32%);
+  width: min(24rem, 40%);
   margin: 0;
   background: var(--panel);
   border: 1px solid var(--rule);
@@ -250,6 +298,18 @@ figcaption {
   background: var(--color);
 }
 
+.key.outer {
+  --color: var(--outer);
+}
+
+.key.inner {
+  --color: var(--inner);
+}
+
+.key.overhang {
+  --color: var(--overhang);
+}
+
 .key.top {
   --color: var(--top);
 }
@@ -262,8 +322,12 @@ figcaption {
   --color: var(--bridge);
 }
 
-.key.internal {
-  --color: var(--internal);
+.key.sparse {
+  --color: var(--sparse);
+}
+
+.key.solid {
+  --color: var(--solid);
 }
 
 .layer {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Runs OrcaSlicer's own slice_mesh(), slice_mesh_ex(), or that and then detect_surfaces_type(), on a job from the
-// conformance tool, and prints the contours, regions or surfaces. Never shipped.
+// Runs OrcaSlicer's own slice_mesh(), slice_mesh_ex(), or that and then detect_surfaces_type(), the wall generator,
+// the infill or the G-code, on a job from the conformance tool, and prints the contours, regions, surfaces, walls,
+// infill or G-code. Never shipped.
 
 #include <cstdio>
 #include <cstdlib>
@@ -9,7 +10,10 @@
 #include <oneapi/tbb/global_control.h>
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/TriangleMeshSlicer.hpp"
+#include "gcode_text.hpp"
+#include "infill.hpp"
 #include "surfaces.hpp"
+#include "walls.hpp"
 
 using namespace Slic3r;
 
@@ -45,7 +49,7 @@ int main(int argc, char **argv)
 
     auto header   = read<uint32_t>(file, 5);
     auto lengths  = read<double>(file, 3);
-    auto surfaces = read<double>(file, 6);
+    auto settings = read<double>(file, WALL_NUMBERS + INFILL_NUMBERS + GCODE_NUMBERS);
     auto matrix   = read<double>(file, 12);
     auto vertices = read<float>(file, 3 * header[0]);
     auto indices  = read<int32_t>(file, 3 * header[1]);
@@ -78,8 +82,23 @@ int main(int argc, char **argv)
     std::vector<ExPolygons> layers = slice_mesh_ex(mesh, heights, params);
 
     if (header[4] == 2) {
-        print_surfaces(layers, { surfaces[0], surfaces[1], int(surfaces[2]), surfaces[3] != 0, surfaces[4] != 0,
-                                 int(surfaces[5]) }, "layer\n");
+        print_surfaces(layers, { settings[0], settings[1], int(settings[2]), settings[3] != 0, settings[4] != 0,
+                                 int(settings[5]) }, "layer\n");
+        return 0;
+    }
+
+    if (header[4] == 3) {
+        print_walls(layers, settings, "layer\n");
+        return 0;
+    }
+
+    if (header[4] == 4 || header[4] == 5) {
+        print_infill(layers, settings, header[4] == 5, "layer\n");
+        return 0;
+    }
+
+    if (header[4] == 6) {
+        print_gcode(layers, settings, "layer\n");
         return 0;
     }
 

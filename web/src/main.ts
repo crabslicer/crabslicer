@@ -29,6 +29,9 @@ const fileInput = element<HTMLInputElement>('#file');
 const sampleSelect = element<HTMLSelectElement>('#sample');
 const heightInput = element<HTMLInputElement>('#layer-height');
 const layerSlider = element<HTMLInputElement>('#layer');
+const printerForm = element<HTMLFormElement>('#printer');
+const downloadButton = element<HTMLButtonElement>('#download');
+const gcodeStatus = element<HTMLElement>('#gcode-status');
 const status = element<HTMLElement>('#status');
 
 let sliced: Sliced | undefined;
@@ -41,6 +44,8 @@ function start(): void {
     onBusy() {
       document.body.dataset.state = 'busy';
       status.textContent = 'Slicing…';
+      downloadButton.disabled = true;
+      gcodeStatus.textContent = '';
     },
     onSliced(result) {
       // A new model opens cut a little above the middle; another layer height stays as far up as it was.
@@ -54,6 +59,7 @@ function start(): void {
       view2d.show(result);
 
       layerSlider.disabled = false;
+      downloadButton.disabled = false;
       layerSlider.max = String(layers);
       layerSlider.value = String(layer);
 
@@ -64,6 +70,17 @@ function start(): void {
     onFailed(message) {
       document.body.dataset.state = 'failed';
       status.textContent = `Could not slice this: ${message}.`;
+      downloadButton.disabled = true;
+      gcodeStatus.textContent = '';
+    },
+    onGcode(name, text) {
+      downloadButton.disabled = false;
+      gcodeStatus.textContent = '';
+      save(`${name.replace(/\.[^.]+$/, '')}.gcode`, text);
+    },
+    onGcodeFailed(message) {
+      downloadButton.disabled = false;
+      gcodeStatus.textContent = `No G-code: ${message}.`;
     },
   });
 
@@ -114,6 +131,22 @@ function start(): void {
     if (heightInput.reportValidity()) slicer.slice(Number(heightInput.value));
   });
 
+  printerForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!sliced) return;
+
+    const value = (selector: string) => Number(element<HTMLInputElement>(selector).value);
+
+    downloadButton.disabled = true;
+    gcodeStatus.textContent = 'Making the G-code…';
+    slicer.makeGcode(sliced.layerHeight, {
+      bedWidth: value('#bed-width'),
+      bedDepth: value('#bed-depth'),
+      nozzleTemperature: value('#nozzle-temperature'),
+      bedTemperature: value('#bed-temperature'),
+    });
+  });
+
   function selectLayer(result: Sliced, layer: number): void {
     view3d.setLayer(layer);
     view2d.setLayer(layer);
@@ -134,6 +167,17 @@ function start(): void {
   });
 
   void openSample(sampleSelect.value || 'idler');
+}
+
+function save(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/x.gcode' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+
+  // Some browsers have not read it yet when the click returns.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 function showFacts(result: Sliced): void {

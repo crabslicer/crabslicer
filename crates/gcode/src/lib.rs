@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Turns toolpaths into G-code, the commands that a printer follows.
+//!
+//! [`make_gcode`] puts the lines of [`crabslicer_toolpaths`] in order, opens the walls where their seams go, and adds
+//! travel, retraction, speeds, temperatures and cooling. What a printer needs before and after, such as finding its
+//! corner, is not part of it: see [`Gcode`].
+
+mod cooling;
+mod export;
+mod format;
+mod lines;
+mod outline_tree;
+mod params;
+mod seams;
+mod skirt;
+mod spline;
+#[cfg(test)]
+mod tests;
+mod writer;
+
+use std::fmt;
+
+use crabslicer_clipper::ClipError;
+use crabslicer_toolpaths::ToolpathError;
+
+pub use export::{Gcode, make_gcode};
+pub use params::{
+    Accelerations, Cooling, Filament, Flavor, GcodeParams, LiftKind, Retraction, Skirt, Speeds, Temperatures,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GcodeError {
+    /// `is_cancelled` said so.
+    Cancelled,
+    /// The regions, walls and infill are not of the same layers.
+    LayersDiffer,
+    /// A setting is too small or too large.
+    OutOfRange,
+    /// The settings of the lines are not usable, or the skirt could not be made.
+    Toolpaths(ToolpathError),
+}
+
+impl fmt::Display for GcodeError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Cancelled => write!(f, "cancelled"),
+            Self::LayersDiffer => write!(f, "the regions, walls and infill are not of the same layers"),
+            Self::OutOfRange => write!(f, "a setting is too small or too large"),
+            Self::Toolpaths(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for GcodeError {}
+
+impl From<ToolpathError> for GcodeError {
+    fn from(error: ToolpathError) -> Self {
+        if error == ToolpathError::Cancelled { Self::Cancelled } else { Self::Toolpaths(error) }
+    }
+}
+
+impl From<ClipError> for GcodeError {
+    fn from(error: ClipError) -> Self {
+        ToolpathError::from(error).into()
+    }
+}
+
+#[cfg(feature = "parallel")]
+fn for_each_layer<U: Send>(
+    count: usize,
+    make: impl Fn(usize) -> Result<U, GcodeError> + Sync + Send,
+) -> Result<Vec<U>, GcodeError> {
+    use rayon::prelude::*;
+
+    (0..count).into_par_iter().map(make).collect()
+}
+
+#[cfg(not(feature = "parallel"))]
+fn for_each_layer<U>(count: usize, make: impl Fn(usize) -> Result<U, GcodeError>) -> Result<Vec<U>, GcodeError> {
+    (0..count).map(make).collect()
+}

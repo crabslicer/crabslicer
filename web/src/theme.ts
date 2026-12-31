@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { SURFACE_KINDS, type SurfaceKind } from './messages';
+import { INFILL_KINDS, SURFACE_KINDS, WALL_KINDS, type InfillKind, type SurfaceKind, type WallKind } from './messages';
+
+type Kind = SurfaceKind | WallKind | InfillKind;
 
 /** The colours of what is drawn on canvases, from the page's own. All are written #rrggbb in style.css. */
-export interface Theme extends Record<SurfaceKind, string> {
+export interface Theme extends Record<Kind, string> {
   body: string;
   accent: string;
   ink: string;
@@ -14,10 +16,10 @@ export function readTheme(): Theme {
   const style = getComputedStyle(document.documentElement);
   const color = (name: string) => style.getPropertyValue(name).trim();
 
-  const surfaces = Object.fromEntries(SURFACE_KINDS.map((kind) => [kind, color(`--${kind}`)]));
+  const kinds = Object.fromEntries([...SURFACE_KINDS, ...WALL_KINDS, ...INFILL_KINDS].map((kind) => [kind, color(`--${kind}`)]));
 
   return {
-    ...(surfaces as Record<SurfaceKind, string>),
+    ...(kinds as Record<Kind, string>),
     body: color('--body'),
     accent: color('--accent'),
     ink: color('--ink'),

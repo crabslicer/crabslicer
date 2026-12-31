@@ -4,7 +4,18 @@
 
 export type Request =
   | { type: 'open'; id: number; name: string; bytes: ArrayBuffer; layerHeight: number }
-  | { type: 'slice'; id: number; layerHeight: number };
+  | { type: 'slice'; id: number; layerHeight: number }
+  | { type: 'gcode'; id: number; layerHeight: number; printer: Printer };
+
+/** What the G-code has to know of the printer. */
+export interface Printer {
+  /** In millimetres. */
+  bedWidth: number;
+  bedDepth: number;
+  /** In degrees Celsius. */
+  nozzleTemperature: number;
+  bedTemperature: number;
+}
 
 export interface Sliced {
   /** The number of the request that opened the model, so that a new model can be told from a new layer height. */
@@ -21,6 +32,18 @@ export interface Sliced {
   surfaces: Outlines;
   /** For each outline of the surfaces, a number in SURFACE_KINDS. */
   surfaceKinds: Uint8Array<ArrayBuffer>;
+  /** The middles of the walls' lines, from end to end. */
+  walls: Outlines;
+  /** For each line of the walls, a number in WALL_KINDS. */
+  wallKinds: Uint8Array<ArrayBuffer>;
+  /** For each line of the walls, in millimetres. */
+  wallWidths: Float32Array<ArrayBuffer>;
+  /** The middles of the infill's lines, from end to end. */
+  infill: Outlines;
+  /** For each line of the infill, a number in INFILL_KINDS. */
+  infillKinds: Uint8Array<ArrayBuffer>;
+  /** For each line of the infill, in millimetres. */
+  infillWidths: Float32Array<ArrayBuffer>;
 }
 
 export interface Outlines {
@@ -34,6 +57,13 @@ export interface Outlines {
 
 export const SURFACE_KINDS = ['internal', 'top', 'bottom', 'bridge'] as const;
 export type SurfaceKind = (typeof SURFACE_KINDS)[number];
+
+export const WALL_KINDS = ['outer', 'inner', 'overhang'] as const;
+export type WallKind = (typeof WALL_KINDS)[number];
+
+/** Both kinds of bridge look the same here: over nothing, and over the gaps of sparse infill. */
+export const INFILL_KINDS = ['sparse', 'solid', 'top', 'bottom', 'bridge', 'bridge'] as const;
+export type InfillKind = (typeof INFILL_KINDS)[number];
 
 /** The numbers of a layer's outlines. */
 export function outlinesOf({ layerEnds }: Outlines, layer: number): number[] {
@@ -58,6 +88,8 @@ export function outlineArea({ points, outlineEnds }: Outlines, outline: number):
 
 export type Response =
   | { type: 'sliced'; id: number; result: Sliced }
+  | { type: 'gcode'; id: number; name: string; text: string }
+  | { type: 'gcodeFailed'; id: number; message: string }
   | { type: 'failed'; id: number; message: string }
   /** The engine can no longer be used. */
   | { type: 'crashed'; reason: string };

@@ -38,10 +38,10 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 | Contours from a mesh | `slice_mesh` | Done |
 | Regions with holes from contours | `slice_mesh_ex`, Clipper, part of `ClipperUtils` | Done |
 | Top, bottom and bridge surfaces | `PrintObject::detect_surfaces_type` | Done, but for what is listed below |
-| Classic walls | `PerimeterGenerator` | Next |
-| Infill | `Fill` | |
-| G-code | `GCode`, `GCodeWriter` | |
-| Supports, Arachne, seams, multi-material | | |
+| Classic walls | `PerimeterGenerator::process_classic`, `Flow`, part of `ShortestPath` | Done, but for what is listed below |
+| Solid layers and infill | `PrintObject`, `Fill`, part of `ShortestPath` | Done, but for what is listed below |
+| G-code | `GCode`, `GCodeWriter`, `CoolingBuffer`, `SeamPlacer`, the skirt in `Print` | Done, but for what is listed below |
+| Supports, Arachne, multi-material | | |
 
 Left out of the surfaces so far:
 
@@ -49,6 +49,55 @@ Left out of the surfaces so far:
 - **Counterbore holes** that are bridged or filled, which needs walls first.
 - **Cutting the areas to fill** to the new surfaces, which also needs walls.
 - **The order of a layer's islands**, by distance. The surfaces come in the order of the regions they are found in.
+
+Left out of the walls so far:
+
+- **Lines that fill the gaps between walls.** The gaps are found, and given as regions. To fill them with lines of the
+  right width takes their middle line (`medial_axis`), and that takes a Voronoi diagram, a stage of its own. Infill is
+  not cut back around such lines either.
+- **Thin walls** (`detect_thin_wall`, off unless asked for), which need the same.
+- **Extra walls on overhangs** (`extra_perimeters_on_overhangs`, off unless asked for).
+- **Fuzzy skin, bridged counterbore holes, rafts and several materials.**
+
+OrcaSlicer's walls are Arachne's unless classic ones are chosen, so for now its usual output looks different.
+
+Left out of solid layers and infill so far:
+
+- **Most patterns.** Nine are there: rectilinear, aligned rectilinear, monotonic, monotonic line, grid, triangles,
+  tri-hexagon, cubic and cross hatch, which is OrcaSlicer's usual one. Gyroid, honeycomb, lightning, adaptive cubic and
+  the rest are not.
+- **Lines in gaps**, for the same reason as in walls. Narrow solid areas are filled as wide ones are, which is what
+  OrcaSlicer does with `detect_narrow_internal_solid_infill` off.
+- **Settings that are off unless asked for:** infill combined over several layers, several lines side by side, templates
+  that turn the infill from layer to layer, a bridge angle of one's own, an extra bridge layer, and the other ways to
+  keep vertical shells thick (`ensure_vertical_shell_thickness`).
+- **Rafts and several materials.**
+
+And where it differs:
+
+- **What patterns line up with.** Here the origin. In OrcaSlicer the middle of the object, so put the model there to get
+  the same.
+- **Ties between bridge directions** are settled by the order of a hash table in OrcaSlicer, and by the order of the
+  directions here.
+- **Very many separate pieces** in one top or bottom, over 2,000, are printed in the first order that is found, without
+  looking for a shorter one.
+
+Left out of the G-code so far:
+
+- **Seams** that are aligned, nearest or random. They go to the back, and are lined up from layer to layer.
+- **Brims, supports and ironing**, and several objects or materials, with their tool changes and wipe towers.
+- **Travel around walls** (`reduce_crossing_wall`) and **slower overhangs** (`enable_overhang_speed`).
+- **Vase mode** from start to end, arcs, scarf seams, jerk, pressure advance and input shaping.
+- **Firmware other than Marlin.**
+- **What a printer needs before and after.** OrcaSlicer takes that from the printer's profile, with its own language for
+  placeholders. The browser demo adds a few lines of its own.
+- **Time and filament estimates**, thumbnails, and the list of settings at the end of the file.
+
+Some of OrcaSlicer's quirks show in its G-code, and are kept: the height is said twice after some layer changes, and when
+the search for a row of seams ends before the top, it starts again two layers down instead of one.
+
+The curve through the seams adds up many small numbers, and the last digit depends on how many the processor takes at
+once. The port adds them one after another; the reference is built to do so for that one curve (`reference/spline.cpp`).
 
 ## Ported tests
 
@@ -58,5 +107,10 @@ Left out of the surfaces so far:
 | `libslic3r/test_clipper_utils.cpp` | `crates/clipper/tests/clipper.rs` | Ordering a tree's contours by distance |
 | `libslic3r/test_clipper_offset.cpp` | `crates/clipper/tests/clipper.rs` | A different offset for each side (`variable_offset`) |
 | `libslic3r/test_stl.cpp` | `crates/mesh/tests/read.rs` | |
+| `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |
+| `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
+| `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | |
+| `fff_print/test_printgcode.cpp`, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, several objects, estimates and the list of settings |
 
-OrcaSlicer has no test of its own for the surfaces, so `crates/slicing/tests/surfaces.rs` is new.
+OrcaSlicer has no tests of the surfaces, classic walls or solid layers by themselves, so
+`crates/slicing/tests/surfaces.rs`, `crates/toolpaths/tests/walls.rs` and `crates/toolpaths/tests/infill.rs` are new.

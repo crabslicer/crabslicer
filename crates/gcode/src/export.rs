@@ -1,0 +1,702 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ported from OrcaSlicer 2.4.2: GCode.cpp.
+
+//! Prints layer after layer: which line comes next, how the head gets there, and how fast.
+
+use std::f64::consts::PI;
+use std::fmt::Write;
+
+use crabslicer_geometry::{Bounds, Point, Region, Scale, path_length, simplify_path};
+use crabslicer_toolpaths::{Flow, Infill, InfillParams, LayerWalls, order_with_directions};
+
+use crate::cooling::{
+    Cooler, INTERNAL_BRIDGE_END, INTERNAL_BRIDGE_START, LINE_END, OUTER_WALL, OVERHANG_END, OVERHANG_START, SET_SPEED,
+    WIPE,
+};
+use crate::format::general;
+use crate::lines::{Line, Loop, Role, shorten};
+use crate::params::GcodeParams;
+use crate::seams::{LayerInput, Seams};
+use crate::skirt::{make_skirt, start_at};
+use crate::writer::{EPSILON, Writer, fan_command};
+use crate::{GcodeError, for_each_layer};
+
+/// In millimetres. Lines may be off by this much to need fewer commands.
+const TOLERANCE: f64 = 0.01;
+
+/// A print, in the order it is sent. Between `start` and the first layer belongs what the printer needs before it can
+/// print, such as `G28` to find its corner, and after `end` what it should do when it is done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gcode {
+    /// Heats up, and says which units are used.
+    pub start: String,
+    pub layers: Vec<String>,
+    /// Pulls the filament back and stops the fan. The heaters stay on.
+    pub end: String,
+}
+
+/// Lines that fill one area.
+struct Fill {
+    lines: Vec<Line>,
+    is_reversible: bool,
+    keeps_order: bool,
+}
+
+/// What is printed in one layer.
+struct Layer {
+    islands: Vec<Vec<Loop>>,
+    fills: Vec<Fill>,
+}
+
+/// Turns the lines of each layer, from the lowest up, into G-code.
+///
+/// `layers` are the solid regions, `walls` and `infill` what [`crabslicer_toolpaths`] made of them with the settings
+/// `print`. `is_cancelled` is asked now and then, possibly from several threads.
+pub fn make_gcode(
+    layers: &[Vec<Region>],
+    walls: &[LayerWalls],
+    infill: &[Vec<Infill>],
+    print: &InfillParams,
+    params: &GcodeParams,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Gcode, GcodeError> {
+    print.check()?;
+    params.check()?;
+
+    if layers.len() != walls.len() || layers.len() != infill.len() {
+        return Err(GcodeError::LayersDiffer);
+    }
+
+    let scale = print.scale;
+    let toolpaths = for_each_layer(layers.len(), |layer| Ok(Layer::new(&walls[layer], &infill[layer], scale)))?;
+    let input: Vec<LayerInput> = (0..layers.len())
+        .map(|layer| LayerInput {
+            islands: &toolpaths[layer].islands,
+            regions: &layers[layer],
+            middle: print.top_of(layer) - 0.5 * print.height_of(layer),
+            height: print.height_of(layer),
+            width: print.outer_wall_width(layer) as f32,
+            nozzle_diameter: print.nozzle_diameter,
+        })
+        .collect();
+    let seams = Seams::new(&input, scale, is_cancelled)?;
+
+    let first_width = print.widths.first_layer.map_or(Flow::usual_width(print.nozzle_diameter), |width| width as f32);
+    let skirt_flow = Flow::new(first_width, print.first_layer_height as f32)?;
+    let skirt = make_skirt(layers, &skirt_flow, params, scale)?;
+
+    let mut printer = Printer::new(print, params, &seams);
+    let start = printer.start();
+    let mut texts = Vec::with_capacity(layers.len());
+
+    for (number, layer) in toolpaths.iter().enumerate() {
+        if is_cancelled() {
+            return Err(GcodeError::Cancelled);
+        }
+
+        let skirt = if number < params.skirt.height as usize { &skirt[..] } else { &[] };
+        texts.push(printer.print_layer(number, layer, &layers[number], skirt, first_width)?);
+    }
+
+    Ok(Gcode { start, layers: texts, end: printer.end() })
+}
+
+impl Layer {
+    fn new(walls: &LayerWalls, infill: &[Infill], scale: Scale) -> Self {
+        let tolerance = scale.scaled(TOLERANCE);
+        let simplified = |mut line: Line| {
+            line.points = simplify_path(&line.points, tolerance);
+            line
+        };
+        let islands = walls.islands.iter().map(|island| {
+            island.iter().map(|wall| Loop(Loop::new(wall).0.into_iter().map(simplified).collect())).collect()
+        });
+        let fills = infill.iter().map(|fill| Fill {
+            lines: fill
+                .paths
+                .iter()
+                .map(|path| simplified(Line::new(fill.kind.into(), path.clone(), &fill.flow)))
+                .collect(),
+            is_reversible: fill.is_reversible,
+            keeps_order: fill.keeps_order,
+        });
+
+        Self { islands: islands.collect(), fills: fills.collect() }
+    }
+}
+
+struct Printer<'a> {
+    print: &'a InfillParams,
+    params: &'a GcodeParams,
+    seams: &'a Seams,
+    scale: Scale,
+    writer: Writer,
+    cooler: Cooler,
+    /// Where zero is on the bed.
+    origin: Point,
+    /// The end of the line printed or travelled last.
+    last: Option<Point>,
+    layer: usize,
+    /// How high the nozzle is while it prints this layer, in millimetres.
+    height: f64,
+    is_height_new: bool,
+    role: Option<Role>,
+    width: f32,
+    line_height: f32,
+    last_top: f32,
+    /// After the last layer, when no cooling takes the markers out.
+    is_done: bool,
+    /// The line that was printed last, from its end back.
+    wipe: Vec<Point>,
+    /// In millimetres of filament for each mm³.
+    filament_for_volume: f64,
+    /// In which layer the fan was last told that something hangs over nothing, or over sparse lines, if it still does.
+    overhang_fan: Option<usize>,
+    internal_bridge_fan: Option<usize>,
+}
+
+impl<'a> Printer<'a> {
+    fn new(print: &'a InfillParams, params: &'a GcodeParams, seams: &'a Seams) -> Self {
+        let filament = &params.filament;
+
+        Self {
+            print,
+            params,
+            seams,
+            scale: print.scale,
+            writer: Writer::new(params),
+            cooler: Cooler::new(params),
+            origin: Point::default(),
+            last: None,
+            layer: 0,
+            height: 0.0,
+            is_height_new: false,
+            role: None,
+            width: 0.0,
+            line_height: 0.0,
+            last_top: 0.0,
+            is_done: false,
+            wipe: Vec::new(),
+            filament_for_volume: filament.flow_ratio / (filament.diameter * filament.diameter * PI / 4.0),
+            overhang_fan: None,
+            internal_bridge_fan: None,
+        }
+    }
+
+    fn start(&mut self) -> String {
+        let temperatures = &self.params.temperatures;
+        self.writer.bed_temperature(temperatures.first_layer_bed, true);
+
+        if temperatures.first_layer_nozzle > 0 {
+            self.writer.nozzle_temperature(temperatures.first_layer_nozzle, false);
+            self.writer.nozzle_temperature(temperatures.first_layer_nozzle, true);
+        }
+
+        self.writer.units();
+        self.writer.position[2] = self.params.height_offset;
+
+        std::mem::take(&mut self.writer.text)
+    }
+
+    fn end(&mut self) -> String {
+        self.is_done = true;
+        self.retract();
+        self.writer.text.push_str(&fan_command(0));
+
+        std::mem::take(&mut self.writer.text)
+    }
+
+    fn print_layer(
+        &mut self,
+        number: usize,
+        layer: &Layer,
+        regions: &[Region],
+        skirt: &[Vec<Point>],
+        skirt_width: f32,
+    ) -> Result<String, GcodeError> {
+        let top = self.print.top_of(number);
+
+        self.layer = number;
+        self.writer.is_first_layer = number == 0;
+        self.go_to_layer(top);
+
+        if number < 2 {
+            self.set_up_layer(number);
+        }
+
+        self.set_origin(Point::default());
+        self.print_skirt(skirt, skirt_width)?;
+
+        let mut islands = sort_into_islands(layer, regions);
+
+        if islands.iter().any(|(walls, fills)| !walls.is_empty() || !fills.is_empty()) {
+            self.set_origin(self.params.position);
+        }
+
+        for (walls, fills) in &mut islands {
+            for ring in walls.iter().copied().flatten() {
+                let mut ring = ring.clone();
+                self.seams.open(number, &mut ring);
+                self.print_loop(&ring);
+            }
+
+            self.print_fills(fills);
+        }
+
+        let text = std::mem::take(&mut self.writer.text);
+
+        Ok(self.cooler.cool(&text, number))
+    }
+
+    fn go_to_layer(&mut self, top: f64) {
+        let height = if self.layer == 0 { top as f32 } else { top as f32 - self.last_top };
+        let _ = write!(self.writer.text, ";LAYER_CHANGE\n;Z:{}\n;HEIGHT:{}\n", general(top), general(height.into()));
+        self.last_top = top as f32;
+        self.line_height = height;
+
+        let height = top + self.params.height_offset;
+
+        if self.params.retraction.on_layer_change && self.writer.changes_height(height) {
+            self.retract();
+        }
+
+        self.is_height_new = true;
+        self.height = height;
+        self.writer.position[2] = height;
+    }
+
+    /// What differs between the first layer and the others.
+    fn set_up_layer(&mut self, number: usize) {
+        let GcodeParams { accelerations, temperatures, .. } = self.params;
+
+        if accelerations.usual > 0.0 && accelerations.first_layer > 0.0 {
+            let acceleration = if number == 0 { accelerations.first_layer } else { accelerations.usual };
+            self.writer.set_print_acceleration(rounded(acceleration));
+        }
+
+        if number == 1 {
+            if temperatures.nozzle > 0 && temperatures.nozzle != temperatures.first_layer_nozzle {
+                self.writer.nozzle_temperature(temperatures.nozzle, false);
+            }
+
+            self.writer.bed_temperature(temperatures.bed, false);
+        }
+    }
+
+    fn print_skirt(&mut self, loops: &[Vec<Point>], width: f32) -> Result<(), GcodeError> {
+        if loops.is_empty() {
+            return Ok(());
+        }
+
+        let height = if self.layer == 0 {
+            self.print.top_of(0)
+        } else {
+            self.print.top_of(self.layer) - self.print.top_of(self.layer - 1)
+        };
+        let flow = Flow::new(width, height as f32)?;
+
+        for (number, points) in loops.iter().enumerate() {
+            let is_first = self.layer == 0 && number == 0;
+            let start = if is_first { start_at(points, self.params.skirt.start_angle) } else { self.place() };
+            let mut ring = Loop(vec![Line::new(Role::Skirt, points.clone(), &flow)]);
+
+            ring.open_near(start, false, self.scale);
+            self.print_loop(&ring);
+        }
+
+        Ok(())
+    }
+
+    /// The end of the last line. At first the head is taken to be at the corner of the bed.
+    fn place(&self) -> Point {
+        self.last.unwrap_or_default()
+    }
+
+    /// Coordinates count from here from now on.
+    fn set_origin(&mut self, origin: Point) {
+        let (x, y) = (self.origin.x - origin.x, self.origin.y - origin.y);
+
+        for point in self.last.iter_mut().chain(&mut self.wipe) {
+            point.x += x;
+            point.y += y;
+        }
+
+        self.origin = origin;
+    }
+
+    fn on_bed(&self, point: Point) -> [f64; 2] {
+        let mm = self.scale.mm_per_unit();
+        let on_bed = |value: i64, origin: i64| value as f64 * mm + origin as f64 * mm;
+
+        [on_bed(point.x, self.origin.x), on_bed(point.y, self.origin.y)]
+    }
+
+    fn print_loop(&mut self, ring: &Loop) {
+        let speeds = &self.params.speeds;
+        let lines = ring.shortened(self.scale.scaled(self.params.seam_gap));
+        let is_small = ring.length() <= self.scale.scaled(speeds.small_wall_radius) * 2.0 * PI;
+        let small_speed = if speeds.small_walls == 0.0 { speeds.outer_wall * 0.5 } else { speeds.small_walls };
+
+        for line in &lines {
+            let is_slow = is_small && line.role.is_wall() && !line.role.is_bridge() && small_speed > 0.0;
+            self.print_line(line, is_slow.then_some(small_speed));
+        }
+
+        if !lines.is_empty() && self.params.retraction.wipes {
+            self.wipe.clear();
+
+            for &point in lines.iter().flat_map(|line| &line.points) {
+                if self.wipe.last() != Some(&point) {
+                    self.wipe.push(point);
+                }
+            }
+        }
+    }
+
+    /// Prints whatever is closest next: single lines, or all of a group whose order is fixed.
+    fn print_fills(&mut self, fills: &[&Fill]) {
+        let mut items: Vec<(&[Line], bool)> = Vec::new();
+
+        for fill in fills {
+            if fill.keeps_order {
+                items.push((&fill.lines, false));
+            } else {
+                items.extend(fill.lines.iter().map(|line| (std::slice::from_ref(line), fill.is_reversible)));
+            }
+        }
+
+        let ends = |lines: &[Line]| Some((*lines.first()?.points.first()?, *lines.last()?.points.last()?));
+        items.retain(|(lines, _)| ends(lines).is_some());
+
+        let places: Vec<(Point, Point)> = items.iter().filter_map(|(lines, _)| ends(lines)).collect();
+
+        for (index, is_reversed) in order_with_directions(&places, self.place(), |index| items[index].1) {
+            for line in items[index].0 {
+                let mut line = line.clone();
+
+                if is_reversed {
+                    line.points.reverse();
+                }
+
+                self.print_line(&line, None);
+
+                if self.params.retraction.wipes {
+                    line.points.reverse();
+                    self.wipe = line.points;
+                }
+            }
+        }
+    }
+
+    fn print_line(&mut self, line: &Line, speed: Option<f64>) {
+        let Some(&first) = line.points.first() else {
+            return;
+        };
+
+        if self.last != Some(first) || self.is_height_new {
+            let was_nowhere = self.last.is_none();
+            self.travel_to(first, line.role);
+
+            // OrcaSlicer makes sure, though the head is there already.
+            if was_nowhere {
+                self.writer.go_to_layer(self.height);
+            }
+        }
+
+        if !self.writer.is_at_height(self.height) {
+            self.writer.go_to_layer(self.height);
+        }
+
+        self.writer.unretract();
+        self.writer.set_print_acceleration(self.acceleration_of(line.role));
+
+        let volume = line.volume * self.params.filament.flow_ratio;
+        let filament = self.filament_for_volume * volume / self.params.filament.flow_ratio;
+        let speed = self.speed_of(line.role, speed, volume);
+
+        self.describe(line);
+
+        let marker = if line.role == Role::OuterWall { [SET_SPEED, OUTER_WALL].concat() } else { SET_SPEED.to_owned() };
+        self.writer.set_speed(speed * 60.0, &marker);
+        self.mark_fans(line.role);
+
+        let mm = self.scale.mm_per_unit();
+
+        for pair in line.points.windows(2) {
+            let length = path_length(pair) * mm;
+
+            if length >= EPSILON {
+                self.writer.extrude_to(self.on_bed(pair[1]), filament * length);
+            }
+        }
+
+        self.writer.text.push_str(LINE_END);
+        self.writer.text.push('\n');
+        self.last = line.points.last().copied();
+    }
+
+    /// Comments that tell other programs what is printed.
+    fn describe(&mut self, line: &Line) {
+        let text = &mut self.writer.text;
+
+        if self.role != Some(line.role) {
+            self.role = Some(line.role);
+            let _ = writeln!(text, ";TYPE:{}", line.role.name());
+        }
+
+        if self.width != line.width {
+            self.width = line.width;
+            let _ = writeln!(text, ";WIDTH:{}", general(line.width.into()));
+        }
+
+        if f64::from((self.line_height - line.height).abs()) > EPSILON {
+            self.line_height = line.height;
+            let _ = writeln!(text, ";HEIGHT:{}", general(line.height.into()));
+        }
+    }
+
+    /// Tells the cooling where the fan should blow harder.
+    fn mark_fans(&mut self, role: Role) {
+        let is_over_nothing = matches!(role, Role::Bridge | Role::OverhangWall);
+        let is_over_sparse = role == Role::InternalBridge;
+
+        for (is_needed, fan, start, end) in [
+            (is_over_nothing, &mut self.overhang_fan, OVERHANG_START, OVERHANG_END),
+            (is_over_sparse, &mut self.internal_bridge_fan, INTERNAL_BRIDGE_START, INTERNAL_BRIDGE_END),
+        ] {
+            let marker = if is_needed && *fan != Some(self.layer) {
+                *fan = Some(self.layer);
+                start
+            } else if !is_needed && fan.take().is_some() {
+                end
+            } else {
+                continue;
+            };
+
+            self.writer.text.push_str(marker);
+            self.writer.text.push('\n');
+        }
+    }
+
+    fn acceleration_of(&self, role: Role) -> u32 {
+        let all = &self.params.accelerations;
+
+        if all.usual <= 0.0 {
+            return 0;
+        }
+
+        let special = match role {
+            _ if self.layer == 0 && all.first_layer > 0.0 => all.first_layer,
+            _ if role.is_bridge() => all.bridge,
+            Role::Sparse => all.sparse,
+            Role::Solid => all.solid,
+            Role::OuterWall => all.outer_wall,
+            Role::InnerWall => all.inner_wall,
+            Role::Top => all.top,
+            _ => 0.0,
+        };
+
+        rounded(if special > 0.0 { special } else { all.usual })
+    }
+
+    /// In millimetres a second. `volume` is how many mm³ a millimetre takes.
+    fn speed_of(&self, role: Role, speed: Option<f64>, volume: f64) -> f64 {
+        let speeds = &self.params.speeds;
+        let max_volume = self.params.filament.max_volume;
+        let first = if role.is_wall() { speeds.first_layer } else { speeds.first_layer_infill };
+
+        let mut speed = speed.unwrap_or(match role {
+            Role::InnerWall => speeds.inner_wall,
+            Role::OuterWall => speeds.outer_wall,
+            Role::OverhangWall | Role::Bridge => speeds.bridge,
+            Role::InternalBridge => speeds.internal_bridge,
+            Role::Sparse => speeds.sparse,
+            Role::Solid => speeds.solid,
+            Role::Top => speeds.top,
+            Role::Bottom => speeds.first_layer_infill,
+            Role::Skirt => speeds.skirt,
+        });
+
+        if speed == 0.0 {
+            speed = max_volume / volume;
+        }
+
+        if self.layer == 0 {
+            if role != Role::Bottom {
+                speed = first;
+            }
+        } else if speeds.slow_layers > 1 && self.layer < speeds.slow_layers as usize && first < speed {
+            let share = self.layer as f64 / f64::from(speeds.slow_layers);
+            speed = speed.min((1.0 - share) * first + share * speed);
+        }
+
+        if role == Role::Skirt {
+            speed = speeds.skirt;
+        }
+
+        if max_volume > 0.0 { speed.min(max_volume / volume) } else { speed }
+    }
+
+    fn travel_to(&mut self, target: Point, role: Role) {
+        let length = path_length(&[self.place(), target]);
+        let is_long = length >= self.scale.scaled(self.params.retraction.least_travel);
+
+        self.writer.set_travel_acceleration(self.travel_acceleration(role, is_long));
+
+        if is_long {
+            self.retract();
+        } else {
+            self.wipe.clear();
+        }
+
+        let [x, y] = self.on_bed(target);
+        self.writer.travel_to([x, y, self.height], self.is_height_new);
+        self.is_height_new = false;
+        self.last = Some(target);
+    }
+
+    fn travel_acceleration(&self, role: Role, is_long: bool) -> u32 {
+        let all = &self.params.accelerations;
+
+        if all.usual <= 0.0 {
+            return 0;
+        }
+
+        if self.layer == 0 && rounded_down(all.first_layer_travel) > 0 {
+            return rounded(all.first_layer_travel);
+        }
+
+        // Short travel is as gentle as the line it leads to.
+        match role {
+            Role::OverhangWall if !is_long && all.bridge > 0.0 => rounded(all.bridge),
+            Role::OuterWall if !is_long && all.outer_wall > 0.0 => rounded(all.outer_wall),
+            _ => rounded(all.travel),
+        }
+    }
+
+    /// Pulls the filament back, wiping the nozzle if asked to, and lifts it on the next travel.
+    fn retract(&mut self) {
+        let retraction = self.params.retraction;
+
+        if retraction.wipes
+            && self.wipe.len() > 1
+            && self.scale.scaled(retraction.wipe_length) > self.scale.scaled(EPSILON)
+        {
+            self.retract_and_wipe();
+        }
+
+        self.wipe.clear();
+        self.writer.retract(retraction.length);
+
+        if retraction.length > 0.0 {
+            self.writer.lift_next_travel();
+        }
+    }
+
+    fn retract_and_wipe(&mut self) {
+        /// In millimetres a second.
+        const LEAST_SPEED: f64 = 10.0;
+
+        let retraction = self.params.retraction;
+        let mm = self.scale.mm_per_unit();
+        let speed = retraction.wipe_speed.unwrap_or(self.writer.speed / 60.0).max(LEAST_SPEED);
+
+        let mut path = vec![self.place()];
+        let rest = &self.wipe[1..];
+        path.extend(rest.iter().skip((rest.first() == path.first()).into()));
+
+        let whole = path_length(&path);
+        let distance = self.scale.scaled(retraction.wipe_length);
+        let (before, during) = split_retraction(&retraction, whole.min(distance) * mm, speed);
+
+        self.writer.retract(before);
+        shorten(&mut path, whole - distance);
+
+        if path.is_empty() {
+            return;
+        }
+
+        let distance = path_length(&path).clamp(EPSILON, distance);
+
+        self.writer.text.push_str(";WIPE_START\n");
+        self.writer.set_speed(speed * 60.0, if self.is_done { "" } else { WIPE });
+
+        for pair in path.windows(2) {
+            let share = path_length(pair) / distance;
+            self.writer.extrude_to(self.on_bed(pair[1]), -during * share);
+        }
+
+        self.writer.text.push_str(";WIPE_END\n");
+        self.last = path.last().copied();
+    }
+}
+
+/// How much is pulled back before and during a wipe of `distance` millimetres.
+fn split_retraction(retraction: &crate::Retraction, distance: f64, speed: f64) -> (f64, f64) {
+    let length = retraction.length;
+
+    if length <= EPSILON {
+        return (0.0, 0.0);
+    }
+
+    let before = length * (retraction.before_wipe * 0.01).clamp(0.0, 1.0);
+    let rest = length - before;
+    let possible = retraction.speed * distance / speed;
+
+    if rest <= EPSILON || possible <= EPSILON {
+        (before, 0.0)
+    } else if possible - rest > EPSILON {
+        (before, rest)
+    } else {
+        (before + rest - possible, possible)
+    }
+}
+
+type Island<'a> = (Vec<&'a [Loop]>, Vec<&'a Fill>);
+
+/// Which walls and infill are inside which region. What is in none comes last.
+fn sort_into_islands<'a>(layer: &'a Layer, regions: &[Region]) -> Vec<Island<'a>> {
+    let mut islands: Vec<Island> = (0..=regions.len()).map(|_| (Vec::new(), Vec::new())).collect();
+    let bounds: Vec<Bounds> =
+        regions.iter().map(|region| Bounds::of(region.outline.points.iter().copied()).unwrap_or_default()).collect();
+
+    // The smallest first, since a small one may be in a hole of a large one.
+    let size = |index: usize| {
+        let Bounds { min, max } = bounds[index];
+        (max.x - min.x) as f64 * (max.y - min.y) as f64
+    };
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by(|&a, &b| size(a).total_cmp(&size(b)));
+
+    let island_of = |point: Point| {
+        let is_inside = |&&index: &&usize| {
+            let Bounds { min, max } = bounds[index];
+            (min.x..max.x).contains(&point.x)
+                && (min.y..max.y).contains(&point.y)
+                && regions[index].outline.contains(point)
+        };
+        order.iter().find(is_inside).copied().unwrap_or(regions.len())
+    };
+
+    for walls in &layer.islands {
+        if let Some(line) = walls.first().and_then(|ring| ring.0.first()) {
+            islands[island_of(line.points[0])].0.push(walls);
+        }
+    }
+
+    for fill in &layer.fills {
+        if let Some(line) = fill.lines.first() {
+            islands[island_of(line.points[0])].1.push(fill);
+        }
+    }
+
+    islands
+}
+
+fn rounded(value: f64) -> u32 {
+    (value + 0.5).floor() as u32
+}
+
+fn rounded_down(value: f64) -> u32 {
+    value as u32
+}

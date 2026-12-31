@@ -15,7 +15,7 @@ use std::collections::BinaryHeap;
 use std::fmt;
 use std::ops::{Index, IndexMut};
 
-use crabslicer_geometry::Point;
+use crabslicer_geometry::{Bounds, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -59,29 +59,22 @@ impl fmt::Display for ClipError {
 }
 
 impl std::error::Error for ClipError {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bounds {
-    pub min: Point,
-    pub max: Point,
-}
-
 /// Rings by what they lie in: the outermost, their holes, the islands in those, and so on.
 #[derive(Clone, Debug, Default)]
-pub struct Tree {
-    pub nodes: Vec<Node>,
+pub struct Tree<P = Point> {
+    pub nodes: Vec<Node<P>>,
     /// The outermost rings, and open paths, as numbers into `nodes`.
     pub roots: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Node {
-    pub points: Vec<Point>,
+pub struct Node<P = Point> {
+    pub points: Vec<P>,
     pub children: Vec<usize>,
     pub is_open: bool,
 }
 
-impl Tree {
+impl<P: Default> Tree<P> {
     /// Takes away the frame that was added around everything, leaving what was in it.
     pub(crate) fn remove_outermost(&mut self) {
         self.roots = match self.roots[..] {
@@ -90,6 +83,67 @@ impl Tree {
         };
     }
 }
+
+/// A point that tells which contour it is from, or where two crossed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spot<M> {
+    pub x: i64,
+    pub y: i64,
+    pub mark: M,
+}
+
+impl<M: Mark> Spot<M> {
+    fn new(x: i64, y: i64) -> Self {
+        Self { x, y, mark: M::default() }
+    }
+
+    /// Whether both are in the same place. The original compares marks only where it asks whether points differ, and
+    /// there `!=` is used here too.
+    fn is_at(self, other: Self) -> bool {
+        (self.x, self.y) == (other.x, other.y)
+    }
+}
+
+impl<M> From<Spot<M>> for Point {
+    fn from(spot: Spot<M>) -> Self {
+        Point::new(spot.x, spot.y)
+    }
+}
+
+/// What points carry besides their place: nothing, or a number.
+pub trait Mark: Copy + Default + Eq {
+    const IS_USED: bool;
+
+    /// The mark of a point where edges with these marks at their ends cross.
+    fn of_crossing(ends: [Self; 4], crossings: &mut Vec<(Self, Self)>) -> Self;
+}
+
+impl Mark for () {
+    const IS_USED: bool = false;
+
+    fn of_crossing(_: [Self; 4], _: &mut Vec<(Self, Self)>) {}
+}
+
+impl Mark for i64 {
+    const IS_USED: bool = true;
+
+    /// Where a contour crosses itself, its own. For two contours, their marks are added to `crossings`, and the mark
+    /// is that place counted from -1 downwards.
+    fn of_crossing(mut ends: [Self; 4], crossings: &mut Vec<(Self, Self)>) -> Self {
+        ends.sort_unstable();
+        let first = ends[0];
+
+        let Some(&second) = ends.iter().find(|&&mark| mark != first) else {
+            return first;
+        };
+
+        crossings.push((first, second));
+        -(crossings.len() as i64)
+    }
+}
+
+/// Clips polygons without marks.
+pub type Clipper = Sweep<()>;
 
 type Id = u32;
 const NONE: Id = u32::MAX;
@@ -136,10 +190,10 @@ enum Side {
 }
 
 #[derive(Clone, Copy)]
-struct Edge {
-    bottom: Point,
-    current: Point,
-    top: Point,
+struct Edge<M> {
+    bottom: Spot<M>,
+    current: Spot<M>,
+    top: Spot<M>,
     /// Change of x for each y, or `HORIZONTAL`.
     slope: f64,
     role: Role,
@@ -161,12 +215,12 @@ struct Edge {
     prev_sorted: Id,
 }
 
-impl Edge {
-    fn new(point: Point, role: Role, next: Id, prev: Id) -> Self {
+impl<M: Mark> Edge<M> {
+    fn new(point: Spot<M>, role: Role, next: Id, prev: Id) -> Self {
         Self {
-            bottom: Point::default(),
+            bottom: Spot::default(),
             current: point,
-            top: Point::default(),
+            top: Spot::default(),
             slope: 0.0,
             role,
             side: Side::Left,
@@ -199,6 +253,7 @@ impl Edge {
     /// So that a horizontal edge starts where the edge below it ends.
     fn reverse_horizontal(&mut self) {
         std::mem::swap(&mut self.top.x, &mut self.bottom.x);
+        std::mem::swap(&mut self.top.mark, &mut self.bottom.mark);
     }
 
     fn is_maximum(&self, y: i64) -> bool {
@@ -219,16 +274,16 @@ struct LocalMinimum {
 }
 
 #[derive(Clone, Copy)]
-struct Crossing {
+struct Crossing<M> {
     first: Id,
     second: Id,
-    point: Point,
+    point: Spot<M>,
 }
 
 #[derive(Clone, Copy)]
-struct OutPoint {
+struct OutPoint<M> {
     ring: Id,
-    point: Point,
+    point: Spot<M>,
     next: Id,
     prev: Id,
 }
@@ -246,10 +301,10 @@ struct Ring {
 
 /// Two points where rings share an edge, to be joined once the sweep is done.
 #[derive(Clone, Copy)]
-struct Join {
+struct Join<M> {
     first: Id,
     second: Id,
-    offset: Point,
+    offset: Spot<M>,
 }
 
 /// Rounds 0.5 up to 1 and -0.5 up to 0.
@@ -277,20 +332,20 @@ fn slopes_equal(dx1: i64, dy1: i64, dx2: i64, dy2: i64) -> bool {
     dy1 as i128 * dx2 as i128 == dx1 as i128 * dy2 as i128
 }
 
-fn are_collinear(a: Point, b: Point, c: Point) -> bool {
+fn are_collinear<M: Mark>(a: Spot<M>, b: Spot<M>, c: Spot<M>) -> bool {
     are_parallel(a, b, b, c)
 }
 
-fn are_parallel(a: Point, b: Point, c: Point, d: Point) -> bool {
+fn are_parallel<M: Mark>(a: Spot<M>, b: Spot<M>, c: Spot<M>, d: Spot<M>) -> bool {
     slopes_equal(a.x.wrapping_sub(b.x), a.y.wrapping_sub(b.y), c.x.wrapping_sub(d.x), c.y.wrapping_sub(d.y))
 }
 
-fn slope_between(a: Point, b: Point) -> f64 {
+fn slope_between<M: Mark>(a: Spot<M>, b: Spot<M>) -> f64 {
     if a.y == b.y { HORIZONTAL } else { (b.x - a.x) as f64 / (b.y - a.y) as f64 }
 }
 
-fn is_between(a: Point, middle: Point, b: Point) -> bool {
-    if a == b || a == middle || b == middle {
+fn is_between<M: Mark>(a: Spot<M>, middle: Spot<M>, b: Spot<M>) -> bool {
+    if a.is_at(b) || a.is_at(middle) || b.is_at(middle) {
         false
     } else if a.x != b.x {
         (middle.x > a.x) == (middle.x < b.x)
@@ -303,13 +358,13 @@ fn spans_overlap(a1: i64, a2: i64, b1: i64, b2: i64) -> bool {
     a1.min(a2) < b1.max(b2) && b1.min(b2) < a1.max(a2)
 }
 
-fn crossing_point(first: &Edge, second: &Edge) -> Point {
+fn crossing_point<M: Mark>(first: &Edge<M>, second: &Edge<M>) -> Spot<M> {
     if first.slope == second.slope {
         let y = first.current.y;
-        return Point::new(first.x_at(y), y);
+        return Spot::new(first.x_at(y), y);
     }
 
-    let beside = |x: i64, other: &Edge| {
+    let beside = |x: i64, other: &Edge<M>| {
         if other.is_horizontal() {
             other.bottom.y
         } else {
@@ -318,16 +373,16 @@ fn crossing_point(first: &Edge, second: &Edge) -> Point {
     };
 
     let mut point = if first.slope == 0.0 {
-        Point::new(first.bottom.x, beside(first.bottom.x, second))
+        Spot::new(first.bottom.x, beside(first.bottom.x, second))
     } else if second.slope == 0.0 {
-        Point::new(second.bottom.x, beside(second.bottom.x, first))
+        Spot::new(second.bottom.x, beside(second.bottom.x, first))
     } else {
         let b1 = first.bottom.x as f64 - first.bottom.y as f64 * first.slope;
         let b2 = second.bottom.x as f64 - second.bottom.y as f64 * second.slope;
         let q = (b2 - b1) / (first.slope - second.slope);
         let x = if first.slope.abs() < second.slope.abs() { first.slope * q + b1 } else { second.slope * q + b2 };
 
-        Point::new(round(x), round(q))
+        Spot::new(round(x), round(q))
     };
 
     if point.y < first.top.y || point.y < second.top.y {
@@ -345,15 +400,16 @@ fn crossing_point(first: &Edge, second: &Edge) -> Point {
 }
 
 /// Clips polygons once: add them, then ask for the result as rings or as a tree.
-pub struct Clipper {
-    edges: Arena<Edge>,
+pub struct Sweep<M> {
+    edges: Arena<Edge<M>>,
     minima: Vec<LocalMinimum>,
-    points: Arena<OutPoint>,
+    points: Arena<OutPoint<M>>,
     rings: Arena<Ring>,
-    joins: Vec<Join>,
+    joins: Vec<Join<M>>,
     /// Horizontal edges that may turn out to be shared.
-    ghost_joins: Vec<Join>,
-    crossings: Vec<Crossing>,
+    ghost_joins: Vec<Join<M>>,
+    crossings: Vec<Crossing<M>>,
+    marked_crossings: Crossings<M>,
     /// The heights at which the sweep stops next.
     scanlines: BinaryHeap<i64>,
     maxima: Vec<i64>,
@@ -368,13 +424,45 @@ pub struct Clipper {
     strictly_simple: bool,
 }
 
-impl Default for Clipper {
+impl<M: Mark> Default for Sweep<M> {
     fn default() -> Self {
         Self::new()
     }
 }
 
 impl Clipper {
+    /// Adds closed polygons.
+    pub fn add<'a>(&mut self, paths: impl IntoIterator<Item = &'a [Point]>, role: Role) {
+        paths.into_iter().for_each(|path| self.add_path(path, (), role, true));
+    }
+
+    /// Adds open paths, which can only be cut, not cut others.
+    pub fn add_open<'a>(&mut self, paths: impl IntoIterator<Item = &'a [Point]>) {
+        paths.into_iter().for_each(|path| self.add_path(path, (), Role::Subject, false));
+    }
+
+    pub fn execute(mut self, operation: Operation, rule: FillRule) -> Result<Vec<Vec<Point>>, ClipError> {
+        self.sweep(operation, rule, false)?;
+
+        Ok(self
+            .rings
+            .ids()
+            .map(|ring| self.ring_points(ring))
+            .filter(|points: &Vec<Point>| points.len() >= 2)
+            .collect())
+    }
+
+    pub fn execute_tree(mut self, operation: Operation, rule: FillRule) -> Result<Tree, ClipError> {
+        self.sweep(operation, rule, true)?;
+
+        Ok(self.build_tree())
+    }
+}
+
+/// The marks of the two contours at each crossing.
+pub(crate) type Crossings<M> = Vec<(M, M)>;
+
+impl<M: Mark> Sweep<M> {
     pub fn new() -> Self {
         Self {
             edges: Arena(Vec::new()),
@@ -384,6 +472,7 @@ impl Clipper {
             joins: Vec::new(),
             ghost_joins: Vec::new(),
             crossings: Vec::new(),
+            marked_crossings: Vec::new(),
             scanlines: BinaryHeap::new(),
             maxima: Vec::new(),
             active: NONE,
@@ -410,31 +499,21 @@ impl Clipper {
         self
     }
 
-    /// Adds closed polygons.
-    pub fn add<'a>(&mut self, paths: impl IntoIterator<Item = &'a [Point]>, role: Role) {
-        paths.into_iter().for_each(|path| self.add_path(path, role, true));
-    }
-
-    /// Adds open paths, which can only be cut, not cut others.
-    pub fn add_open<'a>(&mut self, paths: impl IntoIterator<Item = &'a [Point]>) {
-        paths.into_iter().for_each(|path| self.add_path(path, Role::Subject, false));
-    }
-
-    pub fn execute(mut self, operation: Operation, rule: FillRule) -> Result<Vec<Vec<Point>>, ClipError> {
-        self.sweep(operation, rule, false)?;
-
-        Ok(self.rings.ids().map(|ring| self.ring_points(ring)).filter(|points| points.len() >= 2).collect())
-    }
-
-    pub fn execute_tree(mut self, operation: Operation, rule: FillRule) -> Result<Tree, ClipError> {
+    /// The parts of the paths, each as the points it runs through.
+    pub(crate) fn execute_marked(
+        mut self,
+        operation: Operation,
+        rule: FillRule,
+    ) -> Result<(Tree<Spot<M>>, Crossings<M>), ClipError> {
         self.sweep(operation, rule, true)?;
+        let tree = self.build_tree();
 
-        Ok(self.build_tree())
+        Ok((tree, self.marked_crossings))
     }
 
     // ---- Input ----
 
-    fn add_path(&mut self, path: &[Point], role: Role, is_closed: bool) {
+    pub(crate) fn add_path(&mut self, path: &[Point], mark: M, role: Role, is_closed: bool) {
         let mut count = path.len();
 
         while is_closed && count > 1 && path[count - 1] == path[0] {
@@ -462,6 +541,7 @@ impl Clipper {
         for (index, &point) in (0..).zip(path) {
             let next = if index == last { 0 } else { index + 1 };
             let prev = if index == 0 { last } else { index - 1 };
+            let point = Spot { x: point.x, y: point.y, mark };
             self.edges.push(Edge::new(point, role, base + next, base + prev));
         }
 
@@ -487,7 +567,7 @@ impl Clipper {
         loop {
             let Edge { next, prev, current, .. } = self.edges[edge];
 
-            if current == self.edges[next].current && (is_closed || next != start) {
+            if current.is_at(self.edges[next].current) && (is_closed || next != start) {
                 if edge == next {
                     break;
                 }
@@ -568,7 +648,7 @@ impl Clipper {
         // An open path may end where it starts.
         let prev = self.edges[edge].prev;
 
-        if self.edges[prev].bottom == self.edges[prev].top {
+        if self.edges[prev].bottom.is_at(self.edges[prev].top) {
             edge = self.edges[edge].next;
         }
 
@@ -644,7 +724,7 @@ impl Clipper {
         let is_horizontal = |edge: Id| edges[edge].is_horizontal();
 
         loop {
-            while edges[edge].bottom != edges[edges[edge].prev].bottom || edges[edge].current == edges[edge].top {
+            while edges[edge].bottom != edges[edges[edge].prev].bottom || edges[edge].current.is_at(edges[edge].top) {
                 edge = edges[edge].next;
             }
 
@@ -774,7 +854,7 @@ impl Clipper {
             for mut edge in [minimum.left, minimum.right] {
                 while edge != NONE {
                     let Edge { bottom, top, next_in_bound, .. } = self.edges[edge];
-                    let bounds = bounds.get_or_insert(Bounds { min: bottom, max: bottom });
+                    let bounds = bounds.get_or_insert(Bounds { min: bottom.into(), max: bottom.into() });
 
                     for point in [bottom, top] {
                         bounds.min = Point::new(bounds.min.x.min(point.x), bounds.min.y.min(point.y));
@@ -981,7 +1061,8 @@ impl Clipper {
 
         while edge != NONE && edge != right {
             // The first is taken to be on the right above the crossing.
-            self.cross(right, edge, self.edges[left].current);
+            let point = self.cross(right, edge, self.edges[left].current);
+            self.edges[left].current = point;
             edge = self.edges[edge].next_active;
         }
     }
@@ -1172,7 +1253,7 @@ impl Clipper {
     }
 
     fn swap_active(&mut self, a: Id, b: Id) {
-        let is_removed = |edge: &Edge| edge.next_active == edge.prev_active;
+        let is_removed = |edge: &Edge<M>| edge.next_active == edge.prev_active;
 
         if is_removed(&self.edges[a]) || is_removed(&self.edges[b]) {
             return;
@@ -1209,7 +1290,7 @@ impl Clipper {
     }
 
     fn swap_sorted(&mut self, a: Id, b: Id) {
-        let is_removed = |edge: &Edge| edge.next_sorted == NONE && edge.prev_sorted == NONE;
+        let is_removed = |edge: &Edge<M>| edge.next_sorted == NONE && edge.prev_sorted == NONE;
 
         if is_removed(&self.edges[a]) || is_removed(&self.edges[b]) {
             return;
@@ -1288,8 +1369,30 @@ impl Clipper {
         id
     }
 
-    /// Two edges cross, or touch, at `point`. Above it `first` is on the right.
-    fn cross(&mut self, first: Id, second: Id, point: Point) {
+    /// Marks a point on both edges, unless it is marked.
+    fn marked(&mut self, mut point: Spot<M>, first: Id, second: Id) -> Spot<M> {
+        if M::IS_USED && point.mark == M::default() {
+            let (e1, e2) = (&self.edges[first], &self.edges[second]);
+            let ends = [e1.bottom, e1.top, e2.bottom, e2.top];
+
+            point.mark = match ends.iter().find(|end| end.is_at(point)) {
+                Some(end) => end.mark,
+                None => M::of_crossing(ends.map(|end| end.mark), &mut self.marked_crossings),
+            };
+        }
+
+        point
+    }
+
+    /// Two edges cross, or touch, at `point`. Above it `first` is on the right. Gives the point with its mark.
+    fn cross(&mut self, first: Id, second: Id, point: Spot<M>) -> Spot<M> {
+        let point = self.marked(point, first, second);
+        self.cross_at(first, second, point);
+
+        point
+    }
+
+    fn cross_at(&mut self, first: Id, second: Id, point: Spot<M>) {
         let (e1, e2) = (self.edges[first], self.edges[second]);
         let (contributes1, contributes2) = (e1.out >= 0, e2.out >= 0);
 
@@ -1377,7 +1480,7 @@ impl Clipper {
         (self.edges[second].side, self.edges[second].out) = (e1.side, e1.out);
     }
 
-    fn cross_open(&mut self, first: Id, second: Id, point: Point) {
+    fn cross_open(&mut self, first: Id, second: Id, point: Spot<M>) {
         let (e1, e2) = (self.edges[first], self.edges[second]);
 
         if e1.wind_delta == 0 && e2.wind_delta == 0 {
@@ -1421,7 +1524,7 @@ impl Clipper {
 
     fn maximum_pair(&self, edge: Id) -> Id {
         let Edge { next, prev, top, .. } = self.edges[edge];
-        let is_pair = |other: Id| self.edges[other].top == top && self.edges[other].next_in_bound == NONE;
+        let is_pair = |other: Id| self.edges[other].top.is_at(top) && self.edges[other].next_in_bound == NONE;
 
         [next, prev].into_iter().find(|&other| is_pair(other)).unwrap_or(NONE)
     }
@@ -1460,7 +1563,7 @@ impl Clipper {
 
     fn process_horizontal(&mut self, mut edge: Id) {
         let is_open = self.edges[edge].wind_delta == 0;
-        let direction = |edge: &Edge| {
+        let direction = |edge: &Edge<M>| {
             let (from, to) = (edge.bottom.x, edge.top.x);
             (from < to, from.min(to), from.max(to))
         };
@@ -1490,7 +1593,7 @@ impl Clipper {
 
         loop {
             let is_last = edge == last;
-            let next_of = |edge: &Edge, to_right: bool| if to_right { edge.next_active } else { edge.prev_active };
+            let next_of = |edge: &Edge<M>, to_right: bool| if to_right { edge.next_active } else { edge.prev_active };
             let mut other = next_of(&self.edges[edge], to_right);
 
             while other != NONE {
@@ -1503,7 +1606,7 @@ impl Clipper {
                     }
 
                     if self.edges[edge].out >= 0 && !is_open {
-                        self.add_point(edge, Point::new(peak, self.edges[edge].bottom.y));
+                        self.add_point(edge, Spot::new(peak, self.edges[edge].bottom.y));
                     }
 
                     passed.pop();
@@ -1524,6 +1627,8 @@ impl Clipper {
                 }
 
                 if horizontal.out >= 0 && !is_open {
+                    let (left, right) = if to_right { (edge, other) } else { (other, edge) };
+                    self.edges[other].current = self.marked(self.edges[other].current, left, right);
                     added = self.add_point(edge, self.edges[other].current);
                     self.join_with_waiting_horizontals(edge, added);
                     self.ghost_joins.push(Join { first: added, second: NONE, offset: horizontal.bottom });
@@ -1539,7 +1644,7 @@ impl Clipper {
                     return;
                 }
 
-                let point = Point::new(x, horizontal.current.y);
+                let point = Spot::new(x, horizontal.current.y);
 
                 if to_right {
                     self.cross(edge, other, point);
@@ -1600,7 +1705,7 @@ impl Clipper {
 
     /// Notes a join when the edge to the left or right starts in the same point and runs the same way. Whether that is
     /// judged from its bottom or from where it is now is up to the caller, as the two can differ by rounding.
-    fn join_with_neighbour(&mut self, edge: Id, first: Id, from: fn(&Edge) -> Point) {
+    fn join_with_neighbour(&mut self, edge: Id, first: Id, from: fn(&Edge<M>) -> Spot<M>) {
         let e = self.edges[edge];
 
         for neighbour in [e.prev_active, e.next_active] {
@@ -1610,7 +1715,7 @@ impl Clipper {
 
             let n = self.edges[neighbour];
 
-            if n.current == e.bottom
+            if n.current.is_at(e.bottom)
                 && n.wind_delta != 0
                 && n.out >= 0
                 && n.current.y > n.top.y
@@ -1682,7 +1787,7 @@ impl Clipper {
                     let mut point = crossing_point(&self.edges[edge], &self.edges[next]);
 
                     if point.y < top {
-                        point = Point::new(self.edges[edge].x_at(top), top);
+                        point = Spot::new(self.edges[edge].x_at(top), top);
                     }
 
                     self.crossings.push(Crossing { first: edge, second: next, point });
@@ -1715,7 +1820,7 @@ impl Clipper {
         self.crossings.sort_by_key(|crossing| std::cmp::Reverse(crossing.point.y));
 
         for index in 0..self.crossings.len() {
-            let are_neighbours = |crossing: &Crossing| {
+            let are_neighbours = |crossing: &Crossing<M>| {
                 let first = &self.edges[crossing.first];
                 first.next_sorted == crossing.second || first.prev_sorted == crossing.second
             };
@@ -1766,7 +1871,12 @@ impl Clipper {
 
                 self.push_sorted(edge);
             } else {
-                self.edges[edge].current = Point::new(e.x_at(top), top);
+                let mark = match top {
+                    y if y == e.top.y => e.top.mark,
+                    y if y == e.bottom.y => e.bottom.mark,
+                    _ => M::default(),
+                };
+                self.edges[edge].current = Spot { x: e.x_at(top), y: top, mark };
             }
 
             if self.strictly_simple {
@@ -1809,9 +1919,10 @@ impl Clipper {
         let before = self.edges[e.prev_active];
 
         if before.out >= 0 && before.wind_delta != 0 && before.current.x == e.current.x {
-            let first = self.add_point(e.prev_active, e.current);
-            let second = self.add_point(edge, e.current);
-            self.joins.push(Join { first, second, offset: e.current });
+            let point = self.marked(e.current, e.prev_active, edge);
+            let first = self.add_point(e.prev_active, point);
+            let second = self.add_point(edge, point);
+            self.joins.push(Join { first, second, offset: point });
         }
     }
 
@@ -1835,10 +1946,12 @@ impl Clipper {
                 break;
             }
 
-            self.cross(edge, next, top);
+            let top = self.cross(edge, next, self.edges[edge].top);
+            self.edges[edge].top = top;
             self.swap_active(edge, next);
         }
 
+        let top = self.edges[edge].top;
         let (out, pair_out) = (self.edges[edge].out, self.edges[pair].out);
 
         if out >= 0 && pair_out >= 0 {
@@ -1868,7 +1981,7 @@ impl Clipper {
         self.rings.push(Ring { id, is_hole: false, is_open: false, first_left: NONE, points: NONE, bottom: NONE })
     }
 
-    fn add_point(&mut self, edge: Id, point: Point) -> Id {
+    fn add_point(&mut self, edge: Id, point: Spot<M>) -> Id {
         let e = self.edges[edge];
 
         if e.out < 0 {
@@ -1892,7 +2005,7 @@ impl Clipper {
         let last = self.points[first].prev;
         let end = if e.side == Side::Left { first } else { last };
 
-        if self.points[end].point == point {
+        if self.points[end].point.is_at(point) {
             return end;
         }
 
@@ -1938,7 +2051,7 @@ impl Clipper {
     }
 
     /// Starts a ring where two edges part.
-    fn start_ring(&mut self, first: Id, second: Id, point: Point) -> Id {
+    fn start_ring(&mut self, first: Id, second: Id, point: Spot<M>) -> Id {
         let (e1, e2) = (self.edges[first], self.edges[second]);
         let (left, right) = if e2.is_horizontal() || e1.slope > e2.slope { (first, second) } else { (second, first) };
 
@@ -1962,7 +2075,7 @@ impl Clipper {
             if before_x == x
                 && e.wind_delta != 0
                 && before.wind_delta != 0
-                && are_parallel(Point::new(before_x, point.y), before.top, Point::new(x, point.y), e.top)
+                && are_parallel(Spot::new(before_x, point.y), before.top, Spot::new(x, point.y), e.top)
             {
                 let second = self.add_point(prev, point);
                 self.joins.push(Join { first: added, second, offset: e.top });
@@ -1973,7 +2086,7 @@ impl Clipper {
     }
 
     /// Two edges meet and end: this closes a ring, or joins two.
-    fn end_ring(&mut self, first: Id, second: Id, point: Point) {
+    fn end_ring(&mut self, first: Id, second: Id, point: Spot<M>) {
         self.add_point(first, point);
 
         if self.edges[second].wind_delta == 0 {
@@ -2050,7 +2163,7 @@ impl Clipper {
             if p.point.y > b.y || (p.point.y == b.y && p.point.x < b.x) {
                 best = id;
                 same = NONE;
-            } else if p.point == b && p.next != best && p.prev != best {
+            } else if p.point.is_at(b) && p.next != best && p.prev != best {
                 same = id;
             }
 
@@ -2078,10 +2191,10 @@ impl Clipper {
     fn first_is_bottom(&self, first: Id, second: Id) -> bool {
         let slopes = |start: Id| {
             let from = self.points[start].point;
-            let steepness = |step: fn(&OutPoint) -> Id| {
+            let steepness = |step: fn(&OutPoint<M>) -> Id| {
                 let mut id = step(&self.points[start]);
 
-                while self.points[id].point == from && id != start {
+                while self.points[id].point.is_at(from) && id != start {
                     id = step(&self.points[id]);
                 }
 
@@ -2220,12 +2333,12 @@ impl Clipper {
     }
 
     /// Joins two rings, or splits one, where they share an edge.
-    fn join_points(&mut self, join: &mut Join, is_same_ring: bool) -> bool {
+    fn join_points(&mut self, join: &mut Join<M>, is_same_ring: bool) -> bool {
         let (mut op1, mut op2) = (join.first, join.second);
         let at = |clipper: &Self, id: Id| clipper.points[id].point;
         let is_horizontal = at(self, op1).y == join.offset.y;
 
-        if is_horizontal && at(self, op1) == join.offset && at(self, op2) == join.offset {
+        if is_horizontal && at(self, op1).is_at(join.offset) && at(self, op2).is_at(join.offset) {
             // Edges that touch without running along each other.
             if !is_same_ring {
                 return false;
@@ -2234,7 +2347,7 @@ impl Clipper {
             let goes_down = |start: Id| {
                 let mut id = self.points[start].next;
 
-                while id != start && at(self, id) == join.offset {
+                while id != start && at(self, id).is_at(join.offset) {
                     id = self.points[id].next;
                 }
 
@@ -2335,14 +2448,14 @@ impl Clipper {
     }
 
     /// The other end of the edge from `start` towards `offset`, and whether it is behind.
-    fn shared_end(&self, start: Id, offset: Point) -> Option<(Id, bool)> {
+    fn shared_end(&self, start: Id, offset: Spot<M>) -> Option<(Id, bool)> {
         let from = self.points[start].point;
 
         [false, true].into_iter().find_map(|backwards| {
             let step = |id: Id| if backwards { self.points[id].prev } else { self.points[id].next };
             let mut id = step(start);
 
-            while self.points[id].point == from && id != start {
+            while self.points[id].point.is_at(from) && id != start {
                 id = step(id);
             }
 
@@ -2373,7 +2486,7 @@ impl Clipper {
         &mut self,
         (op1, to_right1): (Id, bool),
         (op2, to_right2): (Id, bool),
-        point: Point,
+        point: Spot<M>,
         discards_left: bool,
     ) -> bool {
         if to_right1 == to_right2 {
@@ -2395,7 +2508,7 @@ impl Clipper {
     }
 
     /// Finds or makes a point at `at` on a horizontal edge, and doubles it.
-    fn cut_horizontal(&mut self, mut id: Id, to_right: bool, at: Point, discards_left: bool) -> (Id, Id) {
+    fn cut_horizontal(&mut self, mut id: Id, to_right: bool, at: Spot<M>, discards_left: bool) -> (Id, Id) {
         loop {
             let OutPoint { point, next, .. } = self.points[id];
             let ahead = self.points[next].point;
@@ -2578,7 +2691,7 @@ impl Clipper {
     }
 
     /// Nothing when the point is on the ring.
-    fn is_inside(&self, point: Point, ring: Id) -> Option<bool> {
+    fn is_inside(&self, point: Spot<M>, ring: Id) -> Option<bool> {
         let mut is_inside = false;
         let mut id = ring;
 
@@ -2630,7 +2743,7 @@ impl Clipper {
             id = self.points[id].next;
             let prev = self.points[id].prev;
 
-            if self.points[id].point == self.points[prev].point {
+            if self.points[id].point.is_at(self.points[prev].point) {
                 if id == last {
                     last = prev;
                 }
@@ -2660,8 +2773,8 @@ impl Clipper {
 
             let (before, after) = (self.points[prev].point, self.points[next].point);
 
-            if point == after
-                || point == before
+            if point.is_at(after)
+                || point.is_at(before)
                 || (are_collinear(before, point, after) && (!self.strictly_simple || !is_between(before, point, after)))
             {
                 last_kept = NONE;
@@ -2698,7 +2811,7 @@ impl Clipper {
                 while other != self.rings[ring].points {
                     let (a, b) = (self.points[id], self.points[other]);
 
-                    if a.point == b.point && b.next != id && b.prev != id {
+                    if a.point.is_at(b.point) && b.next != id && b.prev != id {
                         self.link(b.prev, id);
                         self.link(a.prev, other);
                         self.rings[ring].points = id;
@@ -2722,7 +2835,7 @@ impl Clipper {
 
     // ---- The result ----
 
-    fn ring_points(&self, ring: Id) -> Vec<Point> {
+    fn ring_points<P: From<Spot<M>>>(&self, ring: Id) -> Vec<P> {
         let first = self.rings[ring].points;
         let mut result = Vec::new();
 
@@ -2734,7 +2847,7 @@ impl Clipper {
         let mut id = start;
 
         loop {
-            result.push(self.points[id].point);
+            result.push(self.points[id].point.into());
             id = self.points[id].prev;
 
             if id == start {
@@ -2743,12 +2856,12 @@ impl Clipper {
         }
     }
 
-    fn build_tree(&mut self) -> Tree {
-        let mut tree = Tree::default();
+    fn build_tree<P: Default + From<Spot<M>>>(&mut self) -> Tree<P> {
+        let mut tree = Tree { nodes: Vec::<Node<P>>::new(), roots: Vec::new() };
         let mut node_of = vec![None; self.rings.0.len()];
 
         for ring in self.rings.ids() {
-            let points = self.ring_points(ring);
+            let points: Vec<P> = self.ring_points(ring);
             let Ring { is_hole, is_open, first_left, .. } = self.rings[ring];
 
             if points.len() < if is_open { 2 } else { 3 } {

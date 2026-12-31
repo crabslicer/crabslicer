@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-/** One layer seen from above, coloured by what is above and below each part. */
+/** One layer seen from above: the lines it is printed with, coloured by what they are. */
 
-import { outlinesOf, SURFACE_KINDS, type Outlines, type Sliced } from './messages';
+import { INFILL_KINDS, outlinesOf, SURFACE_KINDS, WALL_KINDS, type Outlines, type Sliced } from './messages';
 import type { Theme } from './theme';
 
 export class View2d {
@@ -57,6 +57,30 @@ export class View2d {
     const zoom = Math.min((width - 2 * margin) / sliced.size[0], (height - 2 * margin) / sliced.size[1]);
     context.setTransform(scale * zoom, 0, 0, -scale * zoom, (width / 2) * scale, (height / 2) * scale);
 
+    const { walls, wallKinds, wallWidths, infill, infillKinds, infillWidths } = sliced;
+
+    if (outlinesOf(walls, this.layer).length + outlinesOf(infill, this.layer).length === 0) {
+      this.paintAreas(context, sliced, 1.5 / zoom);
+      return;
+    }
+
+    context.lineJoin = 'round';
+
+    const paintLines = (lines: Outlines, widths: Float32Array, color: (line: number) => string) => {
+      for (const line of outlinesOf(lines, this.layer)) {
+        // As wide as they are printed, but with a little left between them to tell them apart.
+        context.lineWidth = Math.max(0.8 * widths[line], 0.7 / zoom);
+        context.strokeStyle = color(line);
+        context.stroke(linePath(lines, line));
+      }
+    };
+
+    paintLines(infill, infillWidths, (line) => theme[INFILL_KINDS[infillKinds[line]]]);
+    paintLines(walls, wallWidths, (line) => theme[WALL_KINDS[wallKinds[line]]]);
+  }
+
+  /** For layers too high to be printed with lines. */
+  private paintAreas(context: CanvasRenderingContext2D, sliced: Sliced, lineWidth: number): void {
     const { surfaces, surfaceKinds, regions } = sliced;
     const areas = SURFACE_KINDS.map(() => new Path2D());
 
@@ -66,13 +90,12 @@ export class View2d {
 
     // Holes run the other way round, so they are left empty.
     areas.forEach((area, kind) => {
-      context.fillStyle = theme[SURFACE_KINDS[kind]];
+      context.fillStyle = this.theme[SURFACE_KINDS[kind]];
       context.fill(area, 'nonzero');
     });
 
-    context.lineJoin = 'round';
-    context.lineWidth = 1.5 / zoom;
-    context.strokeStyle = theme.ink;
+    context.lineWidth = lineWidth;
+    context.strokeStyle = this.theme.ink;
 
     for (const outline of outlinesOf(regions, this.layer)) {
       context.stroke(outlinePath(regions, outline));
@@ -80,13 +103,18 @@ export class View2d {
   }
 }
 
-function outlinePath({ points, outlineEnds }: Outlines, outline: number): Path2D {
+function linePath({ points, outlineEnds }: Outlines, outline: number): Path2D {
   const path = new Path2D();
 
   for (let point = outline ? outlineEnds[outline - 1] : 0; point < outlineEnds[outline]; point++) {
     path.lineTo(points[2 * point], points[2 * point + 1]);
   }
 
+  return path;
+}
+
+function outlinePath(outlines: Outlines, outline: number): Path2D {
+  const path = linePath(outlines, outline);
   path.closePath();
 
   return path;

@@ -25,8 +25,9 @@ CrabSlicer is a port of [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer)'s
 libraries that run anywhere: in a web page, in a desktop app, on a command line or in a service.
 
 > [!IMPORTANT]
-> This is the very beginning. CrabSlicer cuts models into layers and finds their tops, bottoms and bridges,
-> exactly as OrcaSlicer does. It does **not** make G-code yet, so you cannot print with it. To print something today, use OrcaSlicer.
+> This is the very beginning. CrabSlicer turns simple models into G-code, the same as OrcaSlicer's to the last digit for
+> what is ported. But nobody has printed with it yet, and it has no supports, brims or printer profiles. To print
+> something you care about today, use OrcaSlicer.
 
 ## Why CrabSlicer?
 
@@ -44,7 +45,7 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 ## Quickstart
 
-[Open the demo](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, and scroll through its layers.
+[Open the demo](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, scroll through its layers, and download the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
@@ -63,7 +64,9 @@ let layers = slice_mesh(&mesh, &[0.1, 0.3, 0.5], &SliceParams::default(), &|| fa
 ```
 
 `slice_regions` does the same and gives solid regions, each with its holes. `find_surfaces` splits those into tops,
-bottoms, bridges and what is inside.
+bottoms, bridges and what is inside. In `crabslicer-toolpaths`, `make_walls` gives the walls in the order they are
+printed, `find_fill_areas` finds what to fill solid and what sparsely, and `make_infill` draws the lines.
+`make_gcode` in `crabslicer-gcode` turns all of that into commands for the printer.
 
 ## The same result as OrcaSlicer
 
@@ -72,8 +75,8 @@ their output is compared point by point.
 
 | | Compared | Identical to OrcaSlicer 2.4.2 |
 |---|---|---|
-| **Layers**, from 26 models sliced 38 ways | 92,351 | 92,351 |
-| **Random polygons**, united, cut, offset and split into surfaces | 2,000,000 | 2,000,000 |
+| **Layers**, from 27 models sliced 114 ways, 18 of them all the way to G-code | 334,070 | 334,070 |
+| **Random polygons**, united, cut, offset, split into surfaces and given walls | 2,000,000 | 2,000,000 |
 
 [docs/porting.md](docs/porting.md) tells how, and lists the few places where the port differs on purpose. OrcaSlicer's
 own tests are ported too, stage by stage.
@@ -86,6 +89,8 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-mesh`](crates/mesh)** | Reads STL and OBJ files into triangle meshes. |
 | **[`crabslicer-clipper`](crates/clipper)** | Unites, intersects, subtracts and offsets polygons. |
 | **[`crabslicer-slicing`](crates/slicing)** | Cuts a mesh into contours and solid regions, and finds tops, bottoms and bridges. |
+| **[`crabslicer-toolpaths`](crates/toolpaths)** | Lays the walls and the infill of each layer. |
+| **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
 | **[`crabslicer-web`](crates/web)** and **[`web/`](web)** | The browser demo. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
 
@@ -97,16 +102,19 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Cut a mesh into contours
 - [x] Turn contours into solid regions with holes
 - [x] Find top, bottom and bridge surfaces
+- [x] Classic walls, but for [the thinnest parts](docs/porting.md#stages)
 - [x] A browser demo that shows them, layer by layer
-- [ ] Classic walls
-- [ ] Solid layers and infill
-- [ ] G-code: the first printable cube
+- [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
+- [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
+- [ ] The first cube from a real printer
 - [ ] A desktop and browser app with a preview
 
 <details>
 <summary>Later</summary>
 
-- [ ] Supports, Arachne walls, seams
+- [ ] Lines in thin walls and gaps, Arachne walls
+- [ ] The other infill patterns
+- [ ] Supports, brims, seams anywhere but at the back
 - [ ] OrcaSlicer's printer profiles and project files
 - [ ] Multi-material
 - [ ] MCP server and slicing service

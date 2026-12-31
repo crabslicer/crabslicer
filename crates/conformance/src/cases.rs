@@ -2,8 +2,15 @@
 
 //! What each model is tried with: ordinary layers, planes exactly on its flat faces, turned, and broken.
 
+use crabslicer_gcode::GcodeParams;
 use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
+use crabslicer_toolpaths::{
+    Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, WallDirection, WallParams, WallSequence,
+};
+
+use crate::gcode::printed;
+use crate::infill::Print;
 
 pub struct Case {
     pub name: &'static str,
@@ -13,11 +20,16 @@ pub struct Case {
     pub heights: Vec<f32>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Stage {
     Contours,
     Regions,
     Surfaces(SurfaceParams),
+    Walls(Box<WallParams>),
+    Areas(Box<Print>),
+    /// Areas, and the lines in them.
+    Fills(Box<Print>),
+    Gcode(Box<(Print, GcodeParams)>),
 }
 
 pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
@@ -69,7 +81,16 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
     let supported = SurfaceParams { is_fully_supported: true, ..second_bridge };
     let vase = |layers| SurfaceParams { vase_bottom_layers: Some(layers), ..usual };
 
-    vec![
+    let wall_case = |name, mesh: TriangleMesh, params, walls, heights: &Vec<f32>| Case {
+        name,
+        mesh,
+        stage: Stage::Walls(Box::new(walls)),
+        params,
+        heights: heights.clone(),
+    };
+    let walls = wall_params();
+
+    let mut cases = vec![
         case("layers", mesh.clone(), upright, Regular, &layers),
         case("on vertices", mesh.clone(), upright, Regular, &on_vertices),
         case("single plane", mesh.clone(), upright, Regular, &vec![layers[layers.len() / 2]]),
@@ -114,6 +135,208 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         surface_case("surfaces, vase without a bottom", mesh.clone(), closing, vase(0), &layers),
         surface_case("surfaces, missing triangles", without_some_triangles(mesh), closing, second_bridge, &layers),
         surface_case("surfaces, cracked and turned", cracked(mesh), turned_closing, second_bridge, &turned_layers),
+        wall_case("walls, on vertices", mesh.clone(), closing, walls[0].1, &on_vertices),
+        wall_case("walls, missing triangles", without_some_triangles(mesh), closing, walls[0].1, &layers),
+        wall_case("walls, cracked and turned", cracked(mesh), turned_closing, walls[1].1, &turned_layers),
+    ];
+
+    for (index, (name, walls)) in walls.into_iter().enumerate() {
+        // Every other one turned, which has overhangs everywhere.
+        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+        cases.push(wall_case(name, mesh.clone(), params, walls, heights));
+    }
+
+    for (index, (name, print)) in prints().into_iter().enumerate() {
+        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+        let areas = Stage::Areas(Box::new(print));
+        cases.push(Case { name, mesh: mesh.clone(), stage: areas, params, heights: heights.clone() });
+    }
+
+    for (index, (name, print)) in filled_prints().into_iter().enumerate() {
+        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+        let fills = Stage::Fills(Box::new(print));
+        cases.push(Case { name, mesh: mesh.clone(), stage: fills, params, heights: heights.clone() });
+    }
+
+    for (index, (name, print, gcode)) in printed().into_iter().enumerate() {
+        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+        let gcode = Stage::Gcode(Box::new((print, gcode)));
+        cases.push(Case { name, mesh: mesh.clone(), stage: gcode, params, heights: heights.clone() });
+    }
+
+    cases
+}
+
+/// Settings that between them reach every part of the infill.
+fn prints() -> Vec<(&'static str, Print)> {
+    let expect = "these widths are usable";
+    let walls = WallParams::usual(0.4, 0.2).expect(expect);
+    let print = |infill| Print::new(infill, walls).expect(expect);
+
+    let usual = InfillParams::usual(0.4, 0.2);
+    let widths =
+        LineWidths { outer_wall: 0.42, inner_wall: 0.45, sparse: 0.5, solid: 0.42, top: 0.4, first_layer: Some(0.6) };
+    let uneven = InfillParams { first_layer_height: 0.3, layer_height: 0.16, widths, ..usual };
+
+    vec![
+        ("infill", print(usual)),
+        ("infill, uneven", print(uneven)),
+        ("infill, grid", print(InfillParams { sparse_pattern: Pattern::Grid, sparse_density: 15.0, ..uneven })),
+        ("infill, thick bridges", print(InfillParams { has_thick_bridges: true, walls: 1, ..uneven })),
+        (
+            "infill, thin shells",
+            print(InfillParams {
+                top_layers: 1,
+                bottom_layers: 1,
+                top_thickness: 0.0,
+                least_sparse_area: 0.0,
+                ..usual
+            }),
+        ),
+        ("infill, no shells", print(InfillParams { top_layers: 0, bottom_layers: 0, ..usual })),
+        ("infill, thick shells", print(InfillParams { top_thickness: 2.0, bottom_thickness: 1.5, walls: 3, ..usual })),
+        ("infill, no walls", print(InfillParams { walls: 0, ..uneven })),
+        ("infill, full", print(InfillParams { sparse_density: 100.0, ..usual })),
+        ("infill, none", print(InfillParams { sparse_density: 0.0, ..uneven })),
+        ("infill, vase", print(InfillParams { is_vase: true, sparse_density: 0.0, walls: 1, ..usual })),
+    ]
+}
+
+/// Settings that between them draw every pattern, closely and widely spaced, joined and not.
+fn filled_prints() -> Vec<(&'static str, Print)> {
+    let expect = "these widths are usable";
+    let walls = WallParams::usual(0.4, 0.2).expect(expect);
+    let print = |infill| Print::new(infill, walls).expect(expect);
+
+    let usual = InfillParams::usual(0.4, 0.2);
+    let widths =
+        LineWidths { outer_wall: 0.42, inner_wall: 0.45, sparse: 0.5, solid: 0.42, top: 0.4, first_layer: Some(0.6) };
+    let uneven = InfillParams { first_layer_height: 0.3, layer_height: 0.16, widths, ..usual };
+    let sparse =
+        |sparse_pattern, sparse_density, params| print(InfillParams { sparse_pattern, sparse_density, ..params });
+
+    let loose = InfillParams { anchor: Length::Millimetres(0.0), longest_anchor: Length::Millimetres(0.0), ..uneven };
+    let half_joined =
+        InfillParams { anchor: Length::Millimetres(0.0), longest_anchor: Length::Millimetres(2.0), ..usual };
+    let joined = InfillParams {
+        anchor: Length::Millimetres(1000.0),
+        longest_anchor: Length::Millimetres(1000.0),
+        walls: 1,
+        ..usual
+    };
+    let short = InfillParams { anchor: Length::Percent(50.0), longest_anchor: Length::Millimetres(5.0), ..uneven };
+    let shells = |pattern, params| InfillParams {
+        top_pattern: pattern,
+        bottom_pattern: pattern,
+        solid_pattern: pattern,
+        ..params
+    };
+
+    vec![
+        ("fills", print(usual)),
+        ("fills, uneven", print(uneven)),
+        ("fills, rectilinear", sparse(Pattern::Rectilinear, 20.0, shells(Pattern::Rectilinear, usual))),
+        ("fills, rectilinear, loose", sparse(Pattern::Rectilinear, 35.0, shells(Pattern::Rectilinear, loose))),
+        ("fills, aligned", sparse(Pattern::AlignedRectilinear, 10.0, shells(Pattern::AlignedRectilinear, short))),
+        ("fills, monotonic", sparse(Pattern::Monotonic, 25.0, shells(Pattern::Monotonic, joined))),
+        ("fills, monotonic lines", sparse(Pattern::MonotonicLine, 25.0, shells(Pattern::MonotonicLine, short))),
+        ("fills, grid", sparse(Pattern::Grid, 15.0, usual)),
+        ("fills, grid, joined", sparse(Pattern::Grid, 40.0, joined)),
+        ("fills, triangles", sparse(Pattern::Triangles, 15.0, half_joined)),
+        ("fills, triangles, dense", sparse(Pattern::Triangles, 60.0, short)),
+        ("fills, stars", sparse(Pattern::Stars, 15.0, usual)),
+        ("fills, stars, loose", sparse(Pattern::Stars, 30.0, loose)),
+        ("fills, cubic", sparse(Pattern::Cubic, 15.0, short)),
+        ("fills, cubic, joined", sparse(Pattern::Cubic, 25.0, joined)),
+        ("fills, cross hatch", sparse(Pattern::CrossHatch, 15.0, usual)),
+        ("fills, cross hatch, dense", sparse(Pattern::CrossHatch, 45.0, short)),
+        ("fills, cross hatch, loose", sparse(Pattern::CrossHatch, 28.0, loose)),
+        (
+            "fills, cross hatch, full",
+            sparse(Pattern::CrossHatch, 99.95, InfillParams { sparse_direction: 0.0, ..usual }),
+        ),
+        ("fills, grid, dense", sparse(Pattern::Grid, 100.0, InfillParams { is_vase: true, ..half_joined })),
+        (
+            "fills, open shells",
+            sparse(
+                Pattern::Grid,
+                10.0,
+                InfillParams {
+                    top_density: 60.0,
+                    bottom_density: 40.0,
+                    solid_direction: 10.0,
+                    sparse_direction: 77.0,
+                    ..uneven
+                },
+            ),
+        ),
+        (
+            "fills, open bridges",
+            sparse(
+                Pattern::Rectilinear,
+                15.0,
+                InfillParams {
+                    bridge_density: 70.0,
+                    internal_bridge_density: 80.0,
+                    has_thick_bridges: true,
+                    ..shells(Pattern::Rectilinear, uneven)
+                },
+            ),
+        ),
+        ("fills, no walls", sparse(Pattern::Cubic, 20.0, InfillParams { walls: 0, ..joined })),
+    ]
+}
+
+/// Settings that between them reach every part of the wall generator.
+fn wall_params() -> Vec<(&'static str, WallParams)> {
+    let expect = "these widths are usable";
+    let line = |width| Flow::new(width, 0.2).expect(expect);
+    let usual = WallParams::usual(0.4, 0.2).expect(expect);
+
+    let uneven = Flows {
+        outer: line(0.42),
+        inner: line(0.55),
+        overhang: Flow::bridge(0.4).expect(expect),
+        solid_infill: line(0.5),
+    };
+    let wide_first = Flows { outer: line(0.6), inner: line(0.65), ..uneven };
+    let uneven = WallParams { flows: uneven, first_layer_flows: wide_first, walls: 3, ..usual };
+    let reversal = |threshold, is_only_inside| Some(OverhangReversal { threshold, is_only_inside });
+    let one_on_top = |width| WallParams { one_wall_on_top: Some(width), ..uneven };
+
+    vec![
+        ("walls", usual),
+        ("walls, uneven", uneven),
+        ("walls, outer first", WallParams { sequence: WallSequence::OuterInner, ..uneven }),
+        ("walls, sandwich", WallParams { sequence: WallSequence::InnerOuterInner, walls: 4, ..usual }),
+        ("walls, sandwich of three", WallParams { sequence: WallSequence::InnerOuterInner, walls: 3, ..uneven }),
+        ("walls, clockwise", WallParams { direction: WallDirection::Clockwise, walls: 5, ..usual }),
+        ("walls, not precise", WallParams { is_outer_wall_precise: false, ..uneven }),
+        ("walls, no overhangs", WallParams { finds_overhangs: false, ..uneven }),
+        ("walls, reversed", WallParams { overhang_reversal: reversal(Length::Percent(50.0), false), ..uneven }),
+        ("walls, reversed far", WallParams { overhang_reversal: reversal(Length::Millimetres(0.6), true), ..uneven }),
+        ("walls, all reversed", WallParams { overhang_reversal: reversal(Length::Percent(0.0), true), ..usual }),
+        (
+            "walls, reversed without overhangs",
+            WallParams { finds_overhangs: false, overhang_reversal: reversal(Length::Percent(50.0), false), ..uneven },
+        ),
+        ("walls, one on top", one_on_top(Length::Percent(300.0))),
+        ("walls, one on narrow tops", one_on_top(Length::Millimetres(0.1))),
+        ("walls, one on top without gaps", WallParams { finds_gaps: false, ..one_on_top(Length::Percent(100.0)) }),
+        (
+            "walls, one on first layer",
+            WallParams {
+                has_one_wall_on_first_layer: true,
+                has_alternate_extra_wall: true,
+                starts_outside_on_first_layer: true,
+                ..uneven
+            },
+        ),
+        ("walls, extra without infill", WallParams { has_alternate_extra_wall: true, infill_density: 0.0, ..usual }),
+        ("walls, vase", WallParams { vase_bottom_layers: Some(2), walls: 1, has_alternate_extra_wall: true, ..usual }),
+        ("walls, single", WallParams { walls: 1, infill_overlap: 80.0, starts_outside_on_first_layer: true, ..usual }),
+        ("walls, none", WallParams { walls: 0, ..usual }),
+        ("walls, many", WallParams { walls: 40, keeps_arcs: true, resolution: 0.05, ..usual }),
     ]
 }
 

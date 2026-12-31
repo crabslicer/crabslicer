@@ -1,0 +1,21 @@
+[package]
+name = "crabslicer-gcode"
+description = "Turns toolpaths into G-code: the order of the lines, seams, travel, retraction, speeds and cooling"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon", "crabslicer-toolpaths/parallel"]
+
+[dependencies]
+crabslicer-clipper.workspace = true
+crabslicer-geometry.workspace = true
+crabslicer-toolpaths.workspace = true
+rayon = { version = "1.12", optional = true }
+
+[dev-dependencies]
+crabslicer-mesh.workspace = true
+crabslicer-slicing.workspace = true

@@ -19,7 +19,6 @@ name = "crabslicer-clipper"
 version = "0.0.0"
 dependencies = [
  "crabslicer-geometry",
- "libm",
 ]
 
 [[package]]
@@ -27,14 +26,31 @@ name = "crabslicer-conformance"
 version = "0.0.0"
 dependencies = [
  "crabslicer-clipper",
+ "crabslicer-gcode",
  "crabslicer-geometry",
  "crabslicer-mesh",
  "crabslicer-slicing",
+ "crabslicer-toolpaths",
+]
+
+[[package]]
+name = "crabslicer-gcode"
+version = "0.0.0"
+dependencies = [
+ "crabslicer-clipper",
+ "crabslicer-geometry",
+ "crabslicer-mesh",
+ "crabslicer-slicing",
+ "crabslicer-toolpaths",
+ "rayon",
 ]
 
 [[package]]
 name = "crabslicer-geometry"
 version = "0.0.0"
+dependencies = [
+ "libm",
+]
 
 [[package]]
 name = "crabslicer-mesh"
@@ -51,12 +67,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabslicer-toolpaths"
+version = "0.0.0"
+dependencies = [
+ "crabslicer-clipper",
+ "crabslicer-geometry",
+ "crabslicer-slicing",
+ "rayon",
+]
+
+[[package]]
 name = "crabslicer-web"
 version = "0.0.0"
 dependencies = [
+ "crabslicer-gcode",
  "crabslicer-geometry",
  "crabslicer-mesh",
  "crabslicer-slicing",
+ "crabslicer-toolpaths",
  "wasm-bindgen",
 ]
 

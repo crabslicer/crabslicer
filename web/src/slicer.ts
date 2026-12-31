@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { Request, Response, Sliced } from './messages';
+import type { Printer, Request, Response, Sliced } from './messages';
 
 export interface SlicerEvents {
   onBusy(): void;
   onSliced(result: Sliced): void;
   onFailed(message: string): void;
+  onGcode(name: string, text: string): void;
+  onGcodeFailed(message: string): void;
 }
 
 /** The slicing worker. Only the answer to the latest request is passed on. */
@@ -20,17 +22,24 @@ export class Slicer {
 
   open(name: string, bytes: ArrayBuffer, layerHeight: number): void {
     this.hasModel = true;
+    this.events.onBusy();
     this.send({ type: 'open', id: ++this.latest, name, bytes, layerHeight }, [bytes]);
   }
 
   slice(layerHeight: number): void {
     if (this.hasModel) {
+      this.events.onBusy();
       this.send({ type: 'slice', id: ++this.latest, layerHeight });
     }
   }
 
+  makeGcode(layerHeight: number, printer: Printer): void {
+    if (this.hasModel) {
+      this.send({ type: 'gcode', id: ++this.latest, layerHeight, printer });
+    }
+  }
+
   private send(request: Request, transfer: Transferable[] = []): void {
-    this.events.onBusy();
     this.worker ??= this.startWorker();
     this.worker.postMessage(request, transfer);
   }
@@ -47,6 +56,10 @@ export class Slicer {
         return;
       } else if (response.type === 'sliced') {
         this.events.onSliced(response.result);
+      } else if (response.type === 'gcode') {
+        this.events.onGcode(response.name, response.text);
+      } else if (response.type === 'gcodeFailed') {
+        this.events.onGcodeFailed(response.message);
       } else {
         this.events.onFailed(response.message);
       }

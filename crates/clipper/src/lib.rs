@@ -9,10 +9,12 @@
 mod engine;
 mod offset;
 
-use crabslicer_geometry::{Point, Polygon, Region, simplify_path};
+use crabslicer_geometry::{Bounds, Point, Polygon, Region};
 
-pub use engine::{Bounds, ClipError, Clipper, FillRule, Node, Operation, Role, Tree};
-pub use offset::Corner;
+use engine::Sweep;
+
+pub use engine::{ClipError, Clipper, FillRule, Node, Operation, Role, Spot, Tree};
+pub use offset::{Corner, End};
 
 type Paths = Vec<Vec<Point>>;
 
@@ -84,17 +86,8 @@ pub fn unite<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, rule: FillRule
     clip_to_regions(Operation::Union, polygons, [], rule)
 }
 
-/// The parts of open paths inside `clip` (`Intersection`) or outside it (`Difference`). A part may run either way.
-pub fn cut_paths<'a>(
-    operation: Operation,
-    paths: impl IntoIterator<Item = &'a [Point]>,
-    clip: impl IntoIterator<Item = &'a Polygon>,
-) -> Result<Vec<Vec<Point>>, ClipError> {
-    let mut clipper = Clipper::new();
-    clipper.add_open(paths);
-    clipper.add(slices(clip), Role::Clip);
-
-    let mut tree = clipper.execute_tree(operation, FillRule::NonZero)?;
+/// Every node before those in it.
+fn in_order<P>(mut tree: Tree<P>) -> Vec<Vec<P>> {
     let mut result = Vec::new();
     let mut pending: Vec<usize> = tree.roots.iter().rev().copied().collect();
 
@@ -103,7 +96,143 @@ pub fn cut_paths<'a>(
         pending.extend(tree.nodes[node].children.iter().rev());
     }
 
-    Ok(result)
+    result
+}
+
+/// The parts of open paths inside `clip` (`Intersection`) or outside it (`Difference`). A part may run either way.
+pub fn cut_paths<'a, 'b>(
+    operation: Operation,
+    paths: impl IntoIterator<Item = &'a [Point]>,
+    clip: impl IntoIterator<Item = &'b Polygon>,
+) -> Result<Vec<Vec<Point>>, ClipError> {
+    let mut clipper = Clipper::new();
+    clipper.add_open(paths);
+    clipper.add(slices(clip), Role::Clip);
+
+    Ok(in_order(clipper.execute_tree(operation, FillRule::NonZero)?))
+}
+
+/// Parts of paths whose points tell where they are from.
+#[derive(Clone, Debug, Default)]
+pub struct Traced {
+    /// A point has the mark of its path or polygon. One where two of those cross has a mark below zero.
+    pub paths: Vec<Vec<Spot<i64>>>,
+    crossings: Vec<(i64, i64)>,
+}
+
+impl Traced {
+    /// The marks of the two that cross at a point, the smaller one first.
+    pub fn crossing(&self, point: Spot<i64>) -> Option<(i64, i64)> {
+        self.crossings.get(usize::try_from(-1 - point.mark).ok()?).copied()
+    }
+}
+
+/// The parts of open paths inside polygons, each with a mark of one or more.
+pub fn trace_inside<'a, 'b>(
+    paths: impl IntoIterator<Item = (&'a [Point], i64)>,
+    clip: impl IntoIterator<Item = (&'b Polygon, i64)>,
+) -> Result<Traced, ClipError> {
+    let mut clipper = Sweep::new();
+    clip.into_iter().for_each(|(polygon, mark)| clipper.add_path(&polygon.points, mark, Role::Clip, true));
+    paths.into_iter().for_each(|(path, mark)| clipper.add_path(path, mark, Role::Subject, false));
+
+    let (tree, crossings) = clipper.execute_marked(Operation::Intersection, FillRule::NonZero)?;
+
+    Ok(Traced { paths: in_order(tree), crossings })
+}
+
+/// As [`cut_paths`], for closed contours: a part that runs through a contour's first point is one part, not two.
+pub fn cut_contours<'a>(
+    operation: Operation,
+    contours: impl IntoIterator<Item = &'a Polygon>,
+    clip: impl IntoIterator<Item = &'a Polygon>,
+) -> Result<Vec<Vec<Point>>, ClipError> {
+    let closed: Paths = slices(contours).map(|points| points.iter().chain(points.first()).copied().collect()).collect();
+    let mut parts = cut_paths(operation, closed.iter().map(Vec::as_slice), clip)?;
+    let mut index = 0;
+
+    while index < parts.len() {
+        let mut other = index + 1;
+
+        while other < parts.len() {
+            let ends = |part: &Vec<Point>| (part.first().copied(), part.last().copied());
+            let ((first, last), (other_first, other_last)) = (ends(&parts[index]), ends(&parts[other]));
+
+            // A part may run either way.
+            let (is_after, is_reversed) = if last == other_first {
+                (true, false)
+            } else if first == other_last {
+                (false, false)
+            } else if first == other_first {
+                (false, true)
+            } else if last == other_last {
+                (true, true)
+            } else {
+                other += 1;
+                continue;
+            };
+
+            let mut part = parts.remove(other);
+
+            if is_reversed {
+                part.reverse();
+            }
+
+            if is_after {
+                parts[index].extend(part.into_iter().skip(1));
+            } else {
+                part.pop();
+                part.append(&mut parts[index]);
+                parts[index] = part;
+            }
+        }
+
+        index += 1;
+    }
+
+    Ok(parts)
+}
+
+/// Leaves out points that cannot matter for what lies inside `bounds`, so that cutting something small by something
+/// large is quick. The contours change shape outside `bounds`.
+pub fn trim_to_bounds<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, bounds: Bounds) -> Vec<Polygon> {
+    let Bounds { min, max } = bounds;
+    let sides = |point: Point| {
+        [point.x < min.x, point.x > max.x, point.y < min.y, point.y > max.y]
+            .into_iter()
+            .fold(0u8, |sides, is_outside| sides << 1 | u8::from(is_outside))
+    };
+
+    let trim = |polygon: &Polygon| {
+        let points = &polygon.points;
+        let &[_, _, .., last] = &points[..] else {
+            return Polygon::default();
+        };
+
+        let mut kept = Vec::new();
+        // The side of the last point that was kept.
+        let mut before = sides(last);
+
+        for pair in points.windows(2) {
+            let here = sides(pair[0]);
+
+            // Left out are points on the same side as both their neighbours.
+            if before & here & sides(pair[1]) == 0 {
+                kept.push(pair[0]);
+                before = here;
+            }
+        }
+
+        if let Some(&next) = kept.first()
+            && before & sides(last) & sides(next) == 0
+        {
+            kept.push(last);
+        }
+
+        Polygon::new(kept)
+    };
+
+    polygons.into_iter().map(trim).filter(|polygon| !polygon.points.is_empty()).collect()
 }
 
 /// Adds the offset of one region to `result`, and gives whether anything was left of it.
@@ -198,6 +327,38 @@ pub fn offset_contours<'a>(
     Ok(to_polygons(offset::offset_each(&paths, delta, corner)?))
 }
 
+/// Offsets one contour, taken as solid whichever way it runs. The results run counter-clockwise.
+pub fn offset_outline(polygon: &Polygon, delta: f32, corner: Corner) -> Result<Vec<Polygon>, ClipError> {
+    Ok(to_polygons(offset::offset_contour(&polygon.points, delta.into(), corner)?))
+}
+
+/// Gives an open path a width of twice `delta`. With round ends, one that ends where it starts becomes a ring.
+pub fn widen_path(path: &[Point], delta: f32, corner: Corner, end: End) -> Result<Vec<Polygon>, ClipError> {
+    Ok(to_polygons(offset::offset_path(path, delta.into(), corner, end)?))
+}
+
+/// Offsets every contour by itself, holes the other way, and unites the results.
+pub fn offset_polygons<'a>(
+    polygons: impl IntoIterator<Item = &'a Polygon>,
+    delta: f32,
+    corner: Corner,
+) -> Result<Vec<Polygon>, ClipError> {
+    let paths = slices(polygons).map(<[Point]>::to_vec).collect::<Paths>();
+
+    Ok(to_polygons(offset::offset_united(&paths, delta, corner)?))
+}
+
+/// As [`offset_polygons`], but tells which hole is in which outline.
+pub fn offset_polygons_to_regions<'a>(
+    polygons: impl IntoIterator<Item = &'a Polygon>,
+    delta: f32,
+    corner: Corner,
+) -> Result<Vec<Region>, ClipError> {
+    let paths = slices(polygons).map(<[Point]>::to_vec).collect::<Paths>();
+
+    Ok(to_regions(offset::offset_tree(&paths, delta, corner)?))
+}
+
 /// Offsets twice. Out and then in closes narrow gaps; in and then out removes narrow parts.
 pub fn offset_twice(regions: &[Region], first: f32, second: f32, corner: Corner) -> Result<Vec<Region>, ClipError> {
     let paths = offset_paths(regions, first, corner)?;
@@ -207,20 +368,15 @@ pub fn offset_twice(regions: &[Region], first: f32, second: f32, corner: Corner)
 
 /// Leaves out points within `tolerance` of the contours without them, and mends what then crosses itself.
 pub fn simplify(region: &Region, tolerance: f64) -> Result<Vec<Region>, ClipError> {
-    let mut paths = Paths::new();
+    unite(&simplify_to_polygons(region, tolerance)?, FillRule::NonZero)
+}
 
-    for polygon in region.polygons() {
-        let mut closed = polygon.points.clone();
-        closed.extend(polygon.points.first());
-
-        let mut path = simplify_path(&closed, tolerance);
-        path.pop();
-        paths.push(path);
-    }
+/// As [`simplify`], but does not tell which hole is in which outline.
+pub fn simplify_to_polygons(region: &Region, tolerance: f64) -> Result<Vec<Polygon>, ClipError> {
+    let simple: Vec<Polygon> = region.polygons().map(|polygon| polygon.simplified(tolerance)).collect();
 
     let mut clipper = Clipper::new().strictly_simple();
-    clipper.add(paths.iter().map(Vec::as_slice), Role::Subject);
-    let simple = to_polygons(clipper.execute(Operation::Union, FillRule::NonZero)?);
+    clipper.add(slices(&simple), Role::Subject);
 
-    unite(&simple, FillRule::NonZero)
+    Ok(to_polygons(clipper.execute(Operation::Union, FillRule::NonZero)?))
 }

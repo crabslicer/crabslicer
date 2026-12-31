@@ -8,11 +8,13 @@ license.workspace = true
 
 [features]
 default = ["parallel"]
-parallel = ["crabslicer-slicing/parallel"]
-system-math = ["crabslicer-clipper/system-math"]
+parallel = ["crabslicer-slicing/parallel", "crabslicer-toolpaths/parallel", "crabslicer-gcode/parallel"]
+system-math = ["crabslicer-geometry/system-math"]
 
 [dependencies]
 crabslicer-clipper.workspace = true
+crabslicer-gcode.workspace = true
 crabslicer-geometry.workspace = true
 crabslicer-mesh.workspace = true
 crabslicer-slicing.workspace = true
+crabslicer-toolpaths.workspace = true

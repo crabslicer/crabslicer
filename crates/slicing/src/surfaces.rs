@@ -35,6 +35,8 @@ pub struct SurfaceParams {
     /// Parts narrower than a fifth of this are not taken as a top or a bottom.
     pub outer_wall_width: f32,
     pub inner_wall_width: f32,
+    /// For all walls of the first layer, instead of the others.
+    pub first_layer_width: Option<f32>,
     /// How many walls a layer has, the outer one included.
     pub walls: u32,
     /// Overhangs rest on a support that touches them, so that they need no bridges.
@@ -52,6 +54,7 @@ impl Default for SurfaceParams {
             scale: Scale::default(),
             outer_wall_width: 0.42,
             inner_wall_width: 0.45,
+            first_layer_width: None,
             walls: 2,
             is_fully_supported: false,
             has_second_bridge_layer: false,
@@ -74,7 +77,9 @@ pub fn find_surfaces(
 ) -> Result<Vec<Vec<Surface>>, SliceError> {
     let is_usable = |width: f32| width > 0.0 && params.scale.scaled(width.into()) <= MAX_COORDINATE.into();
 
-    if !is_usable(params.outer_wall_width) || !is_usable(params.inner_wall_width) {
+    let widths = [Some(params.outer_wall_width), Some(params.inner_wall_width), params.first_layer_width];
+
+    if !widths.into_iter().flatten().all(is_usable) {
         return Err(SliceError::OutOfRange);
     }
 
@@ -126,7 +131,8 @@ fn split_layer(
     params: &SurfaceParams,
 ) -> Result<Vec<Surface>, ClipError> {
     let corner = Corner::default();
-    let width = whole_units(params.scale, params.outer_wall_width);
+    let first = params.first_layer_width.filter(|_| below.is_none());
+    let width = whole_units(params.scale, first.unwrap_or(params.outer_wall_width));
     let narrow = width as f32 / 10.0;
     let overhang = if params.is_fully_supported { SurfaceKind::Bottom } else { SurfaceKind::Bridge };
 

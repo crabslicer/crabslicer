@@ -41,6 +41,13 @@ async function handle(request: Request): Promise<void> {
 
   const { model } = open;
 
+  if (request.type === 'gcode') {
+    const { bedWidth, bedDepth, nozzleTemperature, bedTemperature } = request.printer;
+    const text = model.gcode(request.layerHeight, bedWidth, bedDepth, nozzleTemperature, bedTemperature);
+    reply({ type: 'gcode', id: request.id, name: open.name, text });
+    return;
+  }
+
   const start = performance.now();
   const layers = model.slice(request.layerHeight);
   const milliseconds = performance.now() - start;
@@ -55,16 +62,26 @@ async function handle(request: Request): Promise<void> {
     regions: take(layers.regions()),
     surfaces: take(layers.surfaces()),
     surfaceKinds: layers.surface_kinds() as Uint8Array<ArrayBuffer>,
+    walls: take(layers.walls()),
+    wallKinds: layers.wall_kinds() as Uint8Array<ArrayBuffer>,
+    wallWidths: layers.wall_widths() as Float32Array<ArrayBuffer>,
+    infill: take(layers.infill()),
+    infillKinds: layers.infill_kinds() as Uint8Array<ArrayBuffer>,
+    infillWidths: layers.infill_widths() as Float32Array<ArrayBuffer>,
   };
 
   layers.free();
   reply({ type: 'sliced', id: request.id, result }, [
-    ...[result.regions, result.surfaces].flatMap(({ points, outlineEnds, layerEnds }) => [
+    ...[result.regions, result.surfaces, result.walls, result.infill].flatMap(({ points, outlineEnds, layerEnds }) => [
       points.buffer,
       outlineEnds.buffer,
       layerEnds.buffer,
     ]),
     result.surfaceKinds.buffer,
+    result.wallKinds.buffer,
+    result.wallWidths.buffer,
+    result.infillKinds.buffer,
+    result.infillWidths.buffer,
   ]);
 }
 
@@ -74,7 +91,7 @@ addEventListener('message', (event: MessageEvent<Request>) => {
   handle(request).catch((error: unknown) => {
     // The engine answers what it expects to go wrong in words; anything else is a crash, such as too little memory.
     if (typeof error === 'string') {
-      reply({ type: 'failed', id: request.id, message: error });
+      reply({ type: request.type === 'gcode' ? 'gcodeFailed' : 'failed', id: request.id, message: error });
       return;
     }
 

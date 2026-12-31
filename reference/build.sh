@@ -19,6 +19,10 @@ fi
 [ "$(git -C "$SOURCE" rev-parse HEAD)" = "$COMMIT" ] || { echo "$SOURCE is not OrcaSlicer $VERSION" >&2; exit 1; }
 
 mkdir -p build
+copy() { # From standard input to a file, if that is not the same already.
+    cat > "$1.new"
+    cmp -s "$1.new" "$1" || cp "$1.new" "$1"
+}
 cat > build/libslic3r_version.h <<'H'
 #pragma once
 #define SLIC3R_APP_NAME "reference"
@@ -41,31 +45,75 @@ for dep in admesh clipper semver ankerl libigl nlohmann fast_float libnest2d qhu
 done
 FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 
-# Slicing reads no CAD files, so OpenCASCADE is left out: this stands in for Format/STEP.hpp.
-FLAGS+=(-include no_step.hpp)
+# Slicing reads no CAD files, so OpenCASCADE is left out: this stands in for Format/STEP.hpp. LocalesUtils.cpp
+# counts on another header for <sstream>.
+FLAGS+=(-include no_step.hpp -include sstream)
 
-FILES=(slice_mesh.cpp clip.cpp surfaces.cpp)
-for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper Surface; do
+FILES=(slice_mesh.cpp clip.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
+for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper Surface \
+    SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
+    BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
+    PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder PlaceholderParser \
+    GCode/GCodeProcessor GCode/ToolOrdering GCodeReader LocalesUtils; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
 done
-FILES+=("$SOURCE/deps_src/clipper/clipper_z.cpp")
 
 # Where two edges, gaps or crossings are equal, OrcaSlicer takes whichever std::sort happens to leave first, which
 # depends on the C++ library. A stable sort takes the first in the file, as the port does. UNMODIFIED=1 builds without
 # this change.
 SORT=std::stable_sort
 [ -z "${UNMODIFIED:-}" ] || SORT=std::sort
-for name in TriangleMesh TriangleMeshSlicer; do
-    sed "s/std::sort(/$SORT(/g" "$SOURCE/src/libslic3r/$name.cpp" > "build/$name.new"
-    cmp -s "build/$name.new" "build/$name.cpp" || cp "build/$name.new" "build/$name.cpp"
+KEPT='ipRectilinear|ipAlignedRectilinear|ipCrossHatch|ipMonotonic|ipGrid|ipTriangles|ipStars|ipCubic|ipMonotonicLine'
+PATTERNS="/case ($KEPT):/!s/return new Fill[A-Za-z0-9:]+\\(\\);/return new FillRectilinear();/"
+for name in TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/RegionExpansion Fill/Fill Fill/FillBase \
+    Fill/FillRectilinear ShortestPath GCode GCode/CoolingBuffer GCode/SeamPlacer; do
+    mkdir -p "build/$(dirname "$name")"
+    file="$SOURCE/src/libslic3r/$name.cpp"
+    case "$name" in
+    # Only the patterns that the port has. The class of a fill is known, and needs no looking up.
+    Fill/Fill) sed "s/dynamic_cast<Fill/static_cast<Fill/g" "$file" ;;
+    # Several lines beside each other need Clipper2, and are not in the port.
+    Fill/FillBase) awk '/Fill Multiline -Clipper2 version/ { print "}"; exit } { print }' "$file" |
+        sed -E -e '/Clipper2Utils.hpp/d' -e "$PATTERNS" ;;
+    # Walls whose width varies are not in the port either.
+    LayerRegion) sed 's/g\.process_arachne();/throw Slic3r::RuntimeError("no such walls");/' "$file" ;;
+    # The curve through the seams, from spline.cpp.
+    GCode/SeamPlacer) sed -e 's/Geometry::fit_cubic_bspline(/curve_in_order(/' -e '/^namespace Slic3r {/{
+r seam_curve.inc
+}' "$file" ;;
+    *) cat "$file" ;;
+    esac | sed -e "s/std::sort(/$SORT(/g" -e 's|#include "\.\./|#include "|' \
+        -e 's|#include "RegionExpansion|#include "Algorithm/RegionExpansion|' \
+        -e 's|#include "Fill\([^/"]*\)"|#include "Fill/Fill\1"|' \
+        -e 's|#include "SeamPlacer|#include "GCode/SeamPlacer|' \
+        -e 's|#include "CoolingBuffer|#include "GCode/CoolingBuffer|' | copy "build/$name.cpp"
     FILES+=("build/$name.cpp")
 done
+grep -q 'curve_in_order(observations' build/GCode/SeamPlacer.cpp
 # libslic3r/clipper.cpp includes <clipper/clipper.cpp>, and finds this copy first.
 mkdir -p build/clipper
 sed -e "s/std::sort(/$SORT(/g" -e "s/return static_cast<IType>(v);/return IType(x86_to_integer(v));/" \
     "$SOURCE/deps_src/clipper/clipper.cpp" > build/clipper.new
 grep -q x86_to_integer build/clipper.new
 cmp -s build/clipper.new build/clipper/clipper.cpp || cp build/clipper.new build/clipper/clipper.cpp
+copy build/clipper/clipper_z.cpp < "$SOURCE/deps_src/clipper/clipper_z.cpp"
+copy build/clipper/clipper.hpp < "$SOURCE/deps_src/clipper/clipper.hpp"
+FILES+=(build/clipper/clipper_z.cpp)
+
+# Of two bridge directions that are as good, OrcaSlicer takes the one that its hash table happens to give first. This
+# takes the first in the outline, as the port does.
+sed -e 's/std::unordered_map<double, Vec2d> directions{};/InOrder directions{};/' -e 's/^namespace Slic3r {/&\
+struct InOrder : std::vector<std::pair<double, Vec2d>> {\
+    void emplace(double key, const Vec2d \&value) {\
+        for (const auto \&known : *this)\
+            if (known.first == key) return;\
+        emplace_back(key, value);\
+    }\
+};/' "$SOURCE/src/libslic3r/BridgeDetector.hpp" | copy build/BridgeDetector.hpp
+grep -q 'InOrder directions' build/BridgeDetector.hpp
+
+# EdgeGrid.cpp includes it for pictures that it never draws here.
+: | copy build/png.h
 
 # One function of PrintObject.cpp, as it is. surfaces.cpp has the few things around it that it uses.
 awk '/^void PrintObject::detect_surfaces_type\(\)/ { inside = 1 } inside { print } inside && /^}/ { exit }' \
@@ -74,13 +122,32 @@ grep -q 'm_typed_slices = true' build/detect_surfaces_type.new
 cmp -s build/detect_surfaces_type.new build/detect_surfaces_type.inc ||
     cp build/detect_surfaces_type.new build/detect_surfaces_type.inc
 
+# And a few of Print.cpp, for gcode_text.cpp.
+awk '/^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height)\(\)/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+    "$SOURCE/src/libslic3r/Print.cpp" | copy build/make_skirt.inc
+grep -q 'm_skirt_brim_groups.push_back' build/make_skirt.inc
+
+# The wall generator as it is, but for the gaps between walls: it gives their outlines to walls.cpp, where OrcaSlicer
+# would go on to fill them with lines.
+sed -e 's/^#include "PerimeterGenerator.hpp"/&\
+namespace Slic3r { void reference_gap(const ExPolygon \&gap); }/' \
+    -e 's/ex\.medial_axis(min, max, &polylines);/reference_gap(ex);/' \
+    "$SOURCE/src/libslic3r/PerimeterGenerator.cpp" > build/PerimeterGenerator.new
+[ "$(grep -c 'reference_gap(' build/PerimeterGenerator.new)" = 2 ]
+cmp -s build/PerimeterGenerator.new build/PerimeterGenerator.cpp ||
+    cp build/PerimeterGenerator.new build/PerimeterGenerator.cpp
+FILES+=(build/PerimeterGenerator.cpp)
+
+# Everything is built again when the flags or what the files share change.
+echo "${FLAGS[@]}" | copy build/flags
+SHARED=(build/flags x86_rounding.hpp no_step.hpp build/clipper/clipper.cpp build/BridgeDetector.hpp)
 OBJECTS=() PIDS=()
 for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
     OBJECTS+=("$object")
-    if [ ! "$object" -nt "$file" ] || [ ! "$object" -nt build.sh ] || [ ! "$object" -nt x86_rounding.hpp ] ||
-        [ ! "$object" -nt build/clipper/clipper.cpp ] || [ ! "$object" -nt build/detect_surfaces_type.inc ] ||
-        [ ! "$object" -nt surfaces.hpp ]; then
+    newer=("$file" "${SHARED[@]}")
+    case "$file" in */*) ;; *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc) ;; esac
+    if [ ! -e "$object" ] || [ -n "$(find "${newer[@]}" -newer "$object")" ]; then
         clang++ "${FLAGS[@]}" -c "$file" -o "$object" & PIDS+=($!)
     fi
 done

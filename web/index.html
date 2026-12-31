@@ -53,8 +53,36 @@
         <div><dt>Outlines</dt><dd id="outlines">–</dd></div>
       </dl>
 
+      <form id="printer">
+        <div class="field">
+          <label for="bed-width">Bed size</label>
+          <span class="unit">
+            <input id="bed-width" aria-label="Bed width" type="number" value="220" min="50" max="1000" step="any" inputmode="decimal" required />
+            <input id="bed-depth" aria-label="Bed depth" type="number" value="220" min="50" max="1000" step="any" inputmode="decimal" required />
+            mm
+          </span>
+        </div>
+        <div class="field">
+          <label for="nozzle-temperature">Nozzle temperature</label>
+          <span class="unit">
+            <input id="nozzle-temperature" type="number" value="210" min="150" max="300" inputmode="numeric" required />
+            °C
+          </span>
+        </div>
+        <div class="field">
+          <label for="bed-temperature">Bed temperature</label>
+          <span class="unit">
+            <input id="bed-temperature" type="number" value="60" min="0" max="120" inputmode="numeric" required />
+            °C
+          </span>
+        </div>
+        <button id="download" class="button" disabled>Download G-code</button>
+        <p class="hint">for Marlin firmware, a 0.4 mm nozzle and 1.75 mm filament</p>
+        <p id="gcode-status" role="status"></p>
+      </form>
+
       <footer>
-        <p><strong>No printing yet.</strong> CrabSlicer finds the solid areas of each layer, and which are a top, a bottom or a bridge. Walls, infill and G-code are still to come.</p>
+        <p><strong>Not tried on a printer yet.</strong> It is made as OrcaSlicer makes it, but without supports or a brim, and with only one set of speeds. Look through the G-code first, and stay with the print.</p>
         <p>
           Free software under the AGPL-3.0. <a href="https://github.com/srs/crabslicer">Get the source</a>. An independent
           project, not made or endorsed by the OrcaSlicer project.
@@ -68,8 +96,9 @@
 
       <figure>
         <canvas id="view2d" role="img" aria-label="The chosen layer from above"></canvas>
-        <figcaption><span class="key top">Top</span><span class="key bottom">Bottom</span><span class="key bridge">Bridge</span
-          ><span class="key internal">Inside</span></figcaption>
+        <figcaption><span class="key outer">Outer wall</span><span class="key inner">Inner wall</span><span class="key overhang">Overhang</span
+          ><span class="key top">Top</span><span class="key bottom">Bottom</span><span class="key bridge">Bridge</span
+          ><span class="key sparse">Sparse infill</span><span class="key solid">Solid infill</span></figcaption>
       </figure>
 
       <div class="layer">

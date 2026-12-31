@@ -2,8 +2,9 @@
 // Ported from OrcaSlicer 2.4.2: tests/libslic3r/test_clipper_utils.cpp and test_clipper_offset.cpp.
 
 use crabslicer_clipper::{
-    ClipError, Clipper, Corner, FillRule, Operation, Role, clip, clip_to_regions, cut_paths, offset, offset_contours,
-    offset_one_to_regions, offset_to_regions, offset_twice, simplify, unite,
+    ClipError, Clipper, Corner, End, FillRule, Operation, Role, clip, clip_to_regions, cut_paths, offset,
+    offset_contours, offset_one_to_regions, offset_outline, offset_to_regions, offset_twice, simplify, trace_inside,
+    unite, widen_path,
 };
 use crabslicer_geometry::{Point, Polygon, Region, path_length};
 
@@ -370,4 +371,49 @@ fn offsets_one_region_with_its_hole() {
 
     assert_eq!(grown, offset_to_regions(std::slice::from_ref(&region), 5.0, Corner::default()).unwrap());
     assert_eq!(offset_one_to_regions(&region, -1000.0, Corner::default()).unwrap(), []);
+}
+
+#[test]
+fn traces_which_contours_a_path_crosses() {
+    let far = |x| polygon([(x, 0), (x + 100, 0), (x + 100, 100), (x, 100)]);
+    let (left, right) = (far(0), far(200));
+    let line = path([(-50, 50), (350, 50)]);
+    let traced = trace_inside([(&line[..], 7)], [(&left, 1), (&right, 2)]).unwrap();
+
+    let mut parts: Vec<_> = traced
+        .paths
+        .iter()
+        .map(|part| {
+            let mut places = part.iter().map(|spot| (spot.x, traced.crossing(*spot))).collect::<Vec<_>>();
+            places.sort();
+            places
+        })
+        .collect();
+    parts.sort();
+
+    assert_eq!(parts, [[(0, Some((1, 7))), (100, Some((1, 7)))], [(200, Some((2, 7))), (300, Some((2, 7)))],]);
+}
+
+#[test]
+fn gives_a_path_a_width() {
+    let line = path([(0, 0), (1000, 0)]);
+    let area = |end| -> f64 {
+        widen_path(&line, 100.0, Corner::default(), end).unwrap().iter().map(|polygon| polygon.area()).sum()
+    };
+
+    assert_close(area(End::Flat), 200_000.0);
+    // Half a circle at each end.
+    assert!((area(End::Round) - 200_000.0 - 31_416.0).abs() < 500.0);
+}
+
+#[test]
+fn offsets_an_outline_whichever_way_it_runs() {
+    let mut outline = square();
+    let grown = offset_outline(&outline, 10.0, Corner::default()).unwrap();
+    assert_eq!(grown.len(), 1);
+    assert!(grown[0].area() > outline.area());
+
+    outline.points.reverse();
+    let reversed = offset_outline(&outline, 10.0, Corner::default()).unwrap();
+    assert_close(reversed[0].area(), grown[0].area());
 }
