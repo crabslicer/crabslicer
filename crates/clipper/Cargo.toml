@@ -1,0 +1,16 @@
+[package]
+name = "crabslicer-clipper"
+description = "Unites, intersects, subtracts and offsets polygons"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# The system's sines instead, as OrcaSlicer uses. Only for comparing with it on the same system.
+system-math = []
+
+[dependencies]
+crabslicer-geometry.workspace = true
+# Not the standard library's sines: those differ between systems, and results may not.
+libm = "0.2"

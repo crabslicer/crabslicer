@@ -1,5 +1,5 @@
 [package]
-name = "orca-conformance"
+name = "crabslicer-conformance"
 description = "Compares each stage with the original OrcaSlicer code"
 version.workspace = true
 edition.workspace = true
@@ -8,10 +8,12 @@ license.workspace = true
 
 [features]
 default = ["parallel"]
-parallel = ["orca-slicing/parallel"]
+parallel = ["crabslicer-slicing/parallel"]
+system-math = ["crabslicer-clipper/system-math"]
 
 [dependencies]
-orca-geometry.workspace = true
-orca-mesh.workspace = true
-orca-slicing.workspace = true
+crabslicer-clipper.workspace = true
+crabslicer-geometry.workspace = true
+crabslicer-mesh.workspace = true
+crabslicer-slicing.workspace = true
 mesh-io.workspace = true

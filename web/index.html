@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Slices a 3D model into layers in your browser, with OrcaSlicer's engine ported to Rust." />
+    <title>CrabSlicer demo</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 4h12M3 8h10M2 12h12' stroke='%23e2562c' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body data-state="busy">
+    <aside>
+      <header>
+        <h1>CrabSlicer</h1>
+        <p>
+          OrcaSlicer’s slicing engine, ported to Rust and running in this page. Your model never leaves your computer.
+        </p>
+      </header>
+
+      <section class="open">
+        <label class="button" for="file">Open an STL or OBJ file</label>
+        <input id="file" class="visually-hidden" type="file" accept=".stl,.obj" />
+        <p class="hint">or drop one anywhere on the page</p>
+      </section>
+
+      <div class="field">
+        <label for="sample">Sample model</label>
+        <select id="sample">
+          <option value="" hidden>Your own file</option>
+          <option value="idler" selected>Extruder idler</option>
+          <option value="frog">Frog legs</option>
+          <option value="hole">Sloping hole</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="layer-height">Layer height</label>
+        <span class="unit">
+          <input id="layer-height" type="number" value="0.2" min="0.02" max="10" step="any" inputmode="decimal" required />
+          mm
+        </span>
+      </div>
+
+      <p id="status" role="status">Starting…</p>
+
+      <dl>
+        <div><dt>Model</dt><dd id="name">–</dd></div>
+        <div><dt>Size</dt><dd id="size">–</dd></div>
+        <div><dt>Triangles</dt><dd id="triangles">–</dd></div>
+        <div><dt>Layers</dt><dd id="layers">–</dd></div>
+        <div><dt>Outlines</dt><dd id="outlines">–</dd></div>
+      </dl>
+
+      <footer>
+        <p><strong>Solid areas only, so far.</strong> There are no walls, infill or G-code yet, so you cannot print from this.</p>
+        <p>
+          Free software under the AGPL-3.0. <a href="https://github.com/srs/crabslicer">Get the source</a>. An independent
+          project, not made or endorsed by the OrcaSlicer project.
+        </p>
+      </footer>
+    </aside>
+
+    <main>
+      <canvas id="view3d" tabindex="0" role="img" aria-label="The model's layers in 3D. Arrow keys turn it, plus and minus zoom."></canvas>
+      <button id="reset" type="button">Reset view</button>
+
+      <figure>
+        <canvas id="view2d" role="img" aria-label="The chosen layer from above"></canvas>
+        <figcaption><span class="key outer">Outline</span><span class="key hole">Hole</span></figcaption>
+      </figure>
+
+      <div class="layer">
+        <label for="layer">Layer <output id="layer-number" for="layer">–</output></label>
+        <input id="layer" type="range" min="1" max="1" value="1" disabled />
+        <span id="layer-detail"></span>
+      </div>
+    </main>
+
+    <div class="drop" aria-hidden="true">Drop to slice</div>
+  </body>
+</html>

@@ -1,5 +1,5 @@
 [package]
-name = "orca-mesh"
+name = "crabslicer-mesh"
 description = "Indexed triangle meshes, transforms and edge numbering"
 version.workspace = true
 edition.workspace = true

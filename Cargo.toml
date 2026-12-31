@@ -9,9 +9,10 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
-orca-geometry = { path = "crates/geometry" }
-orca-mesh = { path = "crates/mesh" }
-orca-slicing = { path = "crates/slicing", default-features = false }
+crabslicer-clipper = { path = "crates/clipper" }
+crabslicer-geometry = { path = "crates/geometry" }
+crabslicer-mesh = { path = "crates/mesh" }
+crabslicer-slicing = { path = "crates/slicing", default-features = false }
 mesh-io = { path = "crates/mesh-io" }
 
 [profile.release]

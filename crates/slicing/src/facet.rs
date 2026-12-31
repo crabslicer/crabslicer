@@ -4,8 +4,8 @@
 
 //! Cutting one triangle with horizontal planes.
 
-use orca_geometry::Point;
-use orca_mesh::{Transform, TriangleMesh};
+use crabslicer_geometry::Point;
+use crabslicer_mesh::{Transform, TriangleMesh};
 
 use crate::SliceParams;
 

@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: TriangleMeshSlicer.cpp (slice_mesh and what it calls).
+// Ported from OrcaSlicer 2.4.2: TriangleMeshSlicer.cpp (slice_mesh, slice_mesh_ex and what they call).
 
-//! Cuts a mesh with horizontal planes and joins the cuts into closed contours.
+//! Cuts a mesh with horizontal planes, joins the cuts into closed contours, and those into solid regions with holes.
 
 mod closest;
 mod facet;
 mod loops;
+mod regions;
 
 use std::fmt;
 
-use orca_geometry::{Polygon, Scale};
-use orca_mesh::{Transform, TriangleMesh, face_edge_ids};
+use crabslicer_geometry::{Polygon, Scale};
+use crabslicer_mesh::{Transform, TriangleMesh, face_edge_ids};
 
 use facet::Segment;
+
+pub use regions::{RegionParams, slice_regions};
 
 /// How the contours of a layer are treated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,7 +23,7 @@ pub enum SlicingMode {
     /// Every contour as the mesh gives it: outlines counter-clockwise, holes clockwise.
     #[default]
     Regular,
-    /// The same contours. A later stage fills them by the even-odd rule.
+    /// The same contours, but regions are filled by the even-odd rule.
     EvenOdd,
     /// Every contour counter-clockwise, which closes holes.
     Positive,
@@ -39,6 +42,12 @@ pub struct SliceParams {
     pub transform: Transform,
 }
 
+impl SliceParams {
+    fn mode_of(&self, layer: usize) -> SlicingMode {
+        if layer < self.normal_below_layer { self.mode_below } else { self.mode }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliceError {
     Cancelled,
@@ -46,7 +55,15 @@ pub enum SliceError {
     HeightsNotAscending,
     /// A triangle names a vertex the mesh does not have.
     NoSuchVertex,
+    /// The model reaches too far from the origin, or is not made of finite numbers.
+    OutOfRange,
+    /// The contours of a layer could not be united into regions.
+    Unresolved,
 }
+
+/// The furthest a point may lie from the origin, in units: a kilometre at the standard scale. Well inside what whole
+/// numbers can hold, so that distances between points cannot overflow.
+const MAX_COORDINATE: f32 = 1e12;
 
 impl fmt::Display for SliceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,6 +71,8 @@ impl fmt::Display for SliceError {
             SliceError::Cancelled => "slicing was cancelled",
             SliceError::HeightsNotAscending => "the layer heights must be finite and in ascending order",
             SliceError::NoSuchVertex => "a triangle names a vertex the mesh does not have",
+            SliceError::OutOfRange => "the model is too large or too far from the origin",
+            SliceError::Unresolved => "the contours of a layer could not be united",
         })
     }
 }
@@ -83,6 +102,11 @@ pub fn slice_mesh(
     // 1. Cut every triangle at the heights it reaches.
     let edge_ids = face_edge_ids(mesh);
     let vertices = facet::scale_vertices(mesh, params, heights.len());
+
+    if !vertices.iter().all(|[x, y, z]| x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE && z.is_finite()) {
+        return Err(SliceError::OutOfRange);
+    }
+
     let mut layers: Vec<Vec<Segment>> = vec![Vec::new(); heights.len()];
 
     for (index, (triangle, edges)) in mesh.triangles.iter().zip(&edge_ids).enumerate() {
@@ -94,35 +118,33 @@ pub fn slice_mesh(
     }
 
     // 2. Join each layer's cuts into contours.
-    join_layers(layers, |layer, segments| {
+    map_layers(layers, |layer, segments| {
         if is_cancelled() {
             return Err(SliceError::Cancelled);
         }
 
-        let mode = if layer < params.normal_below_layer { params.mode_below } else { params.mode };
-
-        Ok(apply_mode(loops::make_loops(segments, params.scale), mode))
+        Ok(apply_mode(loops::make_loops(segments, params.scale), params.mode_of(layer)))
     })
 }
 
-type Layers = Result<Vec<Vec<Polygon>>, SliceError>;
-
 #[cfg(feature = "parallel")]
-fn join_layers<F>(layers: Vec<Vec<Segment>>, join: F) -> Layers
+fn map_layers<T, U, F>(layers: Vec<T>, map: F) -> Result<Vec<U>, SliceError>
 where
-    F: Fn(usize, Vec<Segment>) -> Result<Vec<Polygon>, SliceError> + Sync,
+    T: Send,
+    U: Send,
+    F: Fn(usize, T) -> Result<U, SliceError> + Sync,
 {
     use rayon::prelude::*;
 
-    layers.into_par_iter().enumerate().map(|(layer, segments)| join(layer, segments)).collect()
+    layers.into_par_iter().enumerate().map(|(layer, value)| map(layer, value)).collect()
 }
 
 #[cfg(not(feature = "parallel"))]
-fn join_layers<F>(layers: Vec<Vec<Segment>>, join: F) -> Layers
+fn map_layers<T, U, F>(layers: Vec<T>, map: F) -> Result<Vec<U>, SliceError>
 where
-    F: Fn(usize, Vec<Segment>) -> Result<Vec<Polygon>, SliceError>,
+    F: Fn(usize, T) -> Result<U, SliceError>,
 {
-    layers.into_iter().enumerate().map(|(layer, segments)| join(layer, segments)).collect()
+    layers.into_iter().enumerate().map(|(layer, value)| map(layer, value)).collect()
 }
 
 fn apply_mode(mut polygons: Vec<Polygon>, mode: SlicingMode) -> Vec<Polygon> {

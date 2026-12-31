@@ -2,15 +2,21 @@
 
 //! What each model is tried with: ordinary layers, planes exactly on its flat faces, turned, and broken.
 
-use orca_mesh::{Transform, TriangleMesh};
-use orca_slicing::SlicingMode;
+use crabslicer_mesh::{Transform, TriangleMesh};
+use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode};
 
 pub struct Case {
     pub name: &'static str,
     pub mesh: TriangleMesh,
-    pub transform: Transform,
-    pub mode: SlicingMode,
+    pub stage: Stage,
+    pub params: RegionParams,
     pub heights: Vec<f32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Contours,
+    Regions,
 }
 
 pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
@@ -22,15 +28,31 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
     let turned = turned(0.7, 0.4, [12.5, -7.25, 3.0]);
     let turned_layers = layer_heights(mesh, &turned);
 
+    use SlicingMode::*;
+
+    let with_mode = |transform, mode| RegionParams {
+        slice: SliceParams { mode, transform, ..SliceParams::default() },
+        ..RegionParams::default()
+    };
     let case = |name, mesh: TriangleMesh, transform, mode, heights: &Vec<f32>| Case {
         name,
         mesh,
-        transform,
-        mode,
+        stage: Stage::Contours,
+        params: with_mode(transform, mode),
+        heights: heights.clone(),
+    };
+    let region_case = |name, mesh: TriangleMesh, params, heights: &Vec<f32>| Case {
+        name,
+        mesh,
+        stage: Stage::Regions,
+        params,
         heights: heights.clone(),
     };
 
-    use SlicingMode::*;
+    let plain = with_mode(upright, Regular);
+    // What OrcaSlicer closes gaps by unless told otherwise.
+    let closing = RegionParams { closing_radius: 0.049, ..plain };
+    let turned_closing = RegionParams { closing_radius: 0.049, ..with_mode(turned, Regular) };
 
     vec![
         case("layers", mesh.clone(), upright, Regular, &layers),
@@ -43,6 +65,21 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         case("flipped triangles", with_some_flipped(mesh), upright, Regular, &layers),
         case("cracked", cracked(mesh), upright, Regular, &layers),
         case("cracked and turned", cracked(mesh), turned, Regular, &turned_layers),
+        region_case("regions", mesh.clone(), plain, &layers),
+        region_case("regions, on vertices", mesh.clone(), closing, &on_vertices),
+        region_case("regions, closing", mesh.clone(), closing, &layers),
+        region_case("regions, turned", mesh.clone(), turned_closing, &turned_layers),
+        region_case("regions, even-odd", mesh.clone(), with_mode(upright, EvenOdd), &layers),
+        region_case("regions, positive", mesh.clone(), with_mode(upright, Positive), &layers),
+        region_case("regions, largest", mesh.clone(), with_mode(upright, PositiveLargestContour), &layers),
+        region_case("regions, grown", mesh.clone(), RegionParams { extra_offset: 0.3, ..closing }, &layers),
+        region_case("regions, shrunk", mesh.clone(), RegionParams { extra_offset: -0.3, ..closing }, &layers),
+        region_case("regions, simplified", mesh.clone(), RegionParams { resolution: 0.05, ..closing }, &layers),
+        region_case("regions, overlapping", overlapping(mesh), plain, &layers),
+        region_case("regions, overlapping, even-odd", overlapping(mesh), with_mode(upright, EvenOdd), &layers),
+        region_case("regions, missing triangles", without_some_triangles(mesh), closing, &layers),
+        region_case("regions, flipped triangles", with_some_flipped(mesh), closing, &layers),
+        region_case("regions, cracked and turned", cracked(mesh), turned_closing, &turned_layers),
     ]
 }
 
@@ -79,6 +116,19 @@ fn without_some_triangles(mesh: &TriangleMesh) -> TriangleMesh {
     let kept = mesh.triangles.iter().enumerate().filter(|(index, _)| index % 7 != 3).map(|(_, triangle)| *triangle);
 
     TriangleMesh::new(mesh.vertices.clone(), kept.collect())
+}
+
+/// The model three times, moved a little each time: once along its own sides, and once along nothing.
+fn overlapping(mesh: &TriangleMesh) -> TriangleMesh {
+    let mut result = TriangleMesh::default();
+
+    for [dx, dy] in [[0.0, 0.0], [1.0, 0.0], [0.37, 0.61]] {
+        let first = result.vertices.len() as u32;
+        result.vertices.extend(mesh.vertices.iter().map(|&[x, y, z]| [x + dx, y + dy, z]));
+        result.triangles.extend(mesh.triangles.iter().map(|triangle| triangle.map(|vertex| vertex + first)));
+    }
+
+    result
 }
 
 fn with_some_flipped(mesh: &TriangleMesh) -> TriangleMesh {

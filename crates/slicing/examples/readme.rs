@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The README's example, on a file: `cargo run -p orca-slicing --example readme -- model.stl`
+//! The README's example, on a file: `cargo run -p crabslicer-slicing --example readme -- model.stl`
 
-use orca_mesh::TriangleMesh;
-use orca_slicing::{SliceParams, slice_mesh};
+use crabslicer_mesh::TriangleMesh;
+use crabslicer_slicing::{SliceParams, slice_mesh};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::args().nth(1).ok_or("name an STL file")?;

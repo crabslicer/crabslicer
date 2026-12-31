@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ported from OrcaSlicer 2.4.2: tests/libslic3r/test_clipper_utils.cpp and test_clipper_offset.cpp.
+
+use crabslicer_clipper::{
+    ClipError, Clipper, Corner, FillRule, Operation, Role, clip, clip_to_regions, cut_paths, offset, offset_to_regions,
+    offset_twice, simplify, unite,
+};
+use crabslicer_geometry::{Point, Polygon, Region, path_length};
+
+fn polygon<const N: usize>(points: [(i64, i64); N]) -> Polygon {
+    Polygon::new(path(points))
+}
+
+fn path<const N: usize>(points: [(i64, i64); N]) -> Vec<Point> {
+    points.map(|(x, y)| Point::new(x, y)).to_vec()
+}
+
+fn assert_close(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() <= expected.abs() * 1.2e-5, "{actual} is not {expected}");
+}
+
+fn square() -> Polygon {
+    polygon([(200, 100), (200, 200), (100, 200), (100, 100)])
+}
+
+fn hole_in_square() -> Polygon {
+    polygon([(160, 140), (140, 140), (140, 160), (160, 160)])
+}
+
+fn square_with_hole() -> Region {
+    Region::new(square(), vec![hole_in_square()])
+}
+
+const DEFAULT: Corner = Corner::Miter(3.0);
+
+#[test]
+fn offsets_a_square_with_a_hole() {
+    assert_eq!(
+        offset(&[square_with_hole()], 5.0, DEFAULT).unwrap(),
+        [
+            polygon([(205, 205), (95, 205), (95, 95), (205, 95)]),
+            polygon([(155, 145), (145, 145), (145, 155), (155, 155)]),
+        ]
+    );
+    assert_eq!(
+        offset_to_regions(&[square_with_hole()], 5.0, DEFAULT).unwrap(),
+        [Region::new(
+            polygon([(205, 205), (95, 205), (95, 95), (205, 95)]),
+            vec![polygon([(145, 145), (145, 155), (155, 155), (155, 145)])]
+        )]
+    );
+    assert_eq!(
+        offset_twice(&[square_with_hole()], 5.0, -2.0, DEFAULT).unwrap(),
+        [Region::new(
+            polygon([(203, 203), (97, 203), (97, 97), (203, 97)]),
+            vec![polygon([(143, 143), (143, 157), (157, 157), (157, 143)])]
+        )]
+    );
+}
+
+#[test]
+fn offsetting_in_and_out_restores_a_large_square() {
+    let region = Region::new(
+        polygon([(20000000, 20000000), (0, 20000000), (0, 0), (20000000, 0)]),
+        vec![polygon([(5000000, 15000000), (15000000, 15000000), (15000000, 5000000), (5000000, 5000000)])],
+    );
+    let result = offset_twice(std::slice::from_ref(&region), -1.0, 1.0, DEFAULT).unwrap();
+
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].area(), region.area());
+}
+
+#[test]
+fn subtracting_makes_a_hole() {
+    let result = clip_to_regions(Operation::Difference, [&square()], [&hole_in_square()], FillRule::NonZero).unwrap();
+
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].area(), square_with_hole().area());
+}
+
+#[test]
+fn cuts_a_path_by_polygons() {
+    let line = path([(50, 150), (300, 150)]);
+    let clip = [square(), hole_in_square()];
+    let lengths = |operation| {
+        let parts = cut_paths(operation, [&line[..]], &clip).unwrap();
+        let mut lengths: Vec<f64> = parts.iter().map(|part| path_length(part)).collect();
+        lengths.sort_by(f64::total_cmp);
+        lengths
+    };
+
+    assert_eq!(lengths(Operation::Intersection), [40.0, 40.0]);
+    assert_eq!(lengths(Operation::Difference), [20.0, 50.0, 100.0]);
+}
+
+/// Clipper bug #96, Slic3r issue #2028.
+#[test]
+fn cuts_a_path_that_crosses_a_square_once() {
+    let subject = path([
+        (44735000, 31936670),
+        (55270000, 31936670),
+        (55270000, 25270000),
+        (74730000, 25270000),
+        (74730000, 44730000),
+        (68063296, 44730000),
+        (68063296, 55270000),
+        (74730000, 55270000),
+        (74730000, 74730000),
+        (55270000, 74730000),
+        (55270000, 68063296),
+        (44730000, 68063296),
+        (44730000, 74730000),
+        (25270000, 74730000),
+        (25270000, 55270000),
+        (31936670, 55270000),
+        (31936670, 44730000),
+        (25270000, 44730000),
+        (25270000, 25270000),
+        (44730000, 25270000),
+        (44730000, 31936670),
+    ]);
+    let clip = polygon([(75200000, 45200000), (54800000, 45200000), (54800000, 24800000), (75200000, 24800000)]);
+
+    assert_eq!(cut_paths(Operation::Intersection, [&subject[..]], [&clip]).unwrap().len(), 1);
+}
+
+/// Clipper bug #122.
+#[test]
+fn keeps_a_closed_path_between_two_squares_whole() {
+    let subject = path([(1975, 1975), (25, 1975), (25, 25), (1975, 25), (1975, 1975)]);
+    let clip = [
+        polygon([(2025, 2025), (-25, 2025), (-25, -25), (2025, -25)]),
+        polygon([(525, 525), (525, 1475), (1475, 1475), (1475, 525)]),
+    ];
+    let result = cut_paths(Operation::Intersection, [&subject[..]], &clip).unwrap();
+
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].len(), 5);
+}
+
+/// Clipper bug #126.
+#[test]
+fn keeps_the_length_of_a_path_that_is_all_inside() {
+    let subject = path([
+        (200000, 19799999),
+        (200000, 200000),
+        (24304692, 200000),
+        (15102879, 17506106),
+        (13883200, 19799999),
+        (200000, 19799999),
+    ]);
+    let clip = polygon([
+        (15257205, 18493894),
+        (14350057, 20200000),
+        (-200000, 20200000),
+        (-200000, -200000),
+        (25196917, -200000),
+    ]);
+    let result = cut_paths(Operation::Intersection, [&subject[..]], [&clip]).unwrap();
+
+    assert_eq!(result.len(), 1);
+    assert_close(path_length(&result[0]), path_length(&subject));
+}
+
+#[test]
+fn intersecting_keeps_the_hole() {
+    let square = polygon([(10, 10), (20, 10), (20, 20), (10, 20)]);
+    let band = polygon([(5, 12), (25, 12), (25, 18), (5, 18)]);
+    let hole = polygon([(14, 14), (14, 16), (16, 16), (16, 14)]);
+    let result = clip_to_regions(Operation::Intersection, [&square, &hole], [&band], FillRule::NonZero).unwrap();
+
+    assert_eq!(result.len(), 1);
+    assert_close(result[0].area(), 60.0 - 4.0);
+}
+
+#[test]
+fn a_hole_in_two_squares_needs_two_holes_to_go_through() {
+    let square = polygon([(0, 0), (40, 0), (40, 40), (0, 40)]);
+    let inner = polygon([(10, 10), (30, 10), (30, 30), (10, 30)]);
+    let hole = polygon([(15, 15), (15, 25), (25, 25), (25, 15)]);
+
+    assert_eq!(
+        unite([&square, &inner, &hole], FillRule::NonZero).unwrap(),
+        [Region::new(polygon([(40, 40), (0, 40), (0, 0), (40, 0)]), vec![])]
+    );
+
+    let result = clip_to_regions(Operation::Difference, [&square, &inner], [&hole], FillRule::NonZero).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_close(result[0].area(), 1600.0 - 100.0);
+}
+
+#[test]
+fn cutting_a_path_by_nothing_changes_nothing() {
+    let subject = path([(10, 10), (20, 10), (20, 20), (10, 20), (10, 10)]);
+    let result = cut_paths(Operation::Difference, [&subject[..]], []).unwrap();
+
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].len(), subject.len());
+}
+
+/// "Traversing Clipper PolyTree", without the orderings by distance.
+#[test]
+fn nested_contours_become_regions_with_the_same_area() {
+    const UNIT: i64 = 1_000_000;
+    let rectangle = |x: i64, y: i64, width: i64, height: i64| {
+        polygon([(x, y), (x + width, y), (x + width, y + height), (x, y + height)].map(|(x, y)| (x * UNIT, y * UNIT)))
+    };
+    let reversed = |mut polygon: Polygon| {
+        polygon.points.reverse();
+        polygon
+    };
+    let contours = [
+        rectangle(0, 0, 20, 10),
+        reversed(rectangle(1, 1, 8, 8)),
+        reversed(rectangle(11, 1, 8, 8)),
+        rectangle(3, 3, 4, 4),
+        rectangle(13, 3, 4, 4),
+    ];
+    let area: f64 = contours.iter().map(Polygon::area).sum();
+    let polygons = clip(Operation::Union, &contours, [], FillRule::NonZero).unwrap();
+    let regions = unite(&polygons, FillRule::NonZero).unwrap();
+
+    assert!(area > 0.0);
+    assert_close(polygons.iter().map(Polygon::area).sum(), area);
+    assert_close(regions.iter().map(Region::area).sum(), area);
+    assert_eq!(regions.iter().map(|region| region.polygons().count()).sum::<usize>(), polygons.len());
+}
+
+const S: i64 = 1_000_000;
+
+fn box_20mm() -> Polygon {
+    polygon([(0, 0), (20 * S, 0), (20 * S, 20 * S), (0, 20 * S)])
+}
+
+fn square_mm(area: f64) -> f64 {
+    area * S as f64 * S as f64
+}
+
+#[test]
+fn offsets_a_box_by_a_constant() {
+    let solid = Region::new(box_20mm(), vec![]);
+    let hole = polygon([(5 * S, 5 * S), (5 * S, 15 * S), (15 * S, 15 * S), (15 * S, 5 * S)]);
+    let hollow = Region::new(box_20mm(), vec![hole]);
+
+    for miter in [2.0, 1.5, 1.2] {
+        for (delta, side, hole_side) in [(1.0, 22.0, 8.0), (-1.0, 18.0, 12.0)] {
+            let delta = delta * S as f32;
+            let corner = Corner::Miter(miter);
+
+            let result = offset(std::slice::from_ref(&solid), delta, corner).unwrap();
+            assert_eq!(result.len(), 1);
+            assert_close(result[0].area(), square_mm(side * side));
+
+            let result = offset_to_regions(std::slice::from_ref(&hollow), delta, corner).unwrap();
+            assert_eq!(result.len(), 1);
+            assert_close(result[0].area(), square_mm(side * side - hole_side * hole_side));
+        }
+    }
+}
+
+#[test]
+fn cuts_off_the_sharp_corners_of_a_triangle() {
+    let triangle = Region::new(polygon([(0, 0), (20 * S, 0), (0, 20 * S)]), vec![]);
+    let bisector = std::f64::consts::PI / 8.0;
+    let tapered = (1.0 / bisector.sin() - 1.0).powi(2) * bisector.tan();
+    let side = 20.0 + 1.0 + 1.0 / bisector.tan();
+    let result = offset(&[triangle], S as f32, Corner::Miter(2.0)).unwrap();
+
+    assert_eq!(result.len(), 1);
+    assert_close(result[0].area(), square_mm(0.5 * side * side - 2.0 * tapered));
+}
+
+// ---- The port's own ----
+
+#[test]
+fn rounds_corners() {
+    let solid = Region::new(box_20mm(), vec![]);
+    let result = offset(&[solid], S as f32, Corner::Round(100.0)).unwrap();
+
+    assert_close(result[0].area(), square_mm(400.0 + 80.0 + std::f64::consts::PI));
+}
+
+#[test]
+fn shrinking_to_nothing_leaves_nothing() {
+    let solid = Region::new(box_20mm(), vec![]);
+
+    assert_eq!(offset(std::slice::from_ref(&solid), -11.0 * S as f32, DEFAULT).unwrap(), []);
+    assert_eq!(offset_twice(&[solid], -11.0 * S as f32, 11.0 * S as f32, DEFAULT).unwrap(), []);
+    assert_eq!(offset(&[], 1.0, DEFAULT).unwrap(), []);
+}
+
+#[test]
+fn simplifying_mends_a_contour_that_then_touches_itself() {
+    let wobbly = polygon([(0, 0), (500, 3), (1000, 0), (1000, 1000), (0, 1000)]);
+
+    assert_eq!(
+        simplify(&Region::new(wobbly, vec![]), 5.0).unwrap(),
+        [Region::new(polygon([(1000, 1000), (0, 1000), (0, 0), (1000, 0)]), vec![])]
+    );
+}
+
+/// Here a horizontal edge ends up with a place that fits no number. The result is what OrcaSlicer gives on x86.
+#[test]
+fn rounds_what_does_not_fit_as_x86_does() {
+    let line = path([(2, -2), (2, 3), (2, -2), (-1, -2), (-1, 1)]);
+    let shape = polygon([(-2, -1), (0, -3), (-2, -2), (3, -2)]);
+
+    assert_eq!(
+        cut_paths(Operation::Xor, [&line[..]], [&shape]).unwrap(),
+        [path([(2, -2), (2, 3), (2, -2)]), path([(-1, 1), (-1, -1)]), path([(3, -2), (-2, -1), (-1, -2)])]
+    );
+}
+
+#[test]
+fn refuses_coordinates_it_cannot_multiply() {
+    let far = polygon([(0, 0), (i64::MAX, 0), (0, i64::MIN)]);
+
+    assert_eq!(unite([&far], FillRule::NonZero), Err(ClipError::OutOfRange));
+}
+
+/// Random polygons that cross themselves and each other. Whatever they are, areas must add up.
+#[test]
+fn areas_of_random_polygons_add_up() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = |below: i64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as i64
+    };
+
+    for round in 0..400 {
+        // A small grid makes points and edges coincide; a large one does not.
+        let grid = if round % 2 == 0 { 12 } else { 1_000_000 };
+        let mut shape = || Polygon::new((0..12).map(|_| Point::new(random(grid), random(grid))).collect());
+        let (a, b) = (shape(), shape());
+
+        let area = |operation| {
+            let mut clipper = Clipper::new();
+            clipper.add([&a.points[..]], Role::Subject);
+            clipper.add([&b.points[..]], Role::Clip);
+            let paths = clipper.execute(operation, FillRule::EvenOdd).unwrap();
+            paths.into_iter().map(|path| Polygon::new(path).area()).sum::<f64>()
+        };
+        let (both, either) = (area(Operation::Intersection), area(Operation::Union));
+        let (only_a, one) = (area(Operation::Difference), area(Operation::Xor));
+
+        // Crossings are rounded to whole numbers, so on the small grid only the large one can be held to this.
+        if grid > 12 {
+            let slack = 1e-4 * either;
+            assert!((either - both - one).abs() < slack, "round {round}: {either} {both} {one}");
+            assert!(only_a > -slack && only_a < one + slack, "round {round}: {only_a} {one}");
+        }
+    }
+}

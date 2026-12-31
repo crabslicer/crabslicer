@@ -2,22 +2,25 @@
 
 //! Runs a stage of the port and the original OrcaSlicer code on the same input, and says where they differ.
 //!
-//!     orca-conformance compare <reference program> <model>...
-//!     orca-conformance print <model>...
+//!     crabslicer-conformance compare <reference program> <model>...
+//!     crabslicer-conformance print <model>...
+//!     crabslicer-conformance clip <reference program> <rounds>
 
 mod cases;
+mod clip;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use orca_geometry::{Point, Polygon};
-use orca_mesh::TriangleMesh;
-use orca_slicing::{SliceParams, SlicingMode, slice_mesh};
+use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_mesh::TriangleMesh;
+use crabslicer_slicing::{SlicingMode, slice_mesh, slice_regions};
 
-use cases::Case;
+use cases::{Case, Stage};
 
 type Failure = Box<dyn std::error::Error>;
-type Layers = Vec<Vec<Polygon>>;
+/// Contours, too, are regions here: ones without holes.
+type Layers = Vec<Vec<Region>>;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -25,7 +28,10 @@ fn main() -> ExitCode {
     let outcome = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["compare", reference, ref models @ ..] if !models.is_empty() => compare(Path::new(reference), models),
         ["print", ref models @ ..] if !models.is_empty() => print(models),
-        _ => Err("usage: orca-conformance compare <reference program> <model>... | print <model>...".into()),
+        ["clip", reference, rounds] => clip::compare(Path::new(reference), rounds),
+        _ => Err("usage: crabslicer-conformance compare <reference program> <model>... | print <model>... | \
+                  clip <reference program> <rounds>"
+            .into()),
     };
 
     match outcome {
@@ -47,9 +53,19 @@ fn read_model(path: &Path) -> Result<TriangleMesh, Failure> {
 }
 
 fn run_port(case: &Case) -> Result<Layers, Failure> {
-    let params = SliceParams { mode: case.mode, transform: case.transform, ..SliceParams::default() };
+    if case.stage == Stage::Regions {
+        return Ok(slice_regions(&case.mesh, &case.heights, &case.params, &|| false)?);
+    }
 
-    Ok(slice_mesh(&case.mesh, &case.heights, &params, &|| false)?)
+    let layers = slice_mesh(&case.mesh, &case.heights, &case.params.slice, &|| false)?;
+    let to_region = |contour| Region::new(contour, Vec::new());
+
+    Ok(layers.into_iter().map(|layer| layer.into_iter().map(to_region).collect()).collect())
+}
+
+fn print_polygon(kind: &str, polygon: &Polygon) {
+    let points: Vec<String> = polygon.points.iter().map(|point| format!("{},{}", point.x, point.y)).collect();
+    println!("{kind} {}", points.join(" "));
 }
 
 /// Prints the port's own contours, in the reference program's format, so that two builds can be compared.
@@ -59,12 +75,11 @@ fn print(models: &[&str]) -> Result<bool, Failure> {
             println!("case {}", case.name);
 
             for layer in run_port(&case)? {
-                println!("layer {}", layer.len());
+                println!("layer");
 
-                for polygon in layer {
-                    let points: Vec<String> =
-                        polygon.points.iter().map(|point| format!("{},{}", point.x, point.y)).collect();
-                    println!("contour {}", points.join(" "));
+                for region in layer {
+                    print_polygon("contour", &region.outline);
+                    region.holes.iter().for_each(|hole| print_polygon("hole", hole));
                 }
             }
         }
@@ -84,7 +99,7 @@ struct Tally {
 }
 
 fn compare(reference: &Path, models: &[&str]) -> Result<bool, Failure> {
-    let folder = std::env::temp_dir().join(format!("orca-conformance-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("crabslicer-conformance-{}", std::process::id()));
     std::fs::create_dir_all(&folder)?;
 
     let mut tally = Tally::default();
@@ -138,7 +153,7 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 
     for (index, (expected, actual)) in expected.into_iter().zip(actual).enumerate() {
         tally.layers += 1;
-        tally.contours += expected.len();
+        tally.contours += expected.iter().map(|region| 1 + region.holes.len()).sum::<usize>();
 
         if expected == actual {
             tally.identical += 1;
@@ -157,7 +172,7 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
         if tally.different <= 40 {
             let height = case.heights[index];
             println!(
-                "  {model}, {}: layer {index} at {height} mm: {actual_count} contours, reference {expected_count}",
+                "  {model}, {}: layer {index} at {height} mm: {actual_count} areas, reference {expected_count}",
                 case.name
             );
         }
@@ -167,39 +182,52 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 }
 
 /// The same contours always give the same list, whatever their order and wherever each starts.
-fn canonical(polygons: Vec<Polygon>) -> Vec<Vec<Point>> {
-    let mut contours: Vec<Vec<Point>> = polygons
+fn canonical(regions: Vec<Region>) -> Vec<(Vec<Point>, Vec<Vec<Point>>)> {
+    let mut regions: Vec<_> = regions
         .into_iter()
-        .map(|polygon| {
-            let points = polygon.points;
-            let smallest = points.iter().min().copied();
-
-            // A point may occur twice, so every start at the smallest one is tried.
-            (0..points.len())
-                .filter(|&start| Some(points[start]) == smallest)
-                .map(|start| [&points[start..], &points[..start]].concat())
-                .min()
-                .unwrap_or_default()
+        .map(|region| {
+            let mut holes: Vec<_> = region.holes.into_iter().map(from_smallest).collect();
+            holes.sort();
+            (from_smallest(region.outline), holes)
         })
         .collect();
 
-    contours.sort();
-    contours
+    regions.sort();
+    regions
+}
+
+fn from_smallest(polygon: Polygon) -> Vec<Point> {
+    let points = polygon.points;
+    let smallest = points.iter().min().copied();
+
+    // A point may occur twice, so every start at the smallest one is tried.
+    (0..points.len())
+        .filter(|&start| Some(points[start]) == smallest)
+        .map(|start| [&points[start..], &points[..start]].concat())
+        .min()
+        .unwrap_or_default()
 }
 
 /// What reference/slice_mesh.cpp reads.
 fn encode(case: &Case) -> Vec<u8> {
-    let mode = match case.mode {
+    let mode = match case.params.slice.mode {
         SlicingMode::Regular => 0,
         SlicingMode::EvenOdd => 1,
         SlicingMode::Positive => 2,
         SlicingMode::PositiveLargestContour => 3,
     };
-    let counts = [case.mesh.vertices.len() as u32, case.mesh.triangles.len() as u32, case.heights.len() as u32, mode];
+    let stage = match case.stage {
+        Stage::Contours => 0,
+        Stage::Regions => 1,
+    };
+    let [vertices, triangles, heights] =
+        [case.mesh.vertices.len(), case.mesh.triangles.len(), case.heights.len()].map(|count| count as u32);
+    let lengths = [case.params.closing_radius.into(), case.params.extra_offset.into(), case.params.resolution];
 
     let mut bytes = Vec::new();
-    counts.iter().for_each(|value| bytes.extend(value.to_ne_bytes()));
-    case.transform.0.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
+    [vertices, triangles, heights, mode, stage].iter().for_each(|value: &u32| bytes.extend(value.to_ne_bytes()));
+    lengths.iter().for_each(|value: &f64| bytes.extend(value.to_ne_bytes()));
+    case.params.slice.transform.0.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.mesh.vertices.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.mesh.triangles.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.heights.iter().for_each(|value| bytes.extend(value.to_ne_bytes()));
@@ -211,12 +239,12 @@ fn decode(text: &str) -> Result<Layers, Failure> {
     let mut layers = Layers::new();
 
     for line in text.lines() {
-        if line.starts_with("layer ") {
+        if line == "layer" {
             layers.push(Vec::new());
             continue;
         }
 
-        let points = line.strip_prefix("contour").ok_or("unexpected output from the reference")?;
+        let (kind, points) = line.split_once(' ').unwrap_or((line, ""));
         let mut polygon = Polygon::default();
 
         for pair in points.split_ascii_whitespace() {
@@ -224,7 +252,13 @@ fn decode(text: &str) -> Result<Layers, Failure> {
             polygon.points.push(Point::new(x.parse()?, y.parse()?));
         }
 
-        layers.last_mut().ok_or("a contour outside any layer")?.push(polygon);
+        let layer = layers.last_mut().ok_or("a contour outside any layer")?;
+
+        match kind {
+            "contour" => layer.push(Region::new(polygon, Vec::new())),
+            "hole" => layer.last_mut().ok_or("a hole outside any contour")?.holes.push(polygon),
+            _ => return Err("unexpected output from the reference".into()),
+        }
     }
 
     Ok(layers)

@@ -2,9 +2,9 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use orca_geometry::Scale;
-use orca_mesh::{Transform, TriangleMesh};
-use orca_slicing::{SliceError, SliceParams, SlicingMode, slice_mesh};
+use crabslicer_geometry::Scale;
+use crabslicer_mesh::{Transform, TriangleMesh};
+use crabslicer_slicing::{SliceError, SliceParams, SlicingMode, slice_mesh};
 
 fn cube() -> TriangleMesh {
     TriangleMesh::new(
@@ -42,17 +42,25 @@ fn areas(mesh: &TriangleMesh, heights: &[f32], params: SliceParams) -> Vec<Vec<f
     layers.iter().map(|layer| layer.iter().map(|polygon| (polygon.area() * unit * unit).round()).collect()).collect()
 }
 
-// Ported from OrcaSlicer 2.4.2: tests/fff_print/test_trianglemesh.cpp, "TriangleMesh: slice behavior". Its slices also
-// pass through Clipper, which is not ported yet; for these shapes the contours are the same. Its list of heights has an
-// 8 before the 6, by mistake it seems; heights must ascend here.
+// Ported from OrcaSlicer 2.4.2: tests/fff_print/test_trianglemesh.cpp, "TriangleMesh: slice behavior". Its list of
+// heights has an 8 before the 6, by mistake it seems; heights must ascend here.
 mod ported {
     use super::*;
+    use crabslicer_slicing::{RegionParams, slice_regions};
+
+    /// In square units. The closing radius is what OrcaSlicer's TriangleMesh::slice() passes.
+    fn region_areas(mesh: &TriangleMesh, heights: &[f32], slice: SliceParams) -> Vec<Vec<f64>> {
+        let params = RegionParams { slice, closing_radius: 0.0004, ..RegionParams::default() };
+        let layers = slice_regions(mesh, heights, &params, &|| false).unwrap();
+
+        layers.iter().map(|layer| layer.iter().map(|region| region.area()).collect()).collect()
+    }
 
     #[test]
     fn a_cube_gives_one_full_square_on_every_layer() {
         let heights = [0.0001, 2., 4., 6., 8., 8., 10., 12., 14., 16., 18., 20.];
 
-        assert_eq!(areas(&cube(), &heights, SliceParams::default()), vec![vec![400.0]; 12]);
+        assert_eq!(region_areas(&cube(), &heights, SliceParams::default()), vec![vec![400e12]; 12]);
     }
 
     fn irregular() -> TriangleMesh {
@@ -110,7 +118,7 @@ mod ported {
 
     #[test]
     fn a_plane_on_a_top_face_includes_it() {
-        assert_eq!(areas(&irregular(), &[5.0, 10.0], SliceParams::default()), [[550.0], [550.0]]);
+        assert_eq!(region_areas(&irregular(), &[5.0, 10.0], SliceParams::default()), [[550e12], [550e12]]);
     }
 
     #[test]
@@ -120,7 +128,7 @@ mod ported {
         mesh.vertices.iter_mut().for_each(|vertex| vertex[2] = -vertex[2]);
         mesh.triangles.iter_mut().for_each(|triangle| triangle.swap(1, 2));
 
-        for layer in areas(&mesh, &[-10.0, -5.0], SliceParams::default()) {
+        for layer in region_areas(&mesh, &[-10.0, -5.0], SliceParams::default()) {
             assert!(layer[0] > 0.0);
         }
     }
@@ -187,6 +195,78 @@ fn refuses_input_it_cannot_slice() {
     assert_eq!(slice(&cube(), &[2.0, 1.0]), Err(SliceError::HeightsNotAscending));
     assert_eq!(slice(&cube(), &[f32::NAN]), Err(SliceError::HeightsNotAscending));
     assert_eq!(slice(&TriangleMesh::new(vec![[0.0; 3]], vec![[0, 1, 2]]), &[1.0]), Err(SliceError::NoSuchVertex));
+
+    for value in [1e30, f32::NAN] {
+        let mut mesh = cube();
+        mesh.vertices[0][0] = value;
+        assert_eq!(slice(&mesh, &[1.0]), Err(SliceError::OutOfRange));
+    }
+
     assert_eq!(slice(&cube(), &[]), Ok(vec![]));
     assert_eq!(slice(&TriangleMesh::default(), &[1.0]), Ok(vec![vec![]]));
+}
+
+mod regions {
+    use super::*;
+    use crabslicer_slicing::{RegionParams, slice_regions};
+
+    fn hollow_cube() -> TriangleMesh {
+        let mut mesh = cube();
+        mesh.vertices.extend(cube().vertices.iter().map(|vertex| vertex.map(|value| value * 0.5 + 5.0)));
+        mesh.triangles.extend(cube().triangles.iter().map(|&[a, b, c]| [a + 8, c + 8, b + 8]));
+        mesh
+    }
+
+    /// The areas in mm² of the regions 10 mm up, and how many holes each has.
+    fn regions(mesh: &TriangleMesh, params: RegionParams) -> Vec<(f64, usize)> {
+        let layers = slice_regions(mesh, &[10.0], &params, &|| false).unwrap();
+
+        layers[0].iter().map(|region| ((region.area() / 1e10).round() / 100.0, region.holes.len())).collect()
+    }
+
+    fn mode(mode: SlicingMode) -> RegionParams {
+        RegionParams { slice: SliceParams { mode, ..SliceParams::default() }, ..RegionParams::default() }
+    }
+
+    #[test]
+    fn holes_belong_to_the_outline_they_are_in() {
+        assert_eq!(regions(&hollow_cube(), RegionParams::default()), [(300.0, 1)]);
+        assert_eq!(regions(&hollow_cube(), mode(SlicingMode::EvenOdd)), [(300.0, 1)]);
+        assert_eq!(regions(&hollow_cube(), mode(SlicingMode::Positive)), [(400.0, 0)]);
+        assert_eq!(regions(&hollow_cube(), mode(SlicingMode::PositiveLargestContour)), [(400.0, 0)]);
+    }
+
+    #[test]
+    fn overlapping_bodies_become_one() {
+        let mut mesh = cube();
+        mesh.vertices.extend(cube().vertices.iter().map(|&[x, y, z]| [x + 10.0, y, z]));
+        mesh.triangles.extend(cube().triangles.iter().map(|triangle| triangle.map(|vertex| vertex + 8)));
+
+        assert_eq!(regions(&mesh, RegionParams::default()), [(600.0, 0)]);
+        assert_eq!(regions(&mesh, mode(SlicingMode::EvenOdd)), [(200.0, 0), (200.0, 0)]);
+    }
+
+    #[test]
+    fn closes_narrow_gaps_and_offsets() {
+        let mut mesh = cube();
+        mesh.vertices.extend(cube().vertices.iter().map(|&[x, y, z]| [x + 20.05, y, z]));
+        mesh.triangles.extend(cube().triangles.iter().map(|triangle| triangle.map(|vertex| vertex + 8)));
+
+        assert_eq!(regions(&mesh, RegionParams::default()).len(), 2);
+        assert_eq!(regions(&mesh, RegionParams { closing_radius: 0.049, ..RegionParams::default() }), [(801.0, 0)]);
+        assert_eq!(regions(&cube(), RegionParams { extra_offset: 1.0, ..RegionParams::default() }), [(484.0, 0)]);
+        assert_eq!(regions(&cube(), RegionParams { extra_offset: -1.0, ..RegionParams::default() }), [(324.0, 0)]);
+    }
+
+    #[test]
+    fn refuses_lengths_that_make_no_sense() {
+        for params in [
+            RegionParams { closing_radius: -1.0, ..RegionParams::default() },
+            RegionParams { extra_offset: f32::NAN, ..RegionParams::default() },
+            RegionParams { extra_offset: 1e30, ..RegionParams::default() },
+            RegionParams { resolution: f64::INFINITY, ..RegionParams::default() },
+        ] {
+            assert_eq!(slice_regions(&cube(), &[10.0], &params, &|| false), Err(SliceError::OutOfRange));
+        }
+    }
 }

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use orca_geometry::Point;
+use crabslicer_geometry::Point;
 
 /// One end of an open path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

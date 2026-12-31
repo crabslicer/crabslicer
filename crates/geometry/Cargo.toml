@@ -1,5 +1,5 @@
 [package]
-name = "orca-geometry"
+name = "crabslicer-geometry"
 description = "Points, polygons and the coordinate scale used by the slicing engine"
 version.workspace = true
 edition.workspace = true

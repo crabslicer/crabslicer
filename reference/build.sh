@@ -32,8 +32,9 @@ cat > build/libslic3r_version.h <<'H'
 H
 
 # OrcaSlicer rounds differently on ARM, where the compiler and Eigen do a*b+c in one step, than on x86. The port rounds
-# as x86 does, everywhere; -ffp-contract=off and x86_rounding.hpp make an ARM build of the reference do the same.
-FLAGS=(-std=c++17 -O2 -w -DNDEBUG -ffp-contract=off -include x86_rounding.hpp -DBOOST_ALL_DYN_LINK -ffunction-sections -fdata-sections
+# as x86 does, everywhere; -ffp-contract=off and x86_rounding.hpp make an ARM build of the reference do the same. So
+# does x86_to_integer() below, for numbers too large for an integer, and -fwrapv for sums that are.
+FLAGS=(-std=c++17 -O2 -w -DNDEBUG -ffp-contract=off -fwrapv -include x86_rounding.hpp -DBOOST_ALL_DYN_LINK -ffunction-sections -fdata-sections
     -Ibuild -I"$SOURCE/src" -I"$SOURCE/src/libslic3r" -isystem "$SOURCE/deps_src")
 for dep in admesh clipper semver ankerl libigl nlohmann fast_float libnest2d qhull/src mcut miniz eigen; do
     FLAGS+=(-isystem "$SOURCE/deps_src/$dep")
@@ -43,13 +44,13 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # Slicing reads no CAD files, so OpenCASCADE is left out: this stands in for Format/STEP.hpp.
 FLAGS+=(-include no_step.hpp)
 
-FILES=(slice_mesh.cpp)
+FILES=(slice_mesh.cpp clip.cpp)
 for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
 done
 FILES+=("$SOURCE/deps_src/clipper/clipper_z.cpp")
 
-# Where two edges or gaps are equal, OrcaSlicer takes whichever std::sort happens to leave first, which depends on the
+# Where two edges, gaps or crossings are equal, OrcaSlicer takes whichever std::sort happens to leave first, which depends on the
 # C++ library. A stable sort takes the first in the file, as the port does. UNMODIFIED=1 builds without this change.
 SORT=std::stable_sort
 [ -z "${UNMODIFIED:-}" ] || SORT=std::sort
@@ -58,18 +59,28 @@ for name in TriangleMesh TriangleMeshSlicer; do
     cmp -s "build/$name.new" "build/$name.cpp" || cp "build/$name.new" "build/$name.cpp"
     FILES+=("build/$name.cpp")
 done
+# libslic3r/clipper.cpp includes <clipper/clipper.cpp>, and finds this copy first.
+mkdir -p build/clipper
+sed -e "s/std::sort(/$SORT(/g" -e "s/return static_cast<IType>(v);/return IType(x86_to_integer(v));/" \
+    "$SOURCE/deps_src/clipper/clipper.cpp" > build/clipper.new
+grep -q x86_to_integer build/clipper.new
+cmp -s build/clipper.new build/clipper/clipper.cpp || cp build/clipper.new build/clipper/clipper.cpp
 
 OBJECTS=() PIDS=()
 for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
     OBJECTS+=("$object")
-    if [ ! "$object" -nt "$file" ] || [ ! "$object" -nt build.sh ] || [ ! "$object" -nt x86_rounding.hpp ]; then
+    if [ ! "$object" -nt "$file" ] || [ ! "$object" -nt build.sh ] || [ ! "$object" -nt x86_rounding.hpp ] ||
+        [ ! "$object" -nt build/clipper/clipper.cpp ]; then
         clang++ "${FLAGS[@]}" -c "$file" -o "$object" & PIDS+=($!)
     fi
 done
 for pid in ${PIDS[@]+"${PIDS[@]}"}; do wait "$pid"; done
 
 case "$(uname)" in Darwin) STRIP=-Wl,-dead_strip ;; *) STRIP=-Wl,--gc-sections ;; esac
-clang++ "${OBJECTS[@]}" "$STRIP" -L"$DEPS/lib" -ltbb -ltbbmalloc -lboost_log -lboost_thread -lboost_filesystem \
-    -o build/slice_mesh
-echo "built reference/build/slice_mesh"
+for program in slice_mesh clip; do
+    # The first two objects are the programs themselves.
+    clang++ "build/$program.o" "${OBJECTS[@]:2}" "$STRIP" -L"$DEPS/lib" -ltbb -ltbbmalloc -lboost_log -lboost_thread \
+        -lboost_filesystem -o "build/$program"
+    echo "built reference/build/$program"
+done

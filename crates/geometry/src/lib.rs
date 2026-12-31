@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: libslic3r.h, Point.hpp, MultiPoint.hpp, Polygon.cpp, and clipper.cpp's Orientation().
+// Ported from OrcaSlicer 2.4.2: libslic3r.h, Point.hpp, MultiPoint.hpp, Polygon.cpp,
+// ExPolygon.cpp, Line.hpp, and clipper.cpp's Orientation().
 
 //! Integer points and polygons.
 //!
@@ -113,6 +114,85 @@ impl Polygon {
     }
 }
 
+/// A solid area with holes. The outline runs counter-clockwise and the holes clockwise. OrcaSlicer's `ExPolygon`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Region {
+    pub outline: Polygon,
+    pub holes: Vec<Polygon>,
+}
+
+impl Region {
+    pub fn new(outline: Polygon, holes: Vec<Polygon>) -> Self {
+        Self { outline, holes }
+    }
+
+    /// The outline, then the holes.
+    pub fn polygons(&self) -> impl Iterator<Item = &Polygon> {
+        std::iter::once(&self.outline).chain(&self.holes)
+    }
+
+    /// The area without the holes.
+    pub fn area(&self) -> f64 {
+        self.polygons().map(Polygon::area).sum()
+    }
+}
+
+/// The square of the distance from `point` to the segment from `a` to `b`.
+fn distance_to_segment_squared(point: Point, a: Point, b: Point) -> f64 {
+    let (vx, vy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+    let (px, py) = ((point.x - a.x) as f64, (point.y - a.y) as f64);
+    let length_squared = vx * vx + vy * vy;
+
+    if length_squared == 0.0 {
+        return px * px + py * py;
+    }
+
+    let along = (px * vx + py * vy) / length_squared;
+
+    if along <= 0.0 {
+        px * px + py * py
+    } else if along >= 1.0 {
+        point.distance_squared(b)
+    } else {
+        let (dx, dy) = (along * vx - px, along * vy - py);
+        dx * dx + dy * dy
+    }
+}
+
+/// Leaves out points that lie within `tolerance` of the path without them (Douglas-Peucker). The ends stay.
+pub fn simplify_path(points: &[Point], tolerance: f64) -> Vec<Point> {
+    let Some(&first) = points.first() else {
+        return Vec::new();
+    };
+
+    let tolerance_squared = tolerance * tolerance;
+    let mut result = vec![first];
+    let mut anchor = 0;
+    let mut pending = if points.len() > 1 { vec![points.len() - 1] } else { Vec::new() };
+
+    while let Some(&end) = pending.last() {
+        let mut furthest = (0.0, anchor);
+
+        for index in anchor + 1..end {
+            let distance = distance_to_segment_squared(points[index], points[anchor], points[end]);
+
+            if distance > furthest.0 {
+                furthest = (distance, index);
+            }
+        }
+
+        if furthest.0 <= tolerance_squared {
+            result.push(points[end]);
+            anchor = end;
+            pending.pop();
+        } else {
+            pending.push(furthest.1);
+        }
+    }
+
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +219,22 @@ mod tests {
     fn path_length_does_not_close_the_path() {
         assert_eq!(path_length(&square().points), 30.0);
         assert_eq!(path_length(&[]), 0.0);
+    }
+
+    #[test]
+    fn a_region_is_its_outline_less_its_holes() {
+        let hole = Polygon::new(vec![Point::new(2, 2), Point::new(2, 4), Point::new(4, 4), Point::new(4, 2)]);
+
+        assert_eq!(Region::new(square(), vec![hole]).area(), 96.0);
+    }
+
+    #[test]
+    fn simplifying_keeps_what_stands_out() {
+        let path = [(0, 0), (5, 1), (10, 0), (10, 10)].map(|(x, y)| Point::new(x, y));
+
+        assert_eq!(simplify_path(&path, 1.0), [path[0], path[2], path[3]]);
+        assert_eq!(simplify_path(&path, 0.5), path);
+        assert_eq!(simplify_path(&path[..1], 1.0), &path[..1]);
+        assert_eq!(simplify_path(&[], 1.0), []);
     }
 }

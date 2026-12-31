@@ -4,7 +4,7 @@
 
 //! Joining a layer's cuts into closed contours, mending what a broken mesh leaves open.
 
-use orca_geometry::{Point, Polygon, Scale, path_length, signed_area};
+use crabslicer_geometry::{Point, Polygon, Scale, path_length, signed_area};
 
 use crate::closest::{ClosestEnd, PathEnd};
 use crate::facet::{MeshRef, Segment};
