@@ -1,0 +1,17 @@
+[package]
+name = "orca-conformance"
+description = "Compares each stage with the original OrcaSlicer code"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["orca-slicing/parallel"]
+
+[dependencies]
+orca-geometry.workspace = true
+orca-mesh.workspace = true
+orca-slicing.workspace = true
+mesh-io.workspace = true

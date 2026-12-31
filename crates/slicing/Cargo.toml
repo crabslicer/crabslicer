@@ -1,0 +1,19 @@
+[package]
+name = "orca-slicing"
+description = "Cuts a triangle mesh into closed contours, one set per layer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+default = ["parallel"]
+parallel = ["dep:rayon"]
+
+[dependencies]
+orca-geometry.workspace = true
+orca-mesh.workspace = true
+rayon = { version = "1.12", optional = true }
+
+[dev-dependencies]
+mesh-io.workspace = true

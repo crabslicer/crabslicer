@@ -1,0 +1,9 @@
+orca-rs is a port to Rust of parts of OrcaSlicer 2.4.2 (https://github.com/OrcaSlicer/OrcaSlicer, commit
+8500fcdccaa10b5099ac20d252af3a7c560046f1), begun in December 2026. It is an independent project, not made or endorsed by
+the OrcaSlicer project.
+
+OrcaSlicer is licensed under the GNU Affero General Public License, version 3. It is based on Bambu Studio by Bambu Lab,
+which is based on PrusaSlicer by Prusa Research, which is based on Slic3r by Alessandro Ranellucci and the RepRap
+community. Each ported file names the OrcaSlicer files it comes from.
+
+The models in tests/data are OrcaSlicer's own test models.

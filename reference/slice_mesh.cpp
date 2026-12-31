@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Runs OrcaSlicer's own slice_mesh() on a job from the conformance tool and prints its contours. Never shipped.
+
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+#include <boost/log/core.hpp>
+#include <oneapi/tbb/global_control.h>
+#include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleMeshSlicer.hpp"
+
+using namespace Slic3r;
+
+template<typename T> static std::vector<T> read(FILE *file, size_t count)
+{
+    std::vector<T> values(count);
+    if (fread(values.data(), sizeof(T), count, file) != count) {
+        fprintf(stderr, "the job file is cut short\n");
+        exit(2);
+    }
+    return values;
+}
+
+int main(int argc, char **argv)
+{
+    FILE *file = argc == 2 ? fopen(argv[1], "rb") : nullptr;
+    if (!file)
+        return 2;
+
+    // The log would go to standard output, among the contours.
+    boost::log::core::get()->set_logging_enabled(false);
+
+    // With several threads the order of a layer's cuts, and so where its contours start, changes from run to run.
+    tbb::global_control one_thread(tbb::global_control::max_allowed_parallelism, 1);
+
+    auto header   = read<uint32_t>(file, 4);
+    auto matrix   = read<double>(file, 12);
+    auto vertices = read<float>(file, 3 * header[0]);
+    auto indices  = read<int32_t>(file, 3 * header[1]);
+    auto heights  = read<float>(file, header[2]);
+
+    indexed_triangle_set mesh;
+    for (size_t i = 0; i < header[0]; ++ i)
+        mesh.vertices.emplace_back(vertices[3 * i], vertices[3 * i + 1], vertices[3 * i + 2]);
+    for (size_t i = 0; i < header[1]; ++ i)
+        mesh.indices.emplace_back(indices[3 * i], indices[3 * i + 1], indices[3 * i + 2]);
+
+    MeshSlicingParams params;
+    params.mode = MeshSlicingParams::SlicingMode(header[3]);
+    for (int row = 0; row < 3; ++ row)
+        for (int column = 0; column < 4; ++ column)
+            params.trafo.matrix()(row, column) = matrix[4 * row + column];
+
+    for (const Polygons &layer : slice_mesh(mesh, heights, params)) {
+        printf("layer %zu\n", layer.size());
+        for (const Polygon &polygon : layer) {
+            printf("contour");
+            for (const Point &point : polygon.points)
+                printf(" %lld,%lld", (long long) point.x(), (long long) point.y());
+            printf("\n");
+        }
+    }
+}

@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+orca-geometry = { path = "crates/geometry" }
+orca-mesh = { path = "crates/mesh" }
+orca-slicing = { path = "crates/slicing", default-features = false }
+mesh-io = { path = "crates/mesh-io" }
+
+[profile.release]
+debug = 1
