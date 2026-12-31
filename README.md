@@ -107,7 +107,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
 - [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
 - [ ] The first cube from a real printer
-- [ ] A desktop and browser app with a preview
+- [ ] A desktop and browser app with a preview, [in egui and wgpu](docs/app.md)
 
 <details>
 <summary>Later</summary>
