@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PresetBundle.cpp (load_vendor_configs_from_json), Config.cpp (load_from_json),
-// Preset.cpp
+// Ported from OrcaSlicer 2.5.5: PresetBundle.cpp (parse_vendor_json, resolve_vendor_preset), Config.cpp
+// (load_from_json), Preset.cpp
 
 //! The presets of a maker of printers. A preset says only how it differs from another, which may do so too.
 
@@ -45,6 +45,8 @@ pub struct PrinterModel {
 struct Bases {
     settings: BTreeMap<String, Settings>,
     filament_ids: BTreeMap<String, String>,
+    /// What those that are there to be included say that is not usual.
+    included: BTreeMap<String, Settings>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,8 +107,10 @@ impl Brand {
     ) -> Result<Self, ProfileError> {
         let mut read = |path: &str| {
             let bytes = read(path).ok_or_else(|| ProfileError::new(path, "there is no such file"))?;
+            // Some editors start a file with a mark of how its letters are written.
+            let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
             let json: Json =
-                serde_json::from_slice(&bytes).map_err(|error| ProfileError::new(path, error.to_string()))?;
+                serde_json::from_slice(bytes).map_err(|error| ProfileError::new(path, error.to_string()))?;
 
             if json.is_object() { Ok(json) } else { Err(ProfileError::new(path, "it is not a list of settings")) }
         };
@@ -137,8 +141,9 @@ impl Brand {
             let mut bases = Bases::default();
             let usual = kind.usual();
 
-            for (_, path) in files(list) {
-                let file = File::read(&path, &read(&path)?)?;
+            for (name, path) in files(list) {
+                let mut file = File::read(&path, &read(&path)?)?;
+                file.settle_name(name);
 
                 if let Some(preset) = file.resolve(&path, kind, &usual, &mut bases, &brand, library)? {
                     match kind {
@@ -163,8 +168,10 @@ impl Brand {
 struct File {
     name: String,
     parent: Option<String>,
+    /// Whose own settings it takes too, where a later one goes before an earlier one.
+    includes: Vec<String>,
     filament_id: String,
-    can_be_chosen: bool,
+    can_be_chosen: Option<bool>,
     settings: Settings,
 }
 
@@ -180,7 +187,13 @@ impl File {
                 "name" => file.name = word()?,
                 "inherits" => file.parent = Some(word()?),
                 "filament_id" => file.filament_id = word()?,
-                "instantiation" => file.can_be_chosen = word()? == "true",
+                "instantiation" => {
+                    file.can_be_chosen = Some(word()?).filter(|word| !word.is_empty()).map(|word| word != "false")
+                }
+                "include" => {
+                    let names = value.as_array().map_or(std::slice::from_ref(value), Vec::as_slice);
+                    file.includes = names.iter().filter_map(|name| name.as_str().map(str::to_owned)).collect();
+                }
                 "version" | "is_custom_defined" | "url" | "type" | "setting_id" | "from" | "description"
                 | "renamed_from" => (),
                 _ => {
@@ -203,6 +216,18 @@ impl File {
         file.settle_thumbnails().map_err(|error| wrong("thumbnails", &error))?;
 
         Ok(file)
+    }
+
+    /// G-code for others to include does not always say that it is no more than that, or what it is called. Then its
+    /// name is that in the list of files.
+    fn settle_name(&mut self, listed: String) {
+        if self.can_be_chosen.is_none() && (self.name.is_empty() || self.name.contains("gcode")) {
+            self.can_be_chosen = Some(false);
+
+            if self.name.is_empty() {
+                self.name = listed;
+            }
+        }
     }
 
     /// Two old values each stand for two settings now.
@@ -283,16 +308,29 @@ impl File {
         };
 
         let mut settings = parent.clone();
-        settings.apply(&self.settings);
-        fill_lists(&mut settings, parent);
 
+        // One that is not there says nothing.
+        for included in self.includes.iter().filter_map(|name| bases.included.get(name)) {
+            settings.apply(included);
+        }
+
+        settings.apply(&self.settings);
+
+        let can_be_chosen = self.can_be_chosen.unwrap_or(true);
+
+        // Before its lists get as long as its variants ask for, or what fills them would replace what others have.
+        if !can_be_chosen {
+            let mut included = settings.clone();
+            included.0.retain(|key, value| usual.get(key).is_some_and(|usual| *usual != **value));
+            bases.included.entry(self.name.clone()).or_insert(included);
+        }
+
+        fill_lists(&mut settings, parent);
         // Its own kind of settings is all that a preset can have.
-        let keep = |settings: &mut Settings| settings.0.retain(|key, _| parent.contains(key));
+        settings.0.retain(|key, _| parent.contains(key));
 
         // “Template” has presets to start new ones from.
-        if !self.can_be_chosen && brand.name != "Template" {
-            keep(&mut settings);
-
+        if !can_be_chosen && brand.name != "Template" {
             if is_filament && !filament_id.is_empty() {
                 bases.filament_ids.entry(self.name.clone()).or_insert(filament_id);
             }
@@ -302,7 +340,6 @@ impl File {
         }
 
         normalize(&mut settings);
-        keep(&mut settings);
 
         if kind == PresetKind::Printer {
             let (model, variant) = (settings.text("printer_model"), settings.text("printer_variant"));
@@ -405,7 +442,7 @@ fn normalize(settings: &mut Settings) {
         filaments = settings.count("filament_diameter");
 
         for definition in definitions().filter(|definition| definition.is_per_filament()) {
-            if definition.key != "default_filament_profile" {
+            if definition.key != "default_filament_profile" && !definition.is_per_filament_variant() {
                 settings.resize(definition.key, filaments);
             }
         }
@@ -413,7 +450,8 @@ fn normalize(settings: &mut Settings) {
 
     if settings.contains("filament_diameter") {
         for definition in definitions().filter(|definition| definition.is_of_filament() && definition.is_list) {
-            let is_own = matches!(definition.key, "compatible_prints" | "compatible_printers");
+            let is_own = matches!(definition.key, "compatible_prints" | "compatible_printers")
+                || definition.key.starts_with("filament_dev_");
 
             if !is_own && !definition.is_per_filament_variant() {
                 settings.resize(definition.key, filaments);
@@ -452,7 +490,9 @@ fn set_extruders(settings: &mut Settings, count: usize) {
 
     let printer = settings.count("printer_extruder_variant");
 
-    for definition in definitions().filter(|definition| definition.is_per_extruder()) {
+    let is_one = |definition: &&Definition| definition.is_per_extruder() || definition.is_twice_per_printer_variant();
+
+    for definition in definitions().filter(is_one) {
         let count = match definition {
             _ if definition.key == "default_filament_profile" => continue,
             _ if definition.is_per_printer_variant() => printer,

@@ -209,6 +209,8 @@ static void settle(DynamicPrintConfig &config)
     }
 
     std::vector<int> extruders = config.option<ConfigOptionInts>("filament_map")->values;
+    for (int &extruder : extruders)
+        -- extruder;
     bool is_cut = config.option<ConfigOptionInt>("enable_long_retraction_when_cut")->value == LongRectrationLevel::EnableFilament;
     for (const std::string &key : print_config_def.extruder_retract_keys()) {
         const ConfigOption *own = config.option("filament_" + key);

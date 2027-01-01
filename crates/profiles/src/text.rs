@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Config.cpp
+// Ported from OrcaSlicer 2.5.5: Config.cpp
 
 //! Text in profiles: numbers as C++ reads them, and lists of quoted text.
 
@@ -92,7 +92,7 @@ pub fn unescape(text: &str) -> Option<String> {
 pub fn escape_list<'a>(texts: impl ExactSizeIterator<Item = &'a str>) -> String {
     let is_single = texts.len() == 1;
     let quoted = texts.map(|text| {
-        if text.contains([' ', '\t', '\\', '"', '\r', '\n']) || is_single && text.is_empty() {
+        if text.contains([' ', '\t', ';', '\\', '"', '\r', '\n']) || is_single && text.is_empty() {
             format!("\"{}\"", escape(text))
         } else {
             text.to_owned()

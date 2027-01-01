@@ -382,6 +382,7 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Gcode(settings) => gcode_numbers(&settings.0, &settings.1),
         _ => Vec::new(),
     };
+    assert!(settings.len() <= NUMBERS, "the reference reads fewer numbers than {}", settings.len());
     settings.resize(NUMBERS, 0.0);
 
     let [vertices, triangles, heights] =

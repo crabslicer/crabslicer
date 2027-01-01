@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCode.cpp (_do_export, PlaceholderParserIntegration), PrintBase.cpp
+// Ported from OrcaSlicer 2.5.5: GCode.cpp (_do_export, PlaceholderParserIntegration), PrintBase.cpp
 
 //! What the G-code of a profile can ask about a print, besides its settings.
 
@@ -142,7 +142,7 @@ impl Placeholders {
     }
 
     fn describe_print(&mut self, facts: &PrintFacts) {
-        self.set("version", "2.4.2");
+        self.set("version", "2.5.5");
         self.set_copy("print_preset", "print_settings_id");
         self.set_copy("filament_preset", "filament_settings_id");
         self.set_copy("printer_preset", "printer_settings_id");
@@ -171,6 +171,13 @@ impl Placeholders {
 
         // With one filament there is no tower that cleans the nozzle.
         self.set("has_wipe_tower", false);
+
+        for place in ["wait", "center"] {
+            self.set(&format!("wipe_tower_{place}_pos_x"), 0.0);
+            self.set(&format!("wipe_tower_{place}_pos_y"), 0.0);
+            self.set(&format!("wipe_tower_{place}_pos_valid"), false);
+        }
+
         self.set("has_single_extruder_multi_material_priming", false);
         self.set("total_toolchanges", 0);
         self.set("enable_high_low_temp_mix", true);
@@ -185,16 +192,43 @@ impl Placeholders {
         self.set("extruded_weight_total", 0.0);
         self.set("zhop", 0.0);
 
-        // Only known once the G-code is there, which OrcaSlicer then changes. A few printers show them.
-        self.set("print_time_sec", "0");
-        self.set("used_filament_length", "0");
+        // Of printing the same thing several times at once.
+        self.set("imex_mode", "");
+        self.set("imex_mode_index", 0);
+        self.set("imex_mode_gcode", "");
+
+        // OrcaSlicer changes them once the G-code is there. A few printers show them.
+        for name in [
+            "print_time_total_sec",
+            "print_time_day",
+            "print_time_hour",
+            "print_time_minute",
+            "print_time_sec",
+            "print_time",
+            "normal_print_time",
+            "silent_print_time",
+            "used_filament_length",
+            "used_filament",
+            "total_weight",
+            "total_cost",
+            "total_wipe_tower_cost",
+            "total_wipe_tower_filament",
+        ] {
+            self.set(name, Variable::known_later("0"));
+        }
     }
 
     fn describe_filament(&mut self) {
         let extruders = self.settings.count("nozzle_diameter") as i32;
         self.set("num_extruders", extruders);
 
-        for name in ["first_tools", "first_filaments", "first_non_support_tools", "first_non_support_filaments"] {
+        for name in [
+            "first_tools",
+            "first_filaments",
+            "first_non_support_tools",
+            "first_non_support_filaments",
+            "first_non_support_hotend",
+        ] {
             self.set(name, &[0][..]);
         }
 
@@ -206,6 +240,12 @@ impl Placeholders {
             "initial_no_support_hotend",
             "current_extruder",
             "current_hotend",
+            "current_filament_id",
+            "current_extruder_id",
+            "current_nozzle_id",
+            "initial_filament_id",
+            "initial_no_support_filament_id",
+            "initial_nozzle_id",
         ] {
             self.set(name, 0);
         }
@@ -235,6 +275,17 @@ impl Placeholders {
                 self.set(name, variable.first());
             }
         }
+
+        // As nozzles are called, whatever they really measure.
+        let called = |diameter: f64| {
+            let sizes = [0.2, 0.4, 0.6, 0.8_f64].into_iter();
+            sizes.min_by(|a, b| (a - diameter).abs().total_cmp(&(b - diameter).abs())).unwrap_or(diameter)
+        };
+        let diameters: Vec<f64> = self.settings.numbers("nozzle_diameter").into_iter().map(called).collect();
+        self.set("nozzle_diameter_at_nozzle_id", &diameters[..]);
+        // Of the nozzles in use.
+        let volume = self.settings.choice("nozzle_volume_type");
+        self.set("nozzle_volume_types", &[volume][..]);
 
         let settings = &self.settings;
         let number = |key: &str| settings.number(key, 0) as i32;

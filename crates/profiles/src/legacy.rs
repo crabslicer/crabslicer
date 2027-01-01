@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PrintConfig.cpp (PrintConfigDef::handle_legacy)
+// Ported from OrcaSlicer 2.5.5: PrintConfig.cpp (PrintConfigDef::handle_legacy)
 
 //! Settings of older versions, under the names and with the values that they have now.
 
@@ -22,6 +22,9 @@ pub fn renamed(key: &str, text: &str) -> Option<(&'static Definition, String)> {
         ("wipe_tower_brim_width", _) => ("prime_tower_brim_width", text),
         ("tool_change_gcode", _) => ("change_filament_gcode", text),
         ("bridge_fan_speed", _) => ("overhang_fan_speed", text),
+        ("tpms_adaptive", _) => ("adaptive_infill_mode", text),
+        ("tpms_interior_density", _) => ("adaptive_infill_interior_density", text),
+        ("tpms_adaptive_gradient", _) => ("adaptive_infill_gradient", text),
         ("infill_extruder" | "sparse_infill_filament", _) => ("sparse_infill_filament_id", of_filament(text)),
         ("solid_infill_extruder" | "solid_infill_filament", _) => ("internal_solid_filament_id", of_filament(text)),
         ("top_solid_infill_filament", _) => ("top_surface_filament_id", of_filament(text)),
@@ -56,6 +59,7 @@ pub fn renamed(key: &str, text: &str) -> Option<(&'static Definition, String)> {
         ("support_type", "tree") => (key, "tree(manual)"),
         ("support_type", "hybrid(auto)") => (key, "tree(auto)"),
         ("support_base_pattern", "none") => (key, "hollow"),
+        ("tree_support_wall_count", "-1") => (key, "0"),
         ("overhang_fan_threshold", "5%") => (key, "10%"),
         ("wall_infill_order", _) => (
             "wall_sequence",
@@ -81,6 +85,8 @@ pub fn renamed(key: &str, text: &str) -> Option<(&'static Definition, String)> {
         ("extruder_type", _) => return Some((definition(key)?, text.replace("DirectDrive", "Direct Drive"))),
         ("enable_power_loss_recovery", _) if text == "1" || text.eq_ignore_ascii_case("true") => (key, "enable"),
         ("enable_power_loss_recovery", _) if text == "0" || text.eq_ignore_ascii_case("false") => (key, "disable"),
+        ("enable_arc_fitting", _) if text == "1" || text.eq_ignore_ascii_case("true") => (key, "enabled"),
+        ("enable_arc_fitting", _) if text == "0" || text.eq_ignore_ascii_case("false") => (key, "disabled"),
         ("ensure_vertical_shell_thickness", "1") => (key, "ensure_all"),
         ("ensure_vertical_shell_thickness", "0") => (key, "ensure_moderate"),
         ("rotate_solid_infill_direction", "1") => ("solid_infill_rotate_template", "0,90"),
@@ -114,11 +120,18 @@ pub fn renamed(key: &str, text: &str) -> Option<(&'static Definition, String)> {
         ("extruder_clearance_max_radius", _) => ("extruder_clearance_radius", text),
         ("machine_switch_extruder_time", _) => ("machine_tool_change_time", text),
         ("wall_direction", "auto") => (key, "ccw"),
+        // Printing the same thing several times at once had another name.
+        ("is_ixex", _) => ("is_imex", text),
+        ("ixex_carriage_width_x", _) => ("imex_nozzle_clearance_x", text),
+        ("ixex_carriage_width_y", _) => ("imex_nozzle_clearance_y", text),
+        (_, _) if key.starts_with("ixex_") => {
+            return Some((definition(&key.replacen("ixex", "imex", 1))?, text.to_owned()));
+        }
         _ => (key, text),
     };
 
     // Everything else that is gone has no definition.
-    let is_gone = matches!(key, "silent_mode" | "tree_support_with_infill");
+    let is_gone = matches!(key, "tree_support_with_infill" | "anisotropic_surfaces");
 
     definition(key).filter(|_| !is_gone).map(|definition| (definition, text.to_owned()))
 }
@@ -153,6 +166,13 @@ mod tests {
         assert_eq!(new("filament_type", "\"PLA\";ASA-Aero"), Some(("filament_type", "\"PLA\";\"ASA-AERO\"".into())));
         assert_eq!(new("outer_wall_speed", "50%"), None);
         assert_eq!(new("bed_size", "200"), None);
+
+        // These are new in 2.5.
+        assert_eq!(new("tpms_interior_density", "10%"), Some(("adaptive_infill_interior_density", "10%".to_owned())));
+        assert_eq!(new("tree_support_wall_count", "-1"), Some(("tree_support_wall_count", "0".to_owned())));
+        assert_eq!(new("enable_arc_fitting", "1"), Some(("enable_arc_fitting", "enabled".to_owned())));
+        assert_eq!(new("enable_arc_fitting", "0"), Some(("enable_arc_fitting", "disabled".to_owned())));
+        assert_eq!(new("enable_arc_fitting", "sparse_infill"), Some(("enable_arc_fitting", "sparse_infill".into())));
     }
 
     #[test]

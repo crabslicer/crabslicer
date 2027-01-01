@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PrintRegion.cpp (flow), LayerRegion.cpp (bridging_flow), Flow.cpp,
+// Ported from OrcaSlicer 2.5.5: PrintRegion.cpp (flow), LayerRegion.cpp (bridging_flow), Flow.cpp,
 // GCodeWriter.cpp (apply_print_config), Slicing.cpp (generate_object_layers), GCode.cpp
 
 //! From the settings of a profile to what each step of slicing wants to know.
@@ -11,7 +11,9 @@ use crabslicer_gcode::{
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
 use crabslicer_simulation::{FilamentChanger, FirmwareRetraction, Printer};
-use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
+use crabslicer_slicing::{
+    ExpansionDirection, ExpansionLines, RegionParams, SliceParams, SlicingMode, SurfaceParams, TopExpansion,
+};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
     VariableWidth, WallDirection, WallParams, WallSequence,
@@ -58,6 +60,11 @@ impl Plan {
             return Err(ProfileError::new("printer_model", problem));
         }
 
+        if settings.is("belt_printer") {
+            let problem = "printers with a belt print at an angle, which is not done here";
+            return Err(ProfileError::new("belt_printer", problem));
+        }
+
         for key in ["initial_layer_print_height", "layer_height"] {
             if settings.number(key, 0) > settings.number("nozzle_diameter", 0) {
                 return Err(ProfileError::new(key, "a layer cannot be higher than the nozzle is wide"));
@@ -72,7 +79,7 @@ impl Plan {
 
         Ok(Self {
             regions: settings.regions(),
-            surfaces: settings.surfaces(&infill),
+            surfaces: settings.surfaces(&infill, &walls),
             gcode: settings.gcode()?,
             walls,
             infill,
@@ -357,7 +364,20 @@ impl Settings {
         })
     }
 
-    fn surfaces(&self, infill: &InfillParams) -> SurfaceParams {
+    /// How far tops grow, if they have infill that can.
+    fn expansion(&self) -> Option<f64> {
+        let distance = self.number("top_surface_expansion", 0);
+        let has_infill = self.count_of("top_shell_layers") > 0 && self.number("top_surface_density", 0) > 0.0;
+
+        (distance > 0.0 && has_infill).then_some(distance)
+    }
+
+    fn surfaces(&self, infill: &InfillParams, walls: &WallParams) -> SurfaceParams {
+        let lines = |flows: &Flows, first: Option<f64>| ExpansionLines {
+            wall_spacing: flows.inner.spacing(),
+            top_width: first.unwrap_or(infill.widths.top) as f32,
+        };
+
         SurfaceParams {
             scale: infill.scale,
             outer_wall_width: infill.widths.outer_wall as f32,
@@ -367,7 +387,18 @@ impl Settings {
             is_fully_supported: false,
             has_second_bridge_layer: self.choice("enable_extra_bridge_layer") == "external_bridge_only",
             vase_bottom_layers: None,
-            top_expansion: None,
+            top_expansion: self.expansion().map(|distance| TopExpansion {
+                distance,
+                margin: self.number("top_surface_expansion_margin", 0),
+                direction: match self.choice("top_surface_expansion_direction") {
+                    "inward" => ExpansionDirection::Inward,
+                    "outward" => ExpansionDirection::Outward,
+                    _ => ExpansionDirection::Both,
+                },
+                has_one_wall: self.is("only_one_wall_top"),
+                lines: lines(&walls.flows, None),
+                first_layer_lines: lines(&walls.first_layer_flows, infill.widths.first_layer),
+            }),
         }
     }
 
@@ -407,17 +438,20 @@ impl Settings {
                 is_only_inside: self.is("overhang_reverse_internal_only"),
             }),
             has_alternate_extra_wall: self.is("alternate_extra_wall"),
-            has_one_wall_on_first_layer: self.is("only_one_wall_first_layer"),
-            one_wall_on_top: self.is("only_one_wall_top").then(|| self.length("min_width_top_surface")),
-            has_expanded_top: false,
+            has_one_wall_on_first_layer: self.is("only_one_wall_first_layer") && infill.bottom_layers > 0,
+            one_wall_on_top: (self.is("only_one_wall_top") && infill.top_layers > 0)
+                .then(|| self.length("min_width_top_surface")),
+            has_expanded_top: self.expansion().is_some(),
             finds_gaps: self.number("gap_infill_speed", 0) > 0.0,
             infill_width: self.amount("sparse_infill_line_width"),
             infill_density: infill.sparse_density,
             infill_overlap: self.number("infill_wall_overlap", 0),
             top_bottom_infill_overlap: self.number("top_bottom_infill_wall_overlap", 0),
             resolution: self.number("resolution", 0),
-            keeps_arcs: self.is("enable_arc_fitting"),
-            starts_outside_on_first_layer: false,
+            keeps_arcs: self.choice("enable_arc_fitting") != "disabled",
+            // A brim holds on to the outer wall.
+            starts_outside_on_first_layer: self.number("brim_width", 0) > 0.0
+                && matches!(self.choice("brim_type"), "outer_only" | "outer_and_inner" | "leading_edge_only"),
             variable_width: (self.choice("wall_generator") == "arachne").then(|| VariableWidth {
                 transition_length: self.number("wall_transition_length", 0),
                 transition_margin: self.number("wall_transition_filter_deviation", 0),
@@ -508,7 +542,7 @@ impl Settings {
             position: Point::new(middle(0), middle(1)),
             resolution: number("resolution"),
             bed: self.corners("printable_area"),
-            is_precise: false,
+            is_precise: self.is("high_precision_gcode"),
             is_filament_absolute: !self.is("use_relative_e_distances"),
             survives_power_loss: survives,
         })
@@ -661,7 +695,7 @@ impl Settings {
             least_travel: number("retraction_minimum_travel"),
             on_layer_change: self.is("retract_when_changing_layer"),
             before_wipe: number("retract_before_wipe"),
-            after_wipe: 0.0,
+            after_wipe: number("retract_after_wipe"),
             wipes: self.is("wipe"),
             wipe_length: number("wipe_distance"),
             wipe_speed: (!self.is("role_based_wipe_speed")).then(|| self.amount("wipe_speed")),
@@ -689,7 +723,9 @@ impl Settings {
             fan_min: number("fan_min_speed"),
             fan_max: number("fan_max_speed"),
             layers_without_fan: self.count_of("close_fan_the_first_x_layers"),
-            first_layer_fan: None,
+            first_layer_fan: Some(number("initial_layer_fan_speed"))
+                .filter(|speed| *speed >= 0.0)
+                .map(|speed| speed as u32),
             full_fan_layer: self.count_of("full_fan_speed_layer"),
             fan_layer_time: number("fan_cooling_layer_time"),
             overhang_fan: self.count_of("overhang_fan_speed"),

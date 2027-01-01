@@ -5,6 +5,7 @@
 use crabslicer_gcode::{Flavor, Solid};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
+use crabslicer_slicing::ExpansionDirection;
 
 fn example() -> Brand {
     Brand::read_packed("Example", None, include_bytes!("../../../tests/data/profiles.json")).unwrap()
@@ -156,4 +157,107 @@ fn knows_all_models_of_a_print() {
     let beside = [Solid { layers: &high, copies: &[at(0), at(105)] }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();
     assert_eq!(plan.check_place(&facts, &beside).unwrap_err().place, "printable_area");
+}
+
+#[test]
+fn reads_the_settings_that_are_new() {
+    let with = |changes: &[(&str, &str)]| {
+        let mut settings = settings("0.20mm Standard");
+        changes.iter().for_each(|(key, value)| settings.set(key, value).unwrap());
+        Plan::from_settings(settings).unwrap()
+    };
+    let (usual, own) = (
+        plan(),
+        with(&[
+            ("initial_layer_fan_speed", "20"),
+            ("high_precision_gcode", "1"),
+            ("retract_after_wipe", "30%"),
+            ("top_surface_expansion", "2"),
+            ("top_surface_expansion_margin", "0.5"),
+            ("top_surface_expansion_direction", "inward"),
+        ]),
+    );
+
+    assert_eq!((usual.gcode.cooling.first_layer_fan, own.gcode.cooling.first_layer_fan), (None, Some(20)));
+    assert_eq!((usual.gcode.is_precise, own.gcode.is_precise), (false, true));
+    assert_eq!((usual.gcode.retraction.after_wipe, own.gcode.retraction.after_wipe), (0.0, 30.0));
+    assert!(usual.surfaces.top_expansion.is_none() && !usual.walls.has_expanded_top);
+
+    let expansion = own.surfaces.top_expansion.unwrap();
+    assert_eq!((expansion.distance, expansion.margin), (2.0, 0.5));
+    assert_eq!(expansion.direction, ExpansionDirection::Inward);
+    assert!(own.walls.has_expanded_top);
+
+    // What the filament asks for goes first.
+    let brand = example();
+    let printer = &brand.printers[0];
+    let mut filament = brand.filaments_for(printer, None).next().unwrap().clone();
+    filament.settings.set("filament_retract_after_wipe", "40%").unwrap();
+    let combined = Settings::combine(printer, brand.processes_for(printer).next().unwrap(), &filament);
+    assert_eq!(Plan::from_settings(combined).unwrap().gcode.retraction.after_wipe, 40.0);
+}
+
+/// From OrcaSlicer's tests/fff_print/test_perimeters.cpp.
+#[test]
+fn tops_and_bottoms_change_walls_only_where_they_are() {
+    let with = |changes: &[(&str, &str)]| {
+        let mut settings = settings("0.20mm Standard");
+        let usual = [("only_one_wall_top", "1"), ("only_one_wall_first_layer", "1"), ("top_surface_expansion", "2")];
+        usual.iter().chain(changes).for_each(|(key, value)| settings.set(key, value).unwrap());
+        Plan::from_settings(settings).unwrap()
+    };
+    let asks = |plan: Plan| {
+        (plan.surfaces.top_expansion.is_some(), plan.walls.has_expanded_top, plan.walls.one_wall_on_top.is_some())
+    };
+
+    assert_eq!(asks(with(&[])), (true, true, true));
+    assert_eq!(asks(with(&[("top_shell_layers", "0")])), (false, false, false));
+    // Infill that is not printed cannot take the place of walls.
+    assert_eq!(asks(with(&[("top_surface_density", "0%")])), (false, false, true));
+
+    assert!(with(&[]).walls.has_one_wall_on_first_layer);
+    assert!(!with(&[("bottom_shell_layers", "0")]).walls.has_one_wall_on_first_layer);
+}
+
+#[test]
+fn a_preset_takes_what_the_ones_it_includes_say() {
+    let file = |name: &str, more: &str| format!(r#"{{"type": "machine", "name": "{name}", {more}}}"#);
+    let read = |path: &str| {
+        let listed = |name: &str| format!(r#"{{"name": "{name}", "sub_path": "{name}.json"}}"#);
+        let text = match path {
+            "Brand.json" => {
+                let list = ["base", "first", "second", "Printer"].map(listed).join(",");
+                let models = listed("Model");
+                format!(r#"{{"name": "Brand", "machine_model_list": [{models}], "machine_list": [{list}]}}"#)
+            }
+            "Brand/Model.json" => r#"{"type": "machine_model", "name": "Model", "nozzle_diameter": "0.4"}"#.to_owned(),
+            "Brand/base.json" => file(
+                "base",
+                r#""instantiation": "false", "nozzle_diameter": ["0.4"], "printable_height": "100",
+                   "machine_start_gcode": "base", "layer_change_gcode": "base", "machine_end_gcode": "base""#,
+            ),
+            "Brand/first.json" => {
+                file("first", r#""instantiation": "false", "machine_start_gcode": "1", "machine_end_gcode": "1""#)
+            }
+            "Brand/second.json" => {
+                file("second", r#""instantiation": "false", "machine_end_gcode": "2", "printable_height": "150""#)
+            }
+            "Brand/Printer.json" => file(
+                "Printer",
+                r#""instantiation": "true", "inherits": "base", "include": ["first", "second"], "printable_height": "200",
+                   "printer_model": "Model", "printer_variant": "0.4""#,
+            ),
+            _ => return None,
+        };
+        // Some files start with a mark of how their letters are written.
+        Some(format!("\u{feff}{text}").into_bytes())
+    };
+    let brand = Brand::read("Brand", None, &mut |path| read(path)).unwrap();
+    let [printer] = &brand.printers[..] else { panic!("{} printers", brand.printers.len()) };
+    let text = |key: &str| printer.settings.text(key).to_owned();
+
+    assert_eq!(text("layer_change_gcode"), "base");
+    assert_eq!(text("machine_start_gcode"), "1");
+    assert_eq!(text("machine_end_gcode"), "2");
+    assert_eq!(printer.settings.number("printable_height", 0), 200.0);
 }

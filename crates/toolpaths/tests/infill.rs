@@ -220,7 +220,7 @@ fn settings_that_make_no_sense_are_errors() {
 
     for wrong in [-1.0, 101.0, 0.01, f64::NAN] {
         assert_eq!(error(InfillParams { sparse_density: wrong, ..usual() }), ToolpathError::OutOfRange);
-        assert_eq!(error(InfillParams { bridge_density: wrong, ..usual() }), ToolpathError::OutOfRange);
+        assert_eq!(error(InfillParams { bridge_density: 1.25 * wrong, ..usual() }), ToolpathError::OutOfRange);
     }
 
     for wrong in [1000.0, f64::INFINITY, f64::NAN] {

@@ -173,15 +173,16 @@ impl Layers<'_> {
     fn is_dense(&self, kind: FillKind) -> bool {
         let params = self.params;
 
-        100.0
-            == match kind {
-                FillKind::Top => params.top_density,
-                FillKind::Bottom => params.bottom_density,
-                FillKind::Bridge => params.bridge_density,
-                FillKind::Sparse => params.sparse_density,
-                // Over sparse infill, a solid area becomes a bridge.
-                FillKind::Solid | FillKind::InternalBridge => params.bridge_density.min(params.internal_bridge_density),
+        match kind {
+            FillKind::Top => params.top_density == 100.0,
+            FillKind::Bottom => params.bottom_density == 100.0,
+            FillKind::Bridge => params.bridge_density == 100.0,
+            FillKind::Sparse => params.sparse_density == 100.0,
+            // Over sparse infill, a solid area becomes a bridge. One that overlaps itself does not count.
+            FillKind::Solid | FillKind::InternalBridge => {
+                params.bridge_density == 100.0 && params.internal_bridge_density == 100.0
             }
+        }
     }
 
     /// Puts together layers so close that a bridge in one could be in the way of a bridge in the next.

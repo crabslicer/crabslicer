@@ -96,6 +96,7 @@ pub struct InfillParams {
     pub bridges: BridgeLines,
     /// In mm². Sparse areas up to this size are filled up.
     pub least_sparse_area: f64,
+    /// In percent, up to 125, where the lines overlap.
     pub bridge_density: f64,
     pub internal_bridge_density: f64,
     /// Vase mode: there are no tops, and nothing above the bottom layers is filled up.
@@ -120,6 +121,8 @@ const LEAST_SPACING: i64 = 10_000;
 
 /// In percent. With less, lines would be too far apart to count.
 const LEAST_DENSITY: f64 = 0.1;
+/// Lines of a bridge may overlap this much.
+const MOST_BRIDGE_DENSITY: f64 = 125.0;
 
 impl InfillParams {
     /// OrcaSlicer's own settings, with the same height for all layers.
@@ -170,6 +173,7 @@ impl InfillParams {
         let is_usable = |length: f64| length >= 0.0 && self.scale.scaled(length) <= MAX_LENGTH;
         let is_height = |height: f64| height > 0.0 && is_usable(height);
         let is_density = |percent: f64| (LEAST_DENSITY..=100.0).contains(&percent);
+        let is_bridge_density = |percent: f64| (LEAST_DENSITY..=MOST_BRIDGE_DENSITY).contains(&percent);
         let is_density_or_none = |percent: f64| percent == 0.0 || is_density(percent);
         let is_direction = |degrees: f64| (-360.0..=360.0).contains(&degrees);
         let is_length = |length: Length| match length {
@@ -182,7 +186,8 @@ impl InfillParams {
             || !is_height(self.nozzle_diameter.into())
             || ![self.top_thickness, self.bottom_thickness, self.least_sparse_area].into_iter().all(is_usable)
             || ![self.sparse_density, self.top_density].into_iter().all(is_density_or_none)
-            || ![self.bottom_density, self.bridge_density, self.internal_bridge_density].into_iter().all(is_density)
+            || !is_density(self.bottom_density)
+            || ![self.bridge_density, self.internal_bridge_density].into_iter().all(is_bridge_density)
             || ![self.sparse_direction, self.solid_direction].into_iter().all(is_direction)
             || !is_length(self.anchor)
             || !is_length(self.longest_anchor)

@@ -368,6 +368,18 @@ fn filled_prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Pr
                 },
             ),
         ),
+        (
+            "fills, crowded bridges",
+            sparse(
+                Pattern::Cubic,
+                15.0,
+                InfillParams {
+                    bridge_density: 125.0,
+                    internal_bridge_density: 110.0,
+                    ..shells(Pattern::Monotonic, uneven)
+                },
+            ),
+        ),
         ("fills, no walls", sparse(Pattern::Cubic, 20.0, InfillParams { walls: 0, ..joined })),
     ]
 }

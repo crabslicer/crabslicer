@@ -64,9 +64,9 @@ cargo run --release -p crabslicer-conformance --features system-math -- times re
 The script fetches OrcaSlicer 2.4.2 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
 the libraries are; only macOS has been tried so far.
 
-- **`compare`** slices each model 132 ways: upright, turned, cut exactly along flat faces, with triangles missing or
+- **`compare`** slices each model 133 ways: upright, turned, cut exactly along flat faces, with triangles missing or
   flipped, torn into loose triangles, overlapping themselves, grown and shrunk, with tops, bottoms and bridges found for
-  different walls and settings, with walls of 21 kinds, with 34 kinds of solid layers and infill, and
+  different walls and settings, with walls of 21 kinds, with 35 kinds of solid layers and infill, and
   all the way to G-code with 18 sets of settings, each for the model alone and for six copies of three objects.
 - **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, and finds the surfaces and
   walls of random layers, 5,000 a round.

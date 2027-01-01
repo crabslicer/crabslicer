@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PlaceholderParser.cpp, Flow.cpp
+// Ported from OrcaSlicer 2.5.5: PlaceholderParser.cpp, Flow.cpp
 
 //! The small language inside the G-code of profiles: `M104 S{nozzle_temperature_initial_layer[0]}`, or the older
 //! `[layer_z]`. It has expressions, conditions and variables, but no loops, so that it always ends.
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crabslicer_gcode::general;
-use regex_lite::Regex;
+use regex_lite::{Captures, Regex};
 
 use crate::definitions::{Kind, definition};
 use crate::text::{escape, leading_number};
@@ -22,6 +22,35 @@ type Found<T> = Result<T, PlaceholderError>;
 /// How deep brackets and conditions may go into each other.
 const DEEPEST: usize = 100;
 const EPSILON: f64 = 1e-4;
+const TOO_EARLY: &str = "this is only known once all G-code is there, and cannot be calculated with or compared";
+
+/// Puts what was found into its replacement: `$1` for the first group, `$&` for all of it.
+fn expanded(replacement: &str, found: &Captures, text: &str) -> String {
+    let group = |index: usize| found.get(index).map_or("", |group| group.as_str());
+    let (start, end) = found.get(0).map_or((0, 0), |all| (all.start(), all.end()));
+    let mut expanded = String::new();
+    let mut rest = replacement;
+
+    while let Some(place) = rest.find('$') {
+        expanded.push_str(&rest[..place]);
+        rest = &rest[place + 1..];
+        let digits = rest.bytes().take(2).take_while(u8::is_ascii_digit).count();
+
+        let (length, value) = match rest.chars().next() {
+            Some('$') => (1, "$"),
+            Some('&') => (1, group(0)),
+            Some('`') => (1, &text[..start]),
+            Some('\'') => (1, &text[end..]),
+            _ if digits > 0 => (digits, group(rest[..digits].parse().unwrap_or(usize::MAX))),
+            _ => (0, "$"),
+        };
+
+        expanded.push_str(value);
+        rest = &rest[length..];
+    }
+
+    expanded + rest
+}
 
 /// Where G-code of a profile could not be understood.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,18 +75,25 @@ pub struct Variable {
     kind: Kind,
     is_list: bool,
     value: Value,
+    /// Only there when all G-code is. What it is now stands in its place.
+    is_known_later: bool,
 }
 
 impl Variable {
     fn new(kind: Kind, item: Item) -> Self {
-        Self { kind, is_list: false, value: item.into() }
+        Self { kind, is_list: false, value: item.into(), is_known_later: false }
+    }
+
+    /// What is only known once the G-code is there can be written into it, but not be calculated with.
+    pub(crate) fn known_later(stand_in: &str) -> Self {
+        Self { is_known_later: true, ..stand_in.into() }
     }
 
     pub(crate) fn of_setting(settings: &Settings, key: &str) -> Option<Self> {
         let definition = definition(key)?;
         let value = settings.get(key)?.clone();
 
-        Some(Self { kind: definition.kind, is_list: definition.is_list, value })
+        Some(Self { kind: definition.kind, is_list: definition.is_list, value, is_known_later: false })
     }
 
     /// The first of a list.
@@ -210,6 +246,14 @@ enum Expr {
     Int(i32),
     Number(f64),
     Text(String),
+    /// Text that is not known yet, or has such text in it.
+    Later(String, Extent),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extent {
+    All,
+    Part,
 }
 
 impl Expr {
@@ -219,7 +263,7 @@ impl Expr {
             Self::Bool(value) => value.to_string(),
             Self::Int(value) => value.to_string(),
             Self::Number(value) => general(*value),
-            Self::Text(text) => text.clone(),
+            Self::Text(text) | Self::Later(text, _) => text.clone(),
         }
     }
 
@@ -264,11 +308,14 @@ struct View<'a> {
     is_list: bool,
     names: &'a [(&'static str, i32)],
     items: &'a [Item],
+    is_known_later: bool,
 }
 
 impl<'a> From<&'a Variable> for View<'a> {
     fn from(variable: &'a Variable) -> Self {
-        Self { kind: variable.kind, is_list: variable.is_list, names: &[], items: variable.value.items() }
+        let Variable { kind, is_list, ref value, is_known_later } = *variable;
+
+        Self { kind, is_list, names: &[], items: value.items(), is_known_later }
     }
 }
 
@@ -281,7 +328,8 @@ enum Assigned {
     Copy(Reference),
 }
 
-const KEYWORDS: [&str; 27] = [
+const KEYWORDS: [&str; 28] = [
+    "regex_replace",
     "and",
     "digits",
     "zdigits",
@@ -607,6 +655,7 @@ impl<'a> Reader<'a> {
             is_list: definition.is_list,
             names: &definition.names,
             items: value.items(),
+            is_known_later: false,
         })
     }
 
@@ -737,9 +786,13 @@ impl<'a> Reader<'a> {
         let error = |problem: &str| self.error_at(reference.at, problem);
         // The filaments are numbered from one here.
         let extruder = match self.given("filament_map").and_then(|map| map.items.get(self.filament)) {
-            Some(Item::Int(extruder)) => *extruder as usize,
-            _ => 0,
+            Some(Item::Int(number @ 1..)) => *number as usize - 1,
+            _ => self.filament,
         };
+        // What filaments may replace has a value for each of them by now.
+        let is_of_filament =
+            definition(&format!("filament_{}", reference.name)).is_some_and(|own| own.overrides_printer());
+        let usual = if is_of_filament { self.filament } else { extruder };
 
         let index = match reference.index {
             Some(index) => index,
@@ -747,7 +800,7 @@ impl<'a> Reader<'a> {
                 return Err(error("this is a list, and which value is not said"));
             }
             None if view.items.len() == 1 => 0,
-            None => extruder,
+            None => usual,
         };
         let index = if index < view.items.len() { index } else { 0 };
         let item = view.items.get(index).ok_or_else(|| error("this list is empty"))?;
@@ -764,6 +817,7 @@ impl<'a> Reader<'a> {
             Item::Number(number) | Item::Percent(number) => Expr::Number(*number),
             Item::Int(value) => Expr::Int(*value),
             Item::Bool(value) => Expr::Bool(*value),
+            Item::Text(text) if view.is_known_later => Expr::Later(text.clone(), Extent::All),
             Item::Text(text) => Expr::Text(text.clone()),
             Item::Choice(value) if view.is_list => Expr::Int(*value),
             Item::Point([x, y]) if view.is_list => Expr::Text(format!("[{}, {}]", general(*x), general(*y))),
@@ -926,7 +980,7 @@ impl<'a> Reader<'a> {
             }
             Assigned::Copy(source) => self.copied(&source)?,
             Assigned::List(list) => {
-                let is_text = list.iter().any(|(value, _)| matches!(value, Expr::Text(_)));
+                let is_text = list.iter().any(|(value, _)| matches!(value, Expr::Text(_) | Expr::Later(..)));
                 let is_bool = list.iter().any(|(value, _)| matches!(value, Expr::Bool(_)));
                 let is_number = list.iter().any(|(value, _)| matches!(value, Expr::Number(_)));
                 let kind = match list.is_empty() {
@@ -937,7 +991,12 @@ impl<'a> Reader<'a> {
                     _ => Kind::Int,
                 };
 
-                Variable { kind, is_list: true, value: self.items(kind, &list)?.into() }
+                Variable {
+                    kind,
+                    is_list: true,
+                    value: self.items(kind, &list)?.into(),
+                    is_known_later: list.iter().any(|(value, _)| matches!(value, Expr::Later(..))),
+                }
             }
         };
 
@@ -955,6 +1014,7 @@ impl<'a> Reader<'a> {
             Expr::Int(value) => value.into(),
             Expr::Number(value) => value.into(),
             Expr::Text(text) => text.as_str().into(),
+            Expr::Later(text, _) => Variable::known_later(&text),
         })
     }
 
@@ -976,7 +1036,7 @@ impl<'a> Reader<'a> {
             _ => return Err(error("a list of this kind cannot be copied")),
         };
 
-        Ok(Variable { kind, is_list: true, value: items.into() })
+        Ok(Variable { kind, is_list: true, value: items.into(), is_known_later: view.is_known_later })
     }
 
     /// Values as a variable of this kind has them.
@@ -1008,6 +1068,13 @@ impl<'a> Reader<'a> {
         let view = self.view(target).ok_or_else(|| error("this is not known"))?;
         let (kind, is_list, count) = (view.kind, view.is_list, view.items.len());
 
+        let is_later = |value: &Expr| matches!(value, Expr::Later(..));
+        let is_known_later = match &value {
+            Assigned::One(value, _) | Assigned::Repeated(_, value, _) => is_later(value),
+            Assigned::List(list) => list.iter().any(|(value, _)| is_later(value)),
+            Assigned::Copy(source) => self.view(source).is_some_and(|view| view.is_known_later),
+        };
+
         let items = match value {
             Assigned::One(value, at) if is_list => {
                 let index = target.index.ok_or_else(|| error("this is a list, and which value is not said"))?;
@@ -1020,6 +1087,7 @@ impl<'a> Reader<'a> {
 
                 if let Some(variable) = self.own_mut(scope).and_then(|variables| variables.get_mut(&target.name)) {
                     variable.value.items_mut()[index] = item;
+                    variable.is_known_later |= is_known_later;
                 }
 
                 return Ok(());
@@ -1044,6 +1112,7 @@ impl<'a> Reader<'a> {
 
         if let Some(variable) = self.own_mut(scope).and_then(|variables| variables.get_mut(&target.name)) {
             variable.value = items.into();
+            variable.is_known_later = is_known_later;
         }
 
         Ok(())
@@ -1060,6 +1129,7 @@ impl<'a> Reader<'a> {
         match self.required_expression()? {
             Expr::Bool(value) => Ok(value),
             Expr::None => Ok(false),
+            Expr::Later(..) => Err(self.error_at(at, TOO_EARLY)),
             _ => Err(self.error_at(at, "this is neither true nor false")),
         }
     }
@@ -1077,6 +1147,7 @@ impl<'a> Reader<'a> {
             let is_met = match value {
                 Expr::Bool(value) => value,
                 Expr::None => false,
+                Expr::Later(..) => return Err(this.error_at(at, TOO_EARLY)),
                 _ => return Err(this.error_at(at, "this is neither true nor false")),
             };
             let yes = this.branch(is_met)?;
@@ -1122,6 +1193,7 @@ impl<'a> Reader<'a> {
     fn any_of(&mut self) -> Found<Option<Expr>> {
         let join = |this: &Self, left, _: &str, right, at| match (left, right) {
             (Expr::Bool(left), Expr::Bool(right)) => Ok(Expr::Bool(left || right)),
+            (Expr::Later(..), _) | (_, Expr::Later(..)) => Err(this.error_at(at, TOO_EARLY)),
             _ => Err(this.error_at(at, "“or” goes between what is true or false")),
         };
 
@@ -1131,6 +1203,7 @@ impl<'a> Reader<'a> {
     fn all_of(&mut self) -> Found<Option<Expr>> {
         let join = |this: &Self, left, _: &str, right, at| match (left, right) {
             (Expr::Bool(left), Expr::Bool(right)) => Ok(Expr::Bool(left && right)),
+            (Expr::Later(..), _) | (_, Expr::Later(..)) => Err(this.error_at(at, TOO_EARLY)),
             _ => Err(this.error_at(at, "“and” goes between what is true or false")),
         };
 
@@ -1153,6 +1226,7 @@ impl<'a> Reader<'a> {
                 match &left {
                     Expr::None => continue,
                     Expr::Text(text) => self.matches(text, pattern, pattern_at)?,
+                    Expr::Later(..) => return Err(self.error_at(at, TOO_EARLY)),
                     _ => return Err(self.error_at(at, "only text goes with a pattern")),
                 }
             } else {
@@ -1178,10 +1252,23 @@ impl<'a> Reader<'a> {
         Ok(regex.map_err(|error| self.error_at(at, error.to_string()))?.is_match(text))
     }
 
+    /// The text with something else wherever the pattern is found.
+    fn replaced(&self, text: &str, pattern: &str, replacement: &Expr, at: usize) -> Found<Expr> {
+        let regex = Regex::new(pattern).map_err(|error| self.error_at(at, error.to_string()))?;
+        let by = replacement.to_text();
+        let replaced = regex.replace_all(text, |found: &Captures| expanded(&by, found, text)).into_owned();
+
+        Ok(match replacement {
+            Expr::Later(..) if replaced.contains(&by) => Expr::Later(replaced, Extent::Part),
+            _ => Expr::Text(replaced),
+        })
+    }
+
     fn compare(&self, left: &Expr, symbol: &str, right: &Expr, at: usize) -> Found<bool> {
         use std::cmp::Ordering::{Equal, Greater, Less};
 
         let order = match (left, right) {
+            (Expr::Later(..), _) | (_, Expr::Later(..)) => return Err(self.error_at(at, TOO_EARLY)),
             (Expr::Int(left), Expr::Int(right)) => Some(left.cmp(right)),
             (Expr::Bool(left), Expr::Bool(right)) if symbol == "==" => Some(left.cmp(right)),
             (Expr::Text(_), _) | (_, Expr::Text(_)) => Some(left.to_text().cmp(&right.to_text())),
@@ -1216,12 +1303,27 @@ impl<'a> Reader<'a> {
             Self::product,
             |this| this.one_symbol(&["+", "-"]),
             |this, left, symbol, right, at| match (&left, &right) {
-                (Expr::Text(_), _) | (_, Expr::Text(_)) if symbol == "+" => {
-                    Ok(Expr::Text(left.to_text() + &right.to_text()))
+                (Expr::Text(_) | Expr::Later(..), _) | (_, Expr::Text(_) | Expr::Later(..)) if symbol == "+" => {
+                    this.join(&left, &right, at)
                 }
                 _ => this.calculate(&left, symbol, &right, at),
             },
         )
+    }
+
+    /// One text after the other. What is known later may be meant as a number, and then only goes with real text.
+    fn join(&self, left: &Expr, right: &Expr, at: usize) -> Found<Expr> {
+        let is_number = |value: &Expr| !matches!(value, Expr::Text(_) | Expr::Later(_, Extent::Part));
+        let is_unknown = |value: &Expr| matches!(value, Expr::Later(_, Extent::All));
+        let joined = left.to_text() + &right.to_text();
+
+        match (left, right) {
+            _ if is_number(left) && is_number(right) && (is_unknown(left) || is_unknown(right)) => {
+                Err(self.error_at(at, TOO_EARLY))
+            }
+            (Expr::Later(..), _) | (_, Expr::Later(..)) => Ok(Expr::Later(joined, Extent::Part)),
+            _ => Ok(Expr::Text(joined)),
+        }
     }
 
     fn product(&mut self) -> Found<Option<Expr>> {
@@ -1233,6 +1335,10 @@ impl<'a> Reader<'a> {
     }
 
     fn calculate(&self, left: &Expr, symbol: &str, right: &Expr, at: usize) -> Found<Expr> {
+        if matches!((left, right), (Expr::Later(..), _) | (_, Expr::Later(..))) {
+            return Err(self.error_at(at, TOO_EARLY));
+        }
+
         let numbers = left.number().zip(right.number());
         let (a, b) = numbers.ok_or_else(|| self.error_at(at, format!("“{symbol}” goes between numbers")))?;
 
@@ -1282,6 +1388,7 @@ impl<'a> Reader<'a> {
                 ("-", Expr::Int(value)) => Expr::Int(value.wrapping_neg()),
                 ("-", Expr::Number(value)) => Expr::Number(-value),
                 ("!", Expr::Bool(value)) => Expr::Bool(!value),
+                ("-" | "!", Expr::Later(..)) => return Err(self.error_at(at, TOO_EARLY)),
                 ("-", _) => return Err(self.error_at(at, "only numbers can be below zero")),
                 _ => return Err(self.error_at(at, "“not” goes before what is true or false")),
             }));
@@ -1388,6 +1495,24 @@ impl<'a> Reader<'a> {
                 self.expect(")")?;
                 value
             }
+            "regex_replace" => {
+                self.expect("(")?;
+                let subject = self.required_expression()?;
+                self.expect(",")?;
+                self.skip_space();
+                let pattern_at = self.position;
+                let pattern = self.take_quoted('/')?.ok_or_else(|| self.error("a /pattern/ was expected"))?;
+                self.expect(",")?;
+                let replacement = self.required_expression()?;
+                self.expect(")")?;
+
+                match subject {
+                    Expr::None => Expr::None,
+                    Expr::Text(text) => self.replaced(&text, pattern, &replacement, pattern_at)?,
+                    Expr::Later(..) => return Err(self.error_at(at, TOO_EARLY)),
+                    _ => return Err(self.error_at(at, "only text goes with a pattern")),
+                }
+            }
             "interpolate_table" => {
                 self.expect("(")?;
                 let value = self.interpolated()?;
@@ -1401,6 +1526,10 @@ impl<'a> Reader<'a> {
     }
 
     fn calculated(&mut self, name: &str, values: &[Expr], at: usize) -> Found<Expr> {
+        if values.iter().any(|value| matches!(value, Expr::Later(..))) {
+            return Err(self.error_at(at, TOO_EARLY));
+        }
+
         let wrong = self.error_at(at, format!("{name}() takes numbers"));
         let first = values[0].number().ok_or_else(|| wrong.clone())?;
 
@@ -1511,6 +1640,7 @@ impl<'a> Reader<'a> {
                         is_any = self.matches(text, pattern, pattern_at)?;
                     }
                     (Expr::Text(text), Expr::Text(other)) => is_any = text == other,
+                    (Expr::Later(..), _) | (_, Expr::Later(..)) => return Err(self.error_at(at, TOO_EARLY)),
                     _ => return Err(self.error_at(at, "one_of() takes text")),
                 }
             }
@@ -1790,6 +1920,8 @@ mod tests {
                 "6",
             ),
             ("{if false then elsif false then else endif}", ""),
+            ("{if false}{local a = layer_height + 1}{endif}ok", "ok"),
+            ("{if false}{no_such_var}[no_such_var]{endif}ok", "ok"),
             ("{if foo == 1}one{elsif foo == 0}zero{elsif foo == 0}again{else}more{endif}", "zero"),
         ] {
             check(&[(&template.replace("INTS", ints).replace("FLOATS", floats), expected)]);
@@ -1877,13 +2009,137 @@ mod tests {
     fn lists_have_a_value_for_each_extruder() {
         let placeholders = Placeholders::new(settings(&[("pressure_advance", "1.5,2.0,3.0,4.0")]));
 
-        // One that is not there is the first. Without a number, OrcaSlicer takes the one after the first when it
-        // prints, since it counts from zero what `filament_map` counts from one. Its own test does not print.
+        // One that is not there is the first.
         for (template, expected) in
-            [("{pressure_advance}", "2"), ("{pressure_advance[2]}", "3"), ("{pressure_advance[99]}", "1.5")]
+            [("{pressure_advance}", "1.5"), ("{pressure_advance[2]}", "3"), ("{pressure_advance[99]}", "1.5")]
         {
             assert_eq!(try_to_fill(&placeholders, template).as_deref(), Ok(expected), "{template}");
         }
+    }
+
+    #[test]
+    fn percentages_are_of_the_value_for_the_same_extruder() {
+        let mut placeholders = Placeholders::new(settings(&[
+            ("outer_wall_speed", "60,70,80,90"),
+            ("small_perimeter_speed", "50%,80%,0,50%"),
+        ]));
+        placeholders.set("foo", 0);
+        placeholders.set("bar", 1);
+        placeholders.set("baz", 3);
+
+        for (template, expected) in [
+            ("{small_perimeter_speed[0]}", "30"),
+            ("{small_perimeter_speed[1]}", "56"),
+            ("{small_perimeter_speed[2]}", "0"),
+            ("{small_perimeter_speed[3]}", "45"),
+            ("{small_perimeter_speed[foo]}", "30"),
+            ("{small_perimeter_speed[bar]}", "56"),
+            ("{small_perimeter_speed[baz]}", "45"),
+            ("{small_perimeter_speed[99]}", "30"),
+            ("{small_perimeter_speed}", "30"),
+            ("{outer_wall_speed}", "60"),
+            ("{outer_wall_speed[2]}", "80"),
+        ] {
+            assert_eq!(try_to_fill(&placeholders, template).as_deref(), Ok(expected), "{template}");
+        }
+    }
+
+    #[test]
+    fn a_list_without_a_number_is_about_the_filament_or_its_nozzle() {
+        let fill = |map: &str, template: &str, filament: usize| {
+            let settings = settings(&[("z_hop", "0.4,3"), ("nozzle_diameter", "0.4,0.6"), ("filament_map", map)]);
+            Placeholders::new(settings).fill(template, filament, &BTreeMap::new(), &mut Memory::default()).unwrap()
+        };
+
+        for (map, template, expected) in [
+            ("1,1", "{z_hop}", ["0.4", "3"]),
+            ("1,1", "{nozzle_diameter}", ["0.4", "0.4"]),
+            ("1,2", "{nozzle_diameter}", ["0.4", "0.6"]),
+        ] {
+            assert_eq!([0, 1].map(|filament| fill(map, template, filament)), expected, "{template} with {map}");
+        }
+    }
+
+    #[test]
+    fn text_is_replaced() {
+        check(&[
+            (r#"{regex_replace("part.stl", /\.[^.]*$/, "")}"#, "part"),
+            (r#"{regex_replace("Bracket v2.1", /\.stl$/, "")}"#, "Bracket v2.1"),
+            (r#"{regex_replace("a-b-c", /-/, "_")}"#, "a_b_c"),
+            (r#"{regex_replace("v12", /v(\d+)/, "$1")}"#, "12"),
+            (r#"{regex_replace("v12", /\d/, "<$&$$>")}"#, "v<1$><2$>"),
+            (r#"{regex_replace("part.stl", /\.[^.]*$/, "") + ".gcode"}"#, "part.gcode"),
+            (r#"{if false}{regex_replace("x", /x/, "y")}{endif}done"#, "done"),
+            (r#"{local n = "part.stl"}{regex_replace(n, /\.[^.]*$/, "")}"#, "part"),
+        ]);
+
+        for template in [r#"{regex_replace("x", /[/, "")}"#, r#"{regex_replace(123, /2/, "")}"#] {
+            assert!(try_to_fill(&placeholders(), template).is_err(), "{template}");
+        }
+    }
+
+    /// Weights and times, which are there once the print is.
+    fn with_later() -> Placeholders {
+        let mut placeholders = placeholders();
+        placeholders.set("total_weight", Variable::known_later("@WEIGHT@"));
+        placeholders.set("used_filament", Variable::known_later("@LENGTH@"));
+        placeholders.set("label", "W");
+
+        placeholders
+    }
+
+    #[test]
+    fn what_is_known_later_can_be_written() {
+        for (template, expected) in [
+            ("{total_weight}", "@WEIGHT@"),
+            ("[total_weight]", "@WEIGHT@"),
+            (r#"{label + ": " + total_weight + "g"}"#, "W: @WEIGHT@g"),
+            (r#"{total_weight + "g, " + used_filament + "m"}"#, "@WEIGHT@g, @LENGTH@m"),
+            (r#"{"W " + total_weight + "g for " + 3 + " parts"}"#, "W @WEIGHT@g for 3 parts"),
+            ("{true ? total_weight : 0}", "@WEIGHT@"),
+            (r#"{regex_replace("x", /x/, total_weight)}"#, "@WEIGHT@"),
+            ("{local w = total_weight}{w}", "@WEIGHT@"),
+            ("{if false}{total_weight * 2}{endif}ok", "ok"),
+            ("{label + 1}", "W1"),
+            (r#"{if label > "A"}yes{endif}"#, "yes"),
+            (r#"{if regex_replace(label, /X/, total_weight) == "W"}yes{endif}"#, "yes"),
+        ] {
+            assert_eq!(try_to_fill(&with_later(), template).as_deref(), Ok(expected), "{template}");
+        }
+    }
+
+    #[test]
+    fn what_is_known_later_cannot_be_used() {
+        for template in [
+            "{total_weight + 1}",
+            "{1 + total_weight}",
+            "{total_weight * 2}",
+            "{-total_weight}",
+            "{int(total_weight)}",
+            "{min(total_weight, 5)}",
+            "{digits(total_weight, 5)}",
+            "{total_weight + used_filament}",
+            "{if total_weight > 100}heavy{endif}",
+            r#"{if total_weight == "1"}one{endif}"#,
+            "{total_weight and true}",
+            "{total_weight ? 1 : 0}",
+            "{if total_weight =~ /1.*/}one{endif}",
+            r#"{one_of(total_weight, "1")}"#,
+            r#"{regex_replace(total_weight, /1/, "2")}"#,
+            r#"{("W" + total_weight) == "W1"}"#,
+            "{filament_change(total_weight)}",
+            r#"{regex_replace("x", /x/, total_weight) * 2}"#,
+            r#"{if regex_replace("x", /x/, "W" + total_weight) > "W1"}heavy{endif}"#,
+            "{local w = total_weight}{w > 1}",
+            r#"{global g = "W" + total_weight}{if g == "W1"}one{endif}"#,
+        ] {
+            let error = try_to_fill(&with_later(), template).unwrap_err();
+            assert!(error.to_string().contains(TOO_EARLY), "{template}: {error}");
+        }
+
+        // Another mistake is still that.
+        let error = try_to_fill(&with_later(), r#"{global v = (1, 2)}{global v = "W" + total_weight}"#).unwrap_err();
+        assert!(!error.to_string().contains(TOO_EARLY), "{error}");
     }
 
     #[test]

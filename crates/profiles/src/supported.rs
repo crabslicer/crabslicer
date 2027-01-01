@@ -44,6 +44,7 @@ const FANS: &str = "The fan is not started early";
 const WIPES: &str = "The nozzle does not wipe inwards at the end of a wall";
 const LIFTS: &str = "The nozzle is lifted everywhere, along a slope";
 const THIN: &str = "Parts thinner than a line are left out";
+const ROOM: &str = "Space above the bed that the printer needs for itself is not kept free";
 const PARTS: &str = "The outside is neither roughened, ironed nor interlocked";
 const OVERHANGS: &str = "Walls that partly hang over are not slowed down or made stronger";
 
@@ -60,6 +61,7 @@ const RULES: &[Rule] = &[
     rule("skirt_type", &["combined"], "combined", ""),
     rule("seam_position", &["back"], "back", "Seams are at the back"),
     rule("seam_slope_type", &["none"], "none", "Seams are plain, not scarfed"),
+    rule("unsupported_wall_last", &["0"], "0", ""),
     rule("staggered_inner_seams", &["0"], "0", ""),
     rule("enable_overhang_speed", &["0"], "0", OVERHANGS),
     rule("slowdown_for_curled_perimeters", &["0"], "0", ""),
@@ -67,11 +69,20 @@ const RULES: &[Rule] = &[
     rule("make_overhang_printable", &["0"], "0", OVERHANGS),
     rule("counterbore_hole_bridging", &["none"], "none", OVERHANGS),
     rule("sparse_infill_pattern", PATTERNS, "crosshatch", "Sparse infill is cross hatch, not the pattern of the profile"),
+    rule("sparse_infill_smooth_factor", &["0%"], "0%", "Sparse infill keeps its sharp corners"),
+    rule("adaptive_infill_mode", &["disabled"], "disabled", "Sparse infill is as dense everywhere"),
+    rule("separated_infills", &["0"], "0", ""),
+    rule("top_surface_fill_order", &["default"], "default", ""),
+    rule("bottom_surface_fill_order", &["default"], "default", ""),
+    rule("center_of_surface_pattern", &["each_surface"], "each_surface", ""),
+    rule("infill_complete_top", &["0"], "0", ""),
     rule("top_surface_pattern", SOLID_PATTERNS, "monotonicline", SOLID),
     rule("bottom_surface_pattern", SOLID_PATTERNS, "monotonic", SOLID),
     rule("internal_solid_infill_pattern", SOLID_PATTERNS, "monotonic", SOLID),
     rule("sparse_infill_rotate_template", &[""], "", TURNED),
     rule("solid_infill_rotate_template", &[""], "", TURNED),
+    rule("top_layer_direction", &["-1"], "-1", TURNED),
+    rule("bottom_layer_direction", &["-1"], "-1", TURNED),
     rule("align_infill_direction_to_model", &["0"], "0", ""),
     rule("bridge_angle", &["0"], "0", TURNED),
     rule("internal_bridge_angle", &["0"], "0", TURNED),
@@ -85,6 +96,7 @@ const RULES: &[Rule] = &[
     rule("enable_extra_bridge_layer", &["disabled", "external_bridge_only"], "external_bridge_only", ""),
     rule("dont_filter_internal_bridges", &["disabled"], "disabled", ""),
     rule("elefant_foot_compensation", &["0"], "0", HOLES),
+    rule("elefant_foot_layers_density", &["100%"], "100%", "The layers above the first are as dense as the others"),
     rule("xy_hole_compensation", &["0"], "0", HOLES),
     rule("xy_contour_compensation", &["0"], "0", HOLES),
     rule("hole_to_polyhole", &["0"], "0", HOLES),
@@ -101,10 +113,11 @@ const RULES: &[Rule] = &[
     rule("reduce_crossing_wall", &["0"], "0", "Travel goes straight to where it is going, also across walls"),
     rule("reduce_infill_retraction", &["0"], "0", ""),
     rule("wipe_on_loops", &["0"], "0", WIPES),
+    rule("wipe_inward", &["0"], "0", WIPES),
     rule("wipe_before_external_loop", &["0"], "0", WIPES),
     rule("z_hop_types", &["Normal Lift", "Slope Lift", "Spiral Lift"], "Slope Lift", LIFTS),
     rule("retract_lift_enforce", &["All Surfaces"], "All Surfaces", LIFTS),
-    rule("enable_arc_fitting", &["0"], "0", "Curves are short straight lines, not arcs"),
+    rule("enable_arc_fitting", &["disabled"], "disabled", "Curves are short straight lines, not arcs"),
     rule("max_volumetric_extrusion_rate_slope", &["0"], "0", ""),
     rule("small_area_infill_flow_compensation", &["0"], "0", ""),
     rule("filament_adaptive_volumetric_speed", &["0"], "0", ""),
@@ -116,6 +129,10 @@ const RULES: &[Rule] = &[
     rule("change_extrusion_role_gcode", &[""], "", "The profile's G-code between kinds of lines is left out"),
     rule("filament_change_extrusion_role_gcode", &[""], "", "The profile's G-code between kinds of lines is left out"),
     rule("process_change_extrusion_role_gcode", &[""], "", "The profile's G-code between kinds of lines is left out"),
+    rule("slicing_pipeline_plugin", &[""], "", "Plugins are not run"),
+    rule("imex_parallel_mode", &["primary", ""], "primary", "Only one thing is printed at a time, not copies side by side"),
+    rule("bed_exclude_volumes", &[""], "", ROOM),
+    rule("extruder_bed_exclude_volumes", &[""], "", ROOM),
     rule("exclude_object", &["0"], "0", ""),
     rule("gcode_label_objects", &["0"], "0", ""),
     rule("extruder_offset", &["0x0"], "0x0", ""),

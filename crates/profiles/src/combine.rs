@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PresetBundle.cpp (full_fff_config), PrintConfig.cpp (normalize_fdm_1,
+// Ported from OrcaSlicer 2.5.5: PresetBundle.cpp (full_fff_config), PrintConfig.cpp (normalize_fdm_1,
 // normalize_fdm_2, update_values_to_printer_extruders), PrintApply.cpp, Preset.cpp (is_compatible_with_printer)
 
 //! Which presets go together, and what a printer, a process and a filament make together.
@@ -179,24 +179,6 @@ impl Settings {
 
     /// Settings that follow from others.
     fn settle(&mut self) {
-        let (infill, solid) = (self.integer("sparse_infill_filament_id"), "internal_solid_filament_id");
-
-        if infill > 0 && self.integer(solid) == 0 {
-            self.replace(solid, vec![Item::Int(infill)]);
-        }
-
-        let inside = self.integer(solid);
-
-        for key in ["top_surface_filament_id", "bottom_surface_filament_id"] {
-            let own = self.integer(key);
-
-            if inside == 0 && own > 0 {
-                self.replace(solid, vec![Item::Int(own)]);
-            } else if inside > 0 && own == 0 {
-                self.replace(key, vec![Item::Int(inside)]);
-            }
-        }
-
         if self.is("spiral_mode") {
             for key in ["retract_when_changing_layer", "filament_retract_when_changing_layer"] {
                 self.replace(key, vec![Item::Bool(false); self.count(key)]);
@@ -237,14 +219,29 @@ impl Settings {
             kinds.extend(list.split(',').map(|kind| (extruder, kind)));
         }
 
-        if extruders < 2 && kinds.iter().all(|(_, kind)| *kind == kinds[0].1) {
-            return;
-        }
-
         let own: Vec<String> = (0..extruders).map(|extruder| self.variant_of(extruder)).collect();
         let every: Vec<(i32, String)> = (1..).zip(own).collect();
 
-        self.choose("printer_extruder_id", "printer_extruder_variant", &every, 1, Definition::is_per_printer_variant);
+        if extruders < 2 && kinds.iter().all(|(_, kind)| *kind == kinds[0].1) {
+            // The filament may be for more kinds than the printer has.
+            if self.count("filament_extruder_variant") > self.count("filament_diameter") {
+                self.choose("", "filament_extruder_variant", &every[..1], 1, Definition::is_per_filament_variant);
+            }
+
+            return;
+        }
+
+        // Of a process that does not tell them apart, all kinds are alike.
+        let of_process =
+            (self.count("print_extruder_id") == 1 && self.count("print_extruder_variant") == 1).then(|| {
+                let lists = (1..).zip(self.texts("extruder_variant_list"));
+                let kinds = lists.flat_map(|(number, list)| list.split(',').map(move |kind| (number, kind.trim())));
+                let kinds = kinds.filter(|(_, kind)| !kind.is_empty());
+                kinds.map(|(number, kind)| (Item::Int(number), Item::Text(kind.to_owned()))).unzip()
+            });
+        let of_process: Option<(Vec<Item>, Vec<Item>)> = of_process.filter(|(ids, _): &(Vec<_>, Vec<_>)| ids.len() > 1);
+
+        // First those that have two, as after the others the printer has only the variants that were chosen.
         self.choose(
             "printer_extruder_id",
             "printer_extruder_variant",
@@ -252,6 +249,13 @@ impl Settings {
             2,
             Definition::is_twice_per_printer_variant,
         );
+        self.choose("printer_extruder_id", "printer_extruder_variant", &every, 1, Definition::is_per_printer_variant);
+
+        if let Some((numbers, variants)) = of_process {
+            self.replace("print_extruder_id", numbers);
+            self.replace("print_extruder_variant", variants);
+        }
+
         self.choose("print_extruder_id", "print_extruder_variant", &every, 1, Definition::is_per_process_variant);
 
         // The one filament is in the first extruder.

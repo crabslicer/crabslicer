@@ -109,7 +109,15 @@ Left out of the profiles so far:
 - **Bambu Lab's printers.** They take a file of their own kind, with G-code that OrcaSlicer writes only for them.
 - **Profiles of your own** and project files. Only those that come with OrcaSlicer are read.
 - **More than one filament.** A printer with several gets a print with the first.
-- **Print time and length of filament** in a printer's own G-code, which are not filled in yet. They are zero.
+- **Printers with a belt**, which print at an angle. They are refused. Printers with heads that move by themselves
+  (`is_imex`) print with the first head only.
+- **Print time, weight, cost and length of filament** in a printer's own G-code, which OrcaSlicer fills in once all G-code
+  is there. They are zero. As in OrcaSlicer, calculating with them is an error.
+- **The new settings of 2.5** for infill that is denser in places (`adaptive_infill_mode`) or has rounded corners
+  (`sparse_infill_smooth_factor`), the order and direction of solid layers (`top_surface_fill_order`,
+  `top_layer_direction`, `center_of_surface_pattern`, `separated_infills`, `infill_complete_top`), walls without support
+  that are printed last (`unsupported_wall_last`), wiping inwards (`wipe_inward`), space above the bed that is kept free
+  (`bed_exclude_volumes`), and plugins. They are off unless asked for.
 - **A few profiles that ask for something OrcaSlicer does not know either**, or have layers higher than the nozzle is
   wide. They are refused, with the reason.
 
@@ -152,13 +160,13 @@ once. The port adds them one after another; the reference is built to do so for 
 | `libslic3r/test_clipper_offset.cpp` | `crates/clipper/tests/clipper.rs` | A different offset for each side (`variable_offset`) |
 | `libslic3r/test_stl.cpp` | `crates/mesh/tests/read.rs` | |
 | `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |
-| `fff_print/test_perimeters.cpp` | `crates/toolpaths/tests/grown_tops.rs` | All but those of `top_surface_expansion` |
+| `fff_print/test_perimeters.cpp` | `crates/toolpaths/tests/grown_tops.rs`, `crates/profiles/tests/plan.rs` | All but those of `top_surface_expansion` and of walls without tops or bottoms |
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
 | `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | Arcs, belt printers, turned axes, more than one nozzle, and height limits of each extruder |
 | `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
 | `fff_print/test_printgcode.cpp` of 2.4.2, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates and the list of settings |
-| `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Those of speeds for each extruder, which 2.4.2 has no settings for |
+| `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Checking names in branches that are not taken, which only OrcaSlicer's own tools do |
 | `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs`, `planning.rs` | Those of a second filament, several nozzles and Bambu Lab's arcs |
 | `fff_print/test_gcodeprocessor.cpp` of 2.5.5 | `crates/simulation/tests/planning.rs` | All but those of Klipper's saved states and of temperatures |
 | `libslic3r/test_config.cpp` | | All: they are about the C++ interface to the settings, and files that are not read here |
