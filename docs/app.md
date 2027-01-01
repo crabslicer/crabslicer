@@ -51,7 +51,7 @@ always draws every line; leaving out those hidden inside the model is the obviou
 graphics memory. The simulation and the colors by value draw as fast, and have lines of their own, which take as much
 again once they are switched on.
 
-Slicing includes following the G-code, which is about a third of it. A move takes 48 bytes of memory.
+Slicing includes following the G-code, which is about a third of it. A move takes 52 bytes of memory.
 
 In the browser it was tried with WebGPU, and with WebGL 2 for those without it, up to 577,686 lines. Drawing was not
 timed there.
@@ -89,11 +89,26 @@ Preview shows whole layers.
 
 - The moves are read from the G-code itself, by [`crabslicer-simulation`](../crates/simulation), and so is the print
   time. Both are as OrcaSlicer estimates them, without the time to heat up.
-- A panel tells what the printer does at that moment: the speed, flow, line, fan and place, and the lines of G-code
-  around it.
-- Travel, retractions and the nozzle can be shown or hidden. Travel and retractions are those of the current layer.
+- A panel tells in words what the printer does at that moment, with the speed, flow, line, fan and place, and the lines
+  of G-code around it.
+- A graph in it shows the real speed from two seconds before to two seconds after. The thin line is the speed that the
+  G-code asks for. In a small window there is only room for it when the legend is folded.
+- **Markers** shows or hides travel, wipes, retractions and restarts, seams, and the nozzle. Seams are those of all
+  layers so far, and the others those of the current layer. A seam is marked where the outer wall ends.
 - Space plays and pauses, and the left and right arrows go from move to move.
-- Within a move the nozzle goes at an even speed, though the time of the move counts speeding up and slowing down.
+- Within a move the nozzle speeds up and slows down, as the estimate has it.
+
+## The G-code, explained
+
+**File** in Preview opens the whole G-code in place of the settings, with what each line does beside it.
+
+- A click on a line shows the print just after it. The up and down arrows go from line to line. While the simulation
+  plays, the file follows.
+- **Go to** has the start G-code, the first layer, the layer before, the end G-code, and the next layer, line type,
+  change of temperature and change of the fan. Any other text can be searched for, whatever its case.
+- What a move does is read from the simulation, so its length and type are right even where the line does not say them.
+- A macro, such as `START_PRINT`, is only said to run in the printer, as what it does is not in the file. Commands that
+  only some printers have are not explained either.
 
 ## Colors, time and filament
 
@@ -107,8 +122,8 @@ the highest value among the lines of the model.
 - **Layer time (logarithmic)** tells layers apart when one of them takes much longer than the others.
 
 The legend tells how long each type of line takes, and how much filament. The filament is what the lines need, in grams,
-or in metres where the profile does not say how heavy the filament is. Travel and retraction have their time, so that all
-rows add up to the whole print.
+or in metres where the profile does not say how heavy the filament is. Travel, wipes, retractions and restarts have
+their time, so that all rows add up to the whole print.
 
 ## Slicing beside the interface
 

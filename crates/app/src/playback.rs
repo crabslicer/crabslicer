@@ -7,7 +7,7 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 use crabslicer_simulation::{Move, MoveKind, Role, Simulation};
 use crabslicer_view::glam::Vec3;
-use crabslicer_view::{LineKind, Moment, Print, Stroke};
+use crabslicer_view::{LineKind, Mark, Moment, Print, Stroke};
 
 /// Times and counts are kept for every so many steps, and added up from there.
 const EVERY: usize = 256;
@@ -19,7 +19,11 @@ type Kind = u8;
 pub enum Group {
     Line(LineKind),
     Travel,
+    /// Goes back over a line with the filament pulled back.
+    Wipe,
     Retraction,
+    /// The filament is pushed forward again.
+    Restart,
     Still,
 }
 
@@ -37,14 +41,16 @@ const KINDS: [(&str, Group); 18] = [
     ("Start and end", Group::Line(LineKind::Other)),
     ("Other line", Group::Line(LineKind::Other)),
     ("Travel", Group::Travel),
-    ("Wipe", Group::Travel),
+    ("Wipe", Group::Wipe),
     ("Retraction", Group::Retraction),
-    ("Back from retraction", Group::Still),
+    ("Restart", Group::Restart),
     ("Loading filament", Group::Still),
     ("Nothing yet", Group::Still),
 ];
 const TRAVEL: Kind = 12;
 const NOTHING: Kind = 17;
+/// Added to the kind where an outer wall ends where it began.
+const SEAM: Kind = 0x80;
 
 fn kind_of(step: &Move) -> Kind {
     match (step.kind, step.role) {
@@ -203,14 +209,18 @@ pub struct Totals {
     /// In the order of the kinds of lines.
     pub lines: [Total; LineKind::ALL.len()],
     pub travel: Total,
-    /// Pulling the filament back and pushing it forward again, and loading it.
+    pub wipe: Total,
     pub retraction: Total,
+    pub restart: Total,
+    /// Loading the filament.
+    pub other: Total,
 }
 
 impl Totals {
     pub fn all(&self) -> Total {
-        let mut all = self.travel;
-        self.lines.iter().chain([&self.retraction]).for_each(|total| all.add(*total));
+        let mut all = Total::default();
+        let others = [&self.travel, &self.wipe, &self.retraction, &self.restart, &self.other];
+        self.lines.iter().chain(others).for_each(|total| all.add(*total));
         all
     }
 }
@@ -226,7 +236,7 @@ pub struct Step {
     pub line: u32,
     /// As the G-code says.
     pub speed: f32,
-    /// Of the line, across it.
+    /// Of the line, across it. Where there is no line, how many millimetres of filament are pushed forward.
     area: f32,
     /// In micrometres.
     width: u16,
@@ -244,16 +254,17 @@ pub struct Step {
     jerk: u16,
     /// In steps of 0.0001.
     pressure_advance: u16,
-    unused: u16,
+    /// The real speed at the start, at most and at the end, in steps of 0.02 mm/s.
+    speeds: [u16; 3],
 }
 
 impl Step {
     pub fn name(&self) -> &'static str {
-        KINDS[usize::from(self.kind)].0
+        KINDS[usize::from(self.kind & !SEAM)].0
     }
 
     pub fn group(&self) -> Group {
-        KINDS[usize::from(self.kind)].1
+        KINDS[usize::from(self.kind & !SEAM)].1
     }
 
     /// Width and height of a line, and how many cubic millimetres a second it takes.
@@ -261,6 +272,108 @@ impl Step {
         let size = [self.width, self.height].map(|length| f32::from(length) / 1000.0);
         matches!(self.group(), Group::Line(_)).then_some((size, self.area * self.speed))
     }
+}
+
+/// How the nozzle gets through a step: it waits, speeds up, goes on, and slows down. Each takes some seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Course {
+    waiting: f32,
+    rising: f32,
+    steady: f32,
+    falling: f32,
+    /// At the start, at most and at the end, in millimetres a second.
+    speeds: [f32; 3],
+}
+
+impl Course {
+    fn new(step: &Step, length: f32) -> Self {
+        let speeds @ [start, top, end] = step.speeds.map(|speed| f32::from(speed) / 50.0);
+        let moving = if step.real_speed > 0.0 { (length / step.real_speed).min(step.time) } else { 0.0 };
+
+        if moving <= 0.0 {
+            return Self { waiting: step.time, ..Self::default() };
+        }
+
+        // At its top speed all the way, it would get this much farther.
+        let missing = top * moving - length;
+        let (up, down) = ((top - start).max(0.0), (top - end).max(0.0));
+        let changes = up * up + down * down;
+        let (rising, falling) = if missing > 0.0 && changes > 0.0 {
+            let acceleration = changes / (2.0 * missing);
+            let (rising, falling) = (up / acceleration, down / acceleration);
+            // Speeds are rounded, so that both could take a little too long.
+            let fit = (moving / (rising + falling)).min(1.0);
+            (rising * fit, falling * fit)
+        } else {
+            (0.0, 0.0)
+        };
+
+        // Rounding must not make it less than nothing.
+        let steady = (moving - rising - falling).max(0.0);
+        Self { waiting: step.time - moving, rising, steady, falling, speeds }
+    }
+
+    /// The speed at each time where it begins to change otherwise.
+    fn corners(&self) -> [[f32; 2]; 6] {
+        let [start, top, end] = self.speeds;
+        let moves = self.waiting;
+        let is_fast = moves + self.rising;
+        let slows = is_fast + self.steady;
+
+        [[0.0, 0.0], [moves, 0.0], [moves, start], [is_fast, top], [slows, top], [slows + self.falling, end]]
+    }
+
+    fn speed(&self, seconds: f64) -> f32 {
+        let corners = self.corners();
+        // Of pieces that take no time, the last counts.
+        let next = corners.iter().position(|[time, _]| f64::from(*time) > seconds);
+        let Some(next) = next.filter(|next| *next > 0) else { return self.speeds[2] };
+        let ([from, low], [to, high]) = (corners[next - 1], corners[next]);
+        low + (high - low) * (seconds as f32 - from) / (to - from)
+    }
+
+    /// How far it is after some seconds, where the end is 1.
+    fn part(&self, seconds: f64) -> f32 {
+        let corners = self.corners();
+        let far = |until: f32| -> f32 {
+            let pieces = corners.windows(2).map(|piece| {
+                let ([from, low], [to, high]) = (piece[0], piece[1]);
+                let passed = (until - from).clamp(0.0, to - from);
+                let speed = if to > from { low + (high - low) * passed / (to - from) } else { high };
+                (low + speed) / 2.0 * passed
+            });
+            pieces.sum()
+        };
+        let whole = far(f32::INFINITY);
+
+        if whole > 0.0 { (far(seconds as f32) / whole).min(1.0) } else { 1.0 }
+    }
+}
+
+/// The real speed for a while, as part of a graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub group: Group,
+    /// What the G-code asks for.
+    pub wanted: f32,
+    /// In seconds from now, and millimetres a second.
+    pub points: [[f32; 2]; 6],
+}
+
+/// What a line of the G-code makes the nozzle do, which may take more than one step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Deed {
+    pub group: Group,
+    pub name: &'static str,
+    /// In millimetres, as the others.
+    pub length: f32,
+    pub up: f32,
+    /// It goes straight up or down.
+    pub is_upright: bool,
+    /// How much is pushed forward, where there is no line.
+    pub filament: f32,
+    /// What the G-code asks for, in millimetres a second.
+    pub speed: f32,
 }
 
 /// How many steps are done, and for how many seconds the next has been going on.
@@ -276,7 +389,9 @@ struct Before {
     time: f64,
     lines: usize,
     travels: usize,
-    retractions: usize,
+    wipes: usize,
+    /// For each [`Mark`].
+    marks: [usize; 3],
 }
 
 impl Before {
@@ -286,17 +401,25 @@ impl Before {
         match step.group() {
             Group::Line(_) => self.lines += 1,
             Group::Travel => self.travels += 1,
-            Group::Retraction => self.retractions += 1,
+            Group::Wipe => self.wipes += 1,
+            Group::Retraction => self.marks[Mark::Retraction as usize] += 1,
+            Group::Restart => self.marks[Mark::Restart as usize] += 1,
             Group::Still => {}
         }
+
+        self.marks[Mark::Seam as usize] += usize::from(step.kind & SEAM != 0);
     }
 }
 
 /// What is shown besides the lines.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Extras {
     pub travels: bool,
+    pub wipes: bool,
+    /// Where the filament is pulled back, and where it is pushed forward again.
     pub retractions: bool,
+    /// Of all layers so far.
+    pub seams: bool,
     pub nozzle: bool,
 }
 
@@ -319,29 +442,37 @@ impl Playback {
         let steps_of = |value: f32, in_one: f32| (value * in_one).round() as u16;
         let micrometres = |length: f32| steps_of(length, 1000.0);
 
-        for step in simulation.moves.iter().filter(|step| step.kind != MoveKind::Seam) {
+        for step in &simulation.moves {
+            if step.kind == MoveKind::Seam {
+                // At the end of the wall, which is as good as the middle between its two ends.
+                steps.last_mut().into_iter().for_each(|wall: &mut Step| wall.kind |= SEAM);
+                continue;
+            }
+
             while layer_ends.len() < (step.layer as usize).min(layers.saturating_sub(1)) {
                 layer_ends.push(steps.len() as u32);
             }
 
             let [x, y, z] = step.to;
-            let moving = step.course.time();
+            let course = &step.course;
+            let moving = course.time();
+            let has_line = matches!(step.kind, MoveKind::Extrude | MoveKind::Wipe);
             steps.push(Step {
                 to: [x - middle[0], y - middle[1], z],
                 time: step.time,
                 line: step.line,
                 speed: step.speed,
-                area: step.area,
+                area: if has_line { step.area } else { step.filament },
                 width: micrometres(step.width),
                 height: micrometres(step.height),
                 kind: kind_of(step),
                 fan: step.fan.round() as u8,
                 temperature: steps_of(step.temperature, 1.0),
-                real_speed: if moving > 0.0 { step.course.length / moving } else { step.speed },
+                real_speed: if moving > 0.0 { course.length / moving } else { step.speed },
                 acceleration: steps_of(step.acceleration, 0.1),
                 jerk: steps_of(step.jerk, 100.0),
                 pressure_advance: steps_of(step.pressure_advance, 10_000.0),
-                unused: 0,
+                speeds: [course.start_speed, course.top_speed, course.end_speed].map(|speed| steps_of(speed, 50.0)),
             });
         }
 
@@ -379,7 +510,10 @@ impl Playback {
                     totals.lines[kind as usize].add(Total { time, volume: length * f64::from(step.area) });
                 }
                 Group::Travel => totals.travel.time += time,
-                Group::Retraction | Group::Still => totals.retraction.time += time,
+                Group::Wipe => totals.wipe.time += time,
+                Group::Retraction => totals.retraction.time += time,
+                Group::Restart => totals.restart.time += time,
+                Group::Still => totals.other.time += time,
             }
         }
 
@@ -524,13 +658,90 @@ impl Playback {
         step.checked_sub(1).map_or(self.origin, |before| self.steps[before].to)
     }
 
+    fn length(&self, step: usize) -> f32 {
+        let (from, to) = (self.start(step), self.steps[step].to);
+        (0..3).map(|axis| (to[axis] - from[axis]).powi(2)).sum::<f32>().sqrt()
+    }
+
+    fn course(&self, step: usize) -> Course {
+        Course::new(&self.steps[step], self.length(step))
+    }
+
+    /// The real speed, where the nozzle moves.
+    pub fn speed_now(&self, at: At) -> Option<f32> {
+        let index = self.index(at).filter(|index| self.length(*index) > 0.0)?;
+        Some(self.course(index).speed(if at.into > 0.0 { at.into } else { f64::INFINITY }))
+    }
+
+    /// The real speed from so many seconds before now until as many after.
+    pub fn graph(&self, at: At, seconds: f32) -> Vec<Piece> {
+        /// On each side, for prints of very short lines.
+        const MOST: usize = 2000;
+
+        let piece = |step: usize, start: f32| Piece {
+            group: self.steps[step].group(),
+            wanted: self.steps[step].speed,
+            points: self.course(step).corners().map(|[time, speed]| [start + time, speed]),
+        };
+        let mut pieces = Vec::new();
+        let now = -at.into as f32;
+        let mut start = now;
+
+        for step in (at.done.saturating_sub(MOST)..at.done).rev() {
+            if start < -seconds {
+                break;
+            }
+
+            start -= self.steps[step].time;
+            pieces.push(piece(step, start));
+        }
+
+        pieces.reverse();
+        start = now;
+
+        for (index, step) in self.steps.iter().enumerate().skip(at.done).take(MOST) {
+            if start > seconds {
+                break;
+            }
+
+            pieces.push(piece(index, start));
+            start += step.time;
+        }
+
+        pieces
+    }
+
+    /// What a line of the G-code makes the printer do, counted from one.
+    pub fn steps_of_line(&self, line: usize) -> Range<usize> {
+        let start = self.steps.partition_point(|step| (step.line as usize) < line);
+        start..start + self.steps[start..].partition_point(|step| step.line as usize == line)
+    }
+
+    /// The same, all together.
+    pub fn deed_of_line(&self, line: usize) -> Option<Deed> {
+        let steps = self.steps_of_line(line);
+        let last = &self.steps[steps.clone().last()?];
+        let from = self.start(steps.start);
+
+        Some(Deed {
+            group: last.group(),
+            name: last.name(),
+            length: steps.clone().map(|step| self.length(step)).sum(),
+            up: last.to[2] - from[2],
+            is_upright: last.to[..2] == from[..2],
+            filament: self.steps[steps].iter().map(|step| step.area).sum(),
+            speed: last.speed,
+        })
+    }
+
     /// Where the nozzle is.
     pub fn nozzle(&self, at: At) -> [f32; 3] {
         let from = self.start(at.done);
 
         match self.steps.get(at.done) {
             Some(step) if at.into > 0.0 => {
-                let part = (at.into / f64::from(step.time)).min(1.0) as f32;
+                let part = self.course(at.done).part(at.into);
+                debug_assert!(step.time > 0.0);
                 std::array::from_fn(|axis| from[axis] + (step.to[axis] - from[axis]) * part)
             }
             _ => from,
@@ -563,15 +774,21 @@ impl Playback {
             match step.group() {
                 Group::Line(_) => self.stroke(index, step.to, scale).into_iter().for_each(|line| print.lines.add(line)),
                 Group::Travel => print.add_travel(from, step.to),
-                Group::Retraction => print.add_retraction(from),
+                Group::Wipe => print.add_wipe(from, step.to),
+                Group::Retraction => print.add_mark(Mark::Retraction, from),
+                Group::Restart => print.add_mark(Mark::Restart, from),
                 Group::Still => {}
+            }
+
+            if step.kind & SEAM != 0 {
+                print.add_mark(Mark::Seam, step.to);
             }
         }
 
         print
     }
 
-    /// What [`Playback::print`] shows at a moment: travels and retractions of this layer only.
+    /// What [`Playback::print`] shows at a moment. Only lines and seams are those of all layers so far.
     pub fn moment(&self, at: At, extras: Extras, scale: &Scale) -> Moment {
         let now = self.before(at.done);
         let layer = self.before(self.layer(self.layer_at(at)).start);
@@ -579,13 +796,22 @@ impl Playback {
         let from = self.start(at.done);
         let current = self.steps.get(at.done).filter(|_| at.into > 0.0);
         let range = |is_shown: bool, from: usize, to: usize| if is_shown { [from.min(to), to] } else { [0; 2] };
+        let path =
+            |is_shown: bool, group| current.filter(|step| is_shown && step.group() == group).map(|_| [from, nozzle]);
+        let marks = |is_shown, mark: Mark| range(is_shown, layer.marks[mark as usize], now.marks[mark as usize]);
 
         Moment {
             lines: now.lines,
             line: current.and_then(|_| self.stroke(at.done, nozzle, scale)),
             travels: range(extras.travels, layer.travels, now.travels),
-            travel: current.filter(|step| extras.travels && step.group() == Group::Travel).map(|_| [from, nozzle]),
-            retractions: range(extras.retractions, layer.retractions, now.retractions),
+            travel: path(extras.travels, Group::Travel),
+            wipes: range(extras.wipes, layer.wipes, now.wipes),
+            wipe: path(extras.wipes, Group::Wipe),
+            marks: [
+                marks(extras.retractions, Mark::Retraction),
+                marks(extras.retractions, Mark::Restart),
+                range(extras.seams, 0, now.marks[Mark::Seam as usize]),
+            ],
             nozzle: extras.nozzle.then_some(Vec3::from(nozzle)),
             ..Moment::default()
         }
@@ -596,12 +822,44 @@ impl Playback {
 pub struct Text {
     /// Where every so many lines begin.
     starts: Vec<usize>,
+    count: usize,
 }
 
 impl Text {
     pub fn new(text: &str) -> Self {
         let ends = text.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(index, _)| index + 1);
-        Self { starts: std::iter::once(0).chain(ends).step_by(EVERY).collect() }
+        let mut starts = vec![0];
+        let mut count = 0;
+
+        for end in ends {
+            count += 1;
+
+            if count % EVERY == 0 {
+                starts.push(end);
+            }
+        }
+
+        // The last line may not have an end.
+        Self { starts, count: count + usize::from(!text.is_empty() && !text.ends_with('\n')) }
+    }
+
+    /// How many lines there are.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Where a line begins, counted from zero.
+    pub fn start(&self, text: &str, line: usize) -> usize {
+        let start = self.starts.get(line / EVERY).map_or(text.len(), |start| *start);
+        let before = text[start..].split_inclusive('\n').take(line % EVERY).map(str::len);
+        start + before.sum::<usize>()
+    }
+
+    /// The line that a byte is in.
+    pub fn line_at(&self, text: &str, place: usize) -> usize {
+        let mark = self.starts.partition_point(|start| *start <= place) - 1;
+        let between = &text.as_bytes()[self.starts[mark]..place];
+        mark * EVERY + between.iter().filter(|byte| **byte == b'\n').count()
     }
 
     /// The lines from one on, counted from zero. `text` is the same as before.
@@ -622,7 +880,11 @@ mod tests {
     use super::*;
 
     fn step(x: f32, time: f32, kind: Kind) -> Step {
-        Step { to: [x, 0.0, 0.2], time, line: 1, speed: 50.0, width: 400, height: 200, kind, ..Step::zeroed() }
+        // Each goes 10 mm at the same speed all the way.
+        let real_speed = if time > 0.0 { 10.0 / time } else { 0.0 };
+        let speeds = [(real_speed * 50.0) as u16; 3];
+        let size = Step { width: 400, height: 200, real_speed, speeds, ..Step::zeroed() };
+        Step { to: [x, 0.0, 0.2], time, line: 1, speed: 50.0, kind, ..size }
     }
 
     /// Two layers, each of a travel, a line, and a retraction that takes no time.
@@ -632,7 +894,7 @@ mod tests {
     }
 
     const PLAIN: Scale = Scale { by: ColorBy::LineType, low: 0.0, high: 0.0 };
-    const ALL: Extras = Extras { travels: true, retractions: true, nozzle: true };
+    const ALL: Extras = Extras { travels: true, wipes: true, retractions: true, seams: true, nozzle: true };
 
     #[test]
     fn goes_on_as_time_does() {
@@ -654,16 +916,16 @@ mod tests {
         let playback = playback();
         let moment = playback.moment(At { done: 1, into: 1.0 }, ALL, &PLAIN);
 
-        assert_eq!((moment.lines, moment.travels, moment.retractions), (0, [0, 1], [0, 0]));
+        assert_eq!((moment.lines, moment.travels, moment.marks[0]), (0, [0, 1], [0, 0]));
         assert_eq!(moment.line.map(|line| (line.from, line.to)), Some(([10.0, 0.0], [15.0, 0.0])));
         assert_eq!(moment.nozzle, Some(Vec3::new(15.0, 0.0, 0.2)));
 
         // Lines of the layers below stay, and travels do not.
         let moment = playback.moment(At { done: 6, into: 0.0 }, ALL, &PLAIN);
-        assert_eq!((moment.lines, moment.travels, moment.retractions), (2, [1, 2], [1, 2]));
+        assert_eq!((moment.lines, moment.travels, moment.marks[0]), (2, [1, 2], [1, 2]));
         assert_eq!(playback.print(&PLAIN).lines.len(), 2);
 
-        let none = Extras { travels: false, retractions: false, nozzle: false };
+        let none = Extras::default();
         let moment = playback.moment(At { done: 0, into: 0.5 }, none, &PLAIN);
         assert_eq!((moment.travels, moment.travel, moment.nozzle), ([0; 2], None, None));
     }
@@ -686,8 +948,74 @@ mod tests {
         is_near(totals.lines[LineKind::OuterWall as usize], 2.0, 0.8);
         is_near(totals.lines[LineKind::Sparse as usize], 4.0, 3.0);
         is_near(totals.travel, 1.0, 0.0);
-        is_near(totals.retraction, 0.75, 0.0);
+        is_near(totals.retraction, 0.5, 0.0);
+        is_near(totals.restart, 0.25, 0.0);
         is_near(totals.all(), playback.time(), 3.8);
+    }
+
+    #[test]
+    fn speeds_up_and_slows_down() {
+        // It waits for a second, speeds up in one to 20 mm/s, goes on for one, and slows down in half of one to 10.
+        let far = 10.0 + 20.0 + 7.5;
+        let move_ = Step { time: 3.5, real_speed: far / 2.5, speeds: [0, 1000, 500], ..step(far, 0.0, 0) };
+        let playback = Playback::from_steps(vec![Step { to: [0.0, 0.0, 0.2], ..move_ }, move_], vec![2], [0.0; 2]);
+        let x = |into| playback.nozzle(At { done: 1, into })[0];
+        let is_near = |value: f32, expected: f32| assert!((value - expected).abs() < 0.01, "{value}, not {expected}");
+
+        for (into, expected) in [(0.5, 0.0), (1.0, 0.0), (1.5, 2.5), (2.0, 10.0), (3.0, 30.0), (3.5, far)] {
+            is_near(x(into), expected);
+        }
+
+        let graph = playback.graph(At { done: 1, into: 1.0 }, 10.0);
+        let [before, now] = &graph[..] else { panic!("{graph:?}") };
+        // The first only rises 0.2 mm.
+        assert!(before.points[0][0] < -1.0 && now.group == Group::Line(LineKind::OuterWall));
+        let expected = [[-1.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 20.0], [2.0, 20.0], [2.5, 10.0]];
+        now.points.iter().flatten().zip(expected.iter().flatten()).for_each(|(value, other)| is_near(*value, *other));
+        is_near(playback.speed_now(At { done: 1, into: 1.5 }).unwrap(), 10.0);
+        is_near(playback.speed_now(At { done: 2, into: 0.0 }).unwrap(), 10.0);
+        assert_eq!(playback.speed_now(At::default()), None);
+    }
+
+    #[test]
+    fn gets_through_any_step() {
+        let mut state = 1_u32;
+        let mut random = |most: f32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as f32 / (1 << 24) as f32 * most
+        };
+
+        for _ in 0..20_000 {
+            let (length, time) = (random(20.0), random(0.5));
+            let speeds = [random(6e4) as u16, random(6e4) as u16, random(6e4) as u16];
+            let step = Step { time, real_speed: random(300.0), speeds, ..step(length, time, 0) };
+            let course = Course::new(&step, length);
+            let corners = course.corners();
+            assert!(corners.windows(2).all(|pair| pair[0][0] <= pair[1][0]), "{corners:?}");
+
+            let parts = [0.0, 0.2, 0.5, 0.9, 1.0, 1.1].map(|part| course.part(f64::from(time) * part));
+            assert!(parts.is_sorted() && parts.iter().all(|part| (0.0..=1.0).contains(part)), "{parts:?} {course:?}");
+            assert!(course.speed(f64::from(time) * 0.5).is_finite());
+        }
+    }
+
+    #[test]
+    fn marks_seams_of_all_layers() {
+        let layer = [step(10.0, 1.0, SEAM), step(20.0, 1.0, 13), step(20.0, 0.5, 14), step(20.0, 0.5, 15)];
+        let playback = Playback::from_steps([layer, layer].concat(), vec![4, 8], [0.0; 2]);
+        let moment = playback.moment(At { done: 8, into: 0.0 }, ALL, &PLAIN);
+
+        assert_eq!((moment.lines, moment.wipes, moment.marks), (2, [1, 2], [[1, 2], [1, 2], [0, 2]]));
+        let moment = playback.moment(At { done: 1, into: 0.5 }, ALL, &PLAIN);
+        assert_eq!((moment.travel, moment.wipe.is_some()), (None, true));
+        assert_eq!(playback.step(At { done: 1, into: 0.0 }).name(), "Outer wall");
+    }
+
+    #[test]
+    fn finds_what_a_line_does() {
+        let lines = [2, 5, 5, 5, 9].map(|line| Step { line, ..step(0.0, 1.0, 0) });
+        let playback = Playback::from_steps(lines.to_vec(), vec![5], [0.0; 2]);
+        assert_eq!([1, 2, 5, 7, 9, 10].map(|line| playback.steps_of_line(line)), [0..0, 0..1, 1..4, 4..4, 4..5, 5..5]);
     }
 
     #[test]
@@ -769,6 +1097,19 @@ mod tests {
         assert_eq!(lines.lines(&text, 998).count(), 2);
         assert_eq!(lines.lines(&text, 5000).count(), 0);
         assert_eq!(Text::new("").lines("", 0).count(), 0);
+        assert_eq!(
+            [&text[..], &text[..text.len() - 1], "", "\n"].map(|text| Text::new(text).count()),
+            [1000, 1000, 0, 1]
+        );
+
+        for line in [0, 1, 255, 256, 257, 512, 999] {
+            let start = lines.start(&text, line);
+            assert!(text[start..].starts_with(&format!("line {line}\n")));
+            assert_eq!([start, start + 3].map(|place| lines.line_at(&text, place)), [line; 2]);
+        }
+
+        assert_eq!(lines.start(&text, 1000), text.len());
+        assert_eq!(lines.start(&text, 5000), text.len());
     }
 
     #[test]

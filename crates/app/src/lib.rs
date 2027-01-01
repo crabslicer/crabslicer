@@ -4,11 +4,13 @@
 
 mod app;
 mod choice;
+mod explain;
 mod files;
 mod job;
 mod place;
 mod plate;
 mod playback;
+mod reader;
 mod rings;
 mod settings;
 mod task;

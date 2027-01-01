@@ -12,8 +12,8 @@ struct Scene {
     /// x: lines below this height are pale. y: whether lines have the color of their value. zw: how large a dot is, where
     /// the picture is 1.
     print: vec4<f32>,
-    /// 0: backdrop, 2: bed, 3: grid, 6: model, 7: lines, 16: travel, 17: retraction, 18: nozzle, 20: scale.
-    colors: array<vec4<f32>, 24>,
+    /// 0: backdrop, 2: bed, 3: grid, 6: model, 7: lines, 16: travel, 17: wipe, 18: nozzle, 20: scale, 23: marks.
+    colors: array<vec4<f32>, 26>,
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -156,15 +156,20 @@ fn line_fragment(in: Ridge) -> @location(0) vec4<f32> {
     return vec4<f32>(lit(in.color, normalize(in.normal)), 1.0);
 }
 
-// Where the filament is pulled back. As large from near as from far.
+// Marks, as large from near as from far.
 
 struct Dot {
     @builtin(position) position: vec4<f32>,
     @location(0) place: vec2<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
 }
 
 @vertex
-fn dot_vertex(@builtin(vertex_index) index: u32, @location(0) position: vec3<f32>) -> Dot {
+fn dot_vertex(
+    @builtin(vertex_index) index: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) color: u32,
+) -> Dot {
     // Two triangles: 0, 1, 2 and 2, 1, 3.
     let corner = select(index, 6u - index, index > 2u);
     let place = vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0;
@@ -172,7 +177,7 @@ fn dot_vertex(@builtin(vertex_index) index: u32, @location(0) position: vec3<f32
     let closer = position + normalize(scene.eye.xyz - position);
     let center = scene.to_clip * vec4<f32>(closer, 1.0);
 
-    return Dot(center + vec4<f32>(place * scene.print.zw * center.w, 0.0, 0.0), place);
+    return Dot(center + vec4<f32>(place * scene.print.zw * center.w, 0.0, 0.0), place, scene.colors[color]);
 }
 
 @fragment
@@ -181,7 +186,7 @@ fn dot_fragment(in: Dot) -> @location(0) vec4<f32> {
         discard;
     }
 
-    return scene.colors[17];
+    return in.color;
 }
 
 struct Nozzle {

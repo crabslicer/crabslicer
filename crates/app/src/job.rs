@@ -245,6 +245,7 @@ mod tests {
     use crate::settings::{Changes, change};
 
     use super::*;
+    use crate::playback::{At, Extras};
 
     const TIME: LocalTime = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
 
@@ -291,6 +292,29 @@ mod tests {
             let walls: Vec<_> = steps.iter().filter(|step| step.name() == "Outer wall").collect();
             assert!(!walls.is_empty() && walls.iter().all(|step| (step.to[2] - top).abs() < 0.001));
             assert!(walls.iter().all(|step| step.to[0].abs() < 10.0 && step.to[1].abs() < 10.0));
+        }
+
+        // Each layer has one outer wall.
+        let end = At { done: playback.steps().len(), into: 0.0 };
+        let extras = Extras { seams: true, ..Extras::default() };
+        assert_eq!(playback.moment(end, extras, &playback.scale(crate::ColorBy::Speed)).marks[2], [0, 100]);
+
+        for (done, step) in playback.steps().iter().enumerate() {
+            for part in [0.0, 0.3, 0.999] {
+                let at = At { done, into: f64::from(step.time) * part };
+                let points = playback.graph(at, 0.5).into_iter().flat_map(|piece| piece.points);
+                assert!(playback.nozzle(at).into_iter().chain(points.flatten()).all(f32::is_finite));
+            }
+        }
+
+        // There is something to say about each line, and the printer needs no macros.
+        for (index, line) in sliced.gcode.lines().enumerate() {
+            let said = crate::explain::explain(line, playback.deed_of_line(index + 1).as_ref());
+            assert!(said.is_empty() == line.trim().is_empty(), "{line}");
+            assert!(
+                !said.contains("special command") && !said.contains("in your printer") && !said.contains("NaN"),
+                "{line}: {said}"
+            );
         }
 
         assert!((300.0..3600.0).contains(&playback.time()), "{}", playback.time());

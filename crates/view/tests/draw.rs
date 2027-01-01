@@ -3,7 +3,7 @@
 //! Draws on the computer's own graphics card. Where there is none, as on most build servers, nothing is tested.
 
 use crabslicer_view::glam::{Vec2, Vec3};
-use crabslicer_view::{Camera, LineKind, Lines, Moment, Palette, Picture, Print, Shown, Standing, Stroke, View};
+use crabslicer_view::{Camera, LineKind, Lines, Mark, Moment, Palette, Picture, Print, Shown, Standing, Stroke, View};
 
 const SIZE: [u32; 2] = [256, 256];
 
@@ -15,7 +15,8 @@ const PALETTE: Palette = Palette {
     lines: [[1.0, 0.0, 0.0]; LineKind::ALL.len()],
     scale: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
     travel: [1.0, 1.0, 0.0],
-    retraction: [1.0, 1.0, 1.0],
+    wipe: [1.0, 1.0, 0.0],
+    marks: [[1.0, 1.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]],
     nozzle: [[0.0, 1.0, 1.0]; 2],
 };
 
@@ -137,7 +138,10 @@ fn shows_a_print_up_to_a_moment() {
     };
     print.lines.add(stroke(40.0, 0.0));
     print.lines.add(stroke(0.0, 1.0));
-    print.add_retraction([0.0, 0.0, 5.0]);
+    for mark in Mark::ALL {
+        print.add_mark(mark, [0.0, 0.0, 5.0]);
+    }
+
     view.set_print(&device, Some(&print));
 
     let mut color = |moment| {
@@ -162,7 +166,11 @@ fn shows_a_print_up_to_a_moment() {
     let [red, green, _] = color(Moment { lines: 2, pale_below: Some(6.0), ..usual });
     assert!(red > 20 && green > red);
 
-    assert_eq!(color(Moment { lines: 2, retractions: [0, 1], ..usual }), [255; 3]);
+    for (mark, expected) in [[255; 3], [0, 255, 255], [255, 0, 255]].into_iter().enumerate() {
+        let mut marks = [[0; 2]; 3];
+        marks[mark] = [0, 1];
+        assert_eq!(color(Moment { lines: 2, marks, ..usual }), expected);
+    }
     let [red, green, blue] = color(Moment { lines: 2, nozzle: Some(Vec3::new(0.0, 0.0, 5.0)), ..usual });
     assert!(red == 0 && green > 40 && green == blue);
 }

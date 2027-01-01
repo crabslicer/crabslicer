@@ -1,30 +1,51 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! A print as its G-code tells it: lines, travels and retractions, in the order that the printer makes them.
+//! A print as its G-code tells it: lines, travels and marks, in the order that the printer makes them.
 
 use glam::Vec3;
 
-use crate::{Corner, Lines, NOZZLE_COLOR, Stroke, TRAVEL_COLOR};
+use crate::{Corner, Lines, MARK_COLOR, NOZZLE_COLOR, Stroke, TRAVEL_COLOR, WIPE_COLOR};
 
 /// Seen a little above the lines, in millimetres.
 const ABOVE: f32 = 0.05;
+
+/// A place where something happens without a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// The filament is pulled back.
+    Retraction,
+    /// It is pushed forward again.
+    Restart,
+    /// An outer wall ends where it began.
+    Seam,
+}
+
+impl Mark {
+    pub const ALL: [Mark; 3] = [Mark::Retraction, Mark::Restart, Mark::Seam];
+}
 
 #[derive(Default)]
 pub struct Print {
     pub lines: Lines,
     pub(crate) travels: Vec<[Corner; 2]>,
-    pub(crate) retractions: Vec<[f32; 3]>,
+    pub(crate) wipes: Vec<[Corner; 2]>,
+    pub(crate) marks: [Vec<Corner>; Mark::ALL.len()],
 }
 
 impl Print {
     /// The nozzle moves without printing.
     pub fn add_travel(&mut self, from: [f32; 3], to: [f32; 3]) {
-        self.travels.push(travel(from, to));
+        self.travels.push(path(from, to, TRAVEL_COLOR));
     }
 
-    /// The filament is pulled back.
-    pub fn add_retraction(&mut self, [x, y, z]: [f32; 3]) {
-        self.retractions.push([x, y, z + 3.0 * ABOVE]);
+    /// It goes back over a line with the filament pulled back.
+    pub fn add_wipe(&mut self, from: [f32; 3], to: [f32; 3]) {
+        self.wipes.push(path(from, to, WIPE_COLOR));
+    }
+
+    pub fn add_mark(&mut self, mark: Mark, [x, y, z]: [f32; 3]) {
+        let corner = Corner { position: [x, y, z + 3.0 * ABOVE], color: MARK_COLOR + mark as u32 };
+        self.marks[mark as usize].push(corner);
     }
 }
 
@@ -37,8 +58,12 @@ pub struct Moment {
     /// The first that is shown, and the first after it that is not.
     pub travels: [usize; 2],
     pub travel: Option<[[f32; 3]; 2]>,
-    pub retractions: [usize; 2],
-    /// How wide a retraction is, in pixels.
+    pub wipes: [usize; 2],
+    /// There is no travel at the same time.
+    pub wipe: Option<[[f32; 3]; 2]>,
+    /// For each [`Mark`].
+    pub marks: [[usize; 2]; Mark::ALL.len()],
+    /// How wide a mark is, in pixels.
     pub dot: f32,
     /// Where its tip is.
     pub nozzle: Option<Vec3>,
@@ -48,8 +73,14 @@ pub struct Moment {
     pub colors_value: bool,
 }
 
-pub(crate) fn travel(from: [f32; 3], to: [f32; 3]) -> [Corner; 2] {
-    [from, to].map(|[x, y, z]| Corner { position: [x, y, z + ABOVE], color: TRAVEL_COLOR })
+fn path(from: [f32; 3], to: [f32; 3], color: u32) -> [Corner; 2] {
+    [from, to].map(|[x, y, z]| Corner { position: [x, y, z + ABOVE], color })
+}
+
+/// The travel or wipe that the nozzle is on.
+pub(crate) fn unfinished(moment: &Moment) -> Option<[Corner; 2]> {
+    let travel = moment.travel.map(|[from, to]| path(from, to, TRAVEL_COLOR));
+    travel.or_else(|| moment.wipe.map(|[from, to]| path(from, to, WIPE_COLOR)))
 }
 
 /// Triangles around the tip.

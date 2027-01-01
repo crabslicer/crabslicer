@@ -17,7 +17,7 @@ use wgpu::util::DeviceExt;
 pub use camera::Camera;
 pub use glam;
 pub use lines::{LineKind, Lines, Stroke};
-pub use print::{Moment, Print};
+pub use print::{Mark, Moment, Print};
 pub use wgpu;
 
 /// What [`View::texture`] is made of. The colors in it are ready for the screen (sRGB), though it does not say so.
@@ -27,9 +27,11 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const SAMPLES: u32 = 4;
 
 /// How many colors there are in a [`Palette`], and the first of some of them. The shader has the same numbers.
-const COLORS: usize = 24;
+const COLORS: usize = 26;
 const TRAVEL_COLOR: u32 = 16;
+const WIPE_COLOR: u32 = 17;
 const NOZZLE_COLOR: u32 = 18;
+const MARK_COLOR: u32 = 23;
 
 /// Buffers are split so that none is larger than this. A browser may allow no more than 256 MiB.
 const LARGEST_BUFFER: usize = 128 << 20;
@@ -54,13 +56,17 @@ pub struct Palette {
     /// Of slow, middling and fast lines.
     pub scale: [Color; 3],
     pub travel: Color,
-    pub retraction: Color,
+    /// Of moving back over a line with the filament pulled back.
+    pub wipe: Color,
+    /// For each [`Mark`].
+    pub marks: [Color; Mark::ALL.len()],
     /// Its tip, and the block above.
     pub nozzle: [Color; 2],
 }
 
 /// What is on the bed.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "there is one for each picture, and no list of them")]
 pub enum Shown {
     Models,
     Lines {
@@ -192,7 +198,8 @@ impl Parts {
 struct PrintParts {
     lines: Parts,
     travels: Parts,
-    retractions: Parts,
+    wipes: Parts,
+    marks: [Parts; Mark::ALL.len()],
 }
 
 pub struct View {
@@ -311,7 +318,8 @@ impl View {
         self.print = print.map(|print| PrintParts {
             lines: Parts::new(device, "printed", &print.lines.lines),
             travels: Parts::new(device, "travels", &print.travels),
-            retractions: Parts::new(device, "retractions", &print.retractions),
+            wipes: Parts::new(device, "wipes", &print.wipes),
+            marks: print.marks.each_ref().map(|marks| Parts::new(device, "marks", marks)),
         });
         self.drawn = None;
     }
@@ -343,8 +351,8 @@ impl View {
                 queue.write_buffer(line, 0, bytemuck::bytes_of(&lines::Line::from(stroke)));
             }
 
-            if let Some([from, to]) = moment.travel {
-                queue.write_buffer(travel, 0, bytemuck::bytes_of(&print::travel(from, to)));
+            if let Some(path) = print::unfinished(moment) {
+                queue.write_buffer(travel, 0, bytemuck::bytes_of(&path));
             }
         }
 
@@ -439,14 +447,18 @@ impl View {
 
         pass.set_pipeline(&self.pipelines.grid);
         print.travels.draw(pass, range(moment.travels), |pass, count| pass.draw(0..2 * count, 0..1));
+        print.wipes.draw(pass, range(moment.wipes), |pass, count| pass.draw(0..2 * count, 0..1));
 
-        if moment.travel.is_some() {
+        if moment.travel.or(moment.wipe).is_some() {
             pass.set_vertex_buffer(0, travel.slice(..));
             pass.draw(0..2, 0..1);
         }
 
         pass.set_pipeline(&self.pipelines.dots);
-        print.retractions.draw(pass, range(moment.retractions), |pass, count| pass.draw(0..6, 0..count));
+
+        for (marks, shown) in print.marks.iter().zip(moment.marks) {
+            marks.draw(pass, range(shown), |pass, count| pass.draw(0..6, 0..count));
+        }
     }
 }
 
@@ -545,9 +557,9 @@ impl Pipelines {
             attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32, 2 => Uint32],
         }];
         let dots = [wgpu::VertexBufferLayout {
-            array_stride: 12,
+            array_stride: size_of::<Corner>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
         }];
         let triangles = wgpu::PrimitiveTopology::TriangleList;
 
@@ -604,12 +616,13 @@ fn bed_buffers(device: &wgpu::Device, size: [f32; 2]) -> (wgpu::Buffer, wgpu::Bu
 }
 
 fn scene(picture: &Picture) -> Scene {
-    let Palette { backdrop, bed, grid, model, lines, scale, travel, retraction, nozzle } = picture.palette;
+    let Palette { backdrop, bed, grid, model, lines, scale, travel, wipe, marks, nozzle } = picture.palette;
     let all = backdrop.into_iter().chain([bed]).chain(grid).chain([model]).chain(lines);
     let mut colors = [[0.0; 4]; COLORS];
 
-    for (slot, [red, green, blue]) in colors.iter_mut().zip(all.chain([travel, retraction]).chain(nozzle).chain(scale))
-    {
+    let all = all.chain([travel, wipe]).chain(nozzle).chain(scale).chain(marks);
+
+    for (slot, [red, green, blue]) in colors.iter_mut().zip(all) {
         *slot = [red, green, blue, 1.0];
     }
 

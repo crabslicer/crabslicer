@@ -104,6 +104,7 @@ const PALETTE: Palette = Palette {
     lines: [[0.8; 3]; LineKind::ALL.len()],
     scale: [[0.8; 3]; 3],
     travel: [0.5; 3],
-    retraction: [0.5; 3],
+    wipe: [0.5; 3],
+    marks: [[0.5; 3]; 3],
     nozzle: [[0.5; 3]; 2],
 };

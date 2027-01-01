@@ -16,11 +16,13 @@ use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
 
 use crate::choice::{self, Choice, Choices, Profiles};
+use crate::explain::explain;
 use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
 use crate::place::{self, Placement};
 use crate::plate::{Hit, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
+use crate::reader::{Asked, Reader};
 use crate::rings::{Rings, Screen, Turning};
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
@@ -145,28 +147,17 @@ const SIMULATION: Icon = &[
     ],
     &[[10.0, 8.0], [16.0, 12.0], [10.0, 16.0], [10.0, 8.0]],
 ];
-const TRAVEL: Icon = &[
+const MARKERS: Icon = &[
     &[[4.0, 19.0], [7.0, 16.0]],
     &[[9.5, 13.5], [12.5, 10.5]],
     &[[15.0, 8.0], [20.0, 3.0]],
     &[[14.0, 3.0], [20.0, 3.0], [20.0, 9.0]],
 ];
-const RETRACTION: Icon =
-    &[&[[12.0, 21.0], [12.0, 8.0]], &[[7.0, 13.0], [12.0, 8.0], [17.0, 13.0]], &[[5.0, 4.0], [19.0, 4.0]]];
-const NOZZLE: Icon = &[
-    &[
-        [6.0, 3.0],
-        [18.0, 3.0],
-        [18.0, 10.0],
-        [14.0, 16.0],
-        [14.0, 19.0],
-        [10.0, 19.0],
-        [10.0, 16.0],
-        [6.0, 10.0],
-        [6.0, 3.0],
-    ],
-    &[[6.0, 10.0], [18.0, 10.0]],
-    &[[12.0, 21.0], [12.0, 23.0]],
+/// Lines of text.
+const FILE: Icon = &[
+    &[[6.0, 3.0], [14.0, 3.0], [19.0, 8.0], [19.0, 21.0], [6.0, 21.0], [6.0, 3.0]],
+    &[[9.0, 12.0], [16.0, 12.0]],
+    &[[9.0, 16.0], [14.0, 16.0]],
 ];
 
 const FIRST: theme::Solid =
@@ -185,7 +176,11 @@ const LAST: theme::Solid =
 const RATES: [u32; 4] = [1, 5, 20, 100];
 
 /// How high what is told about a move is, without its G-code.
-const MOVE_HEIGHT: f32 = 184.0;
+const MOVE_HEIGHT: f32 = 184.0 + SAID;
+/// Of what the line of G-code does, in words.
+const SAID: f32 = 40.0;
+/// Of the graph of speed.
+const GRAPH: f32 = 62.0;
 
 /// How wide the boxes at the right of Preview are.
 const LEGEND: f32 = 286.0;
@@ -329,6 +324,9 @@ pub struct App {
     /// Whether the box over the 3D view shows only its title, and the same for the move below it.
     is_folded: bool,
     is_move_folded: bool,
+    /// Whether the G-code is in place of the settings.
+    reads: bool,
+    reader: Reader,
 }
 
 impl App {
@@ -390,13 +388,15 @@ impl App {
             at: At::default(),
             simulating: None,
             rate: 20,
-            extras: Extras { travels: true, retractions: false, nozzle: true },
+            extras: Extras { travels: true, nozzle: true, ..Extras::default() },
             color_by: ColorBy::LineType,
             shows_shadow: true,
             shows_about: false,
             shows_help: false,
             is_folded: false,
             is_move_folded: false,
+            reads: false,
+            reader: Reader::default(),
         })
     }
 
@@ -657,6 +657,7 @@ impl App {
 
         match result {
             Ok(sliced) => {
+                self.reader.restart();
                 let layers = sliced.lines.layer_count();
                 let showed_all = self.finished.as_ref().is_none_or(|finished| self.layer >= finished.layer_tops.len());
 
@@ -707,6 +708,7 @@ impl App {
 
     fn simulate(&mut self, is_on: bool) {
         self.simulates = is_on;
+        self.reads &= is_on;
         self.playing = None;
         // Without the simulation, a layer is always whole.
         self.show_layer(self.layer.max(1));
@@ -817,8 +819,7 @@ impl App {
         });
         finished.drawn = Some(scale);
 
-        let extras =
-            if self.simulates { self.extras } else { Extras { travels: false, retractions: false, nozzle: false } };
+        let extras = if self.simulates { self.extras } else { Extras::default() };
         let pale_below = (top(self.layer) + top(self.layer.saturating_sub(1))) / 2.0;
 
         Shown::Print {
@@ -1326,14 +1327,43 @@ impl App {
                         }
 
                         if self.simulates {
-                            for (icon, name, is_shown) in [
-                                (TRAVEL, "Travel", &mut self.extras.travels),
-                                (RETRACTION, "Retractions", &mut self.extras.retractions),
-                                (NOZZLE, "Nozzle", &mut self.extras.nozzle),
-                            ] {
-                                if theme::tool(ui, look, icon, name, *is_shown, true).clicked() {
-                                    *is_shown ^= true;
+                            let Extras { travels, wipes, retractions, seams, nozzle } = &mut self.extras;
+                            let markers = theme::tool(ui, look, MARKERS, "Markers", false, true);
+                            let menu = egui::Popup::menu(&markers);
+
+                            // It stays open, to choose more than one.
+                            menu.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                // Else the empty boxes can hardly be seen.
+                                ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.0, look.dim);
+
+                                for (name, hint, is_shown) in [
+                                    ("Travel", "Moves without a line, in this layer", travels),
+                                    ("Wipes", "Goes back over a line with the filament pulled back", wipes),
+                                    (
+                                        "Retractions and restarts",
+                                        "Where the filament is pulled back, and pushed forward again",
+                                        retractions,
+                                    ),
+                                    ("Seams", "Where outer walls begin and end, in all layers so far", seams),
+                                    ("Nozzle", "", nozzle),
+                                ] {
+                                    let choice = ui.checkbox(is_shown, name);
+
+                                    if !hint.is_empty() {
+                                        choice.on_hover_text(hint);
+                                    }
                                 }
+                            });
+                        }
+
+                        let file = theme::tool(ui, look, FILE, "File", self.reads, true);
+
+                        if file.on_hover_text("Read the whole G-code, with what each line does").clicked() {
+                            self.reads ^= true;
+
+                            if self.reads && !self.simulates {
+                                self.simulate(true);
+                                self.reads = true;
                             }
                         }
                     });
@@ -1367,6 +1397,23 @@ impl App {
 
         if wanted != self.choices.chosen {
             self.choose(&wanted);
+        }
+    }
+
+    /// In place of the settings, and wider.
+    fn show_reader(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
+        let Some(finished) = &mut self.finished else { return };
+        let text = finished.text.get_or_insert_with(|| Text::new(&finished.gcode));
+        let mut asked = None;
+
+        theme::panel(ui, look, "reader", rect, vec2(12.0, 10.0), |ui| {
+            asked = self.reader.show(ui, look, (&finished.gcode, text), &finished.playback, self.at);
+        });
+
+        match asked {
+            Some(Asked::Close) => self.reads = false,
+            Some(Asked::Show(at)) => self.show_moves(at.done),
+            None => {}
         }
     }
 
@@ -1640,8 +1687,17 @@ impl App {
             (LineKind::Other, "Skirt, start and end"),
         ];
         // What is not drawn has no color.
-        let travel = (self.simulates && self.extras.travels).then_some((look.travel, vec2(14.0, 3.0)));
-        let retraction = (self.simulates && self.extras.retractions).then_some((look.error, vec2(8.0, 8.0)));
+        let extras = if self.simulates { self.extras } else { Extras::default() };
+        let path = |is_shown: bool, color| is_shown.then_some((color, vec2(14.0, 3.0)));
+        let mark = |is_shown: bool, color| is_shown.then_some((color, vec2(8.0, 8.0)));
+        let others = [
+            (path(extras.travels, look.travel), "Travel", totals.travel),
+            (path(extras.wipes, look.wipe), "Wipe", totals.wipe),
+            (mark(extras.retractions, look.error), "Retraction", totals.retraction),
+            (mark(extras.retractions, look.restart), "Restart", totals.restart),
+            (None, "Loading filament", totals.other),
+            (mark(extras.seams, look.seam), "Seam", Total::default()),
+        ];
         let mut rows: Vec<(_, &str, Total)> = Vec::new();
 
         if is_by_type {
@@ -1654,8 +1710,7 @@ impl App {
             }
         }
 
-        for (swatch, name, total) in [(travel, "Travel", totals.travel), (retraction, "Retraction", totals.retraction)]
-        {
+        for (swatch, name, total) in others {
             if swatch.is_some() || is_by_type && total.time > 0.0 {
                 rows.push((swatch, name, total));
             }
@@ -1711,7 +1766,12 @@ impl App {
 
                 for (swatch, name, total) in rows {
                     let used = if total.volume > 0.0 { filament.amount(total.volume) } else { String::new() };
-                    let row = cells(ui, [dim(used), dim(clock(total.time))], &mut |ui| {
+                    // It is only a place.
+                    let is_seam = name == "Seam";
+                    let is_none = total == Total::default();
+                    let time = if is_none { "None".into() } else { clock(total.time) };
+                    let time = if is_seam { String::new() } else { time };
+                    let row = cells(ui, [dim(used), dim(time)], &mut |ui| {
                         let (place, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
 
                         if let Some((color, size)) = swatch {
@@ -1720,6 +1780,11 @@ impl App {
 
                         ui.label(name);
                     });
+
+                    if is_none {
+                        continue;
+                    }
+
                     let part = 100.0 * total.time / all.time.max(f64::MIN_POSITIVE);
                     let length = filament.metres(total.volume);
                     let used = if total.volume > 0.0 { format!(", and {length} of filament") } else { String::new() };
@@ -1750,8 +1815,10 @@ impl App {
     }
 
     /// Of what is told about a move, without its G-code.
-    fn move_height(&self) -> f32 {
-        MOVE_HEIGHT + if is_extra(self.color_by) { 22.0 } else { 0.0 }
+    fn move_height(&self, free: f32) -> f32 {
+        // In a small window the legend needs the room of the graph.
+        let graph = if free >= 560.0 { GRAPH } else { 0.0 };
+        MOVE_HEIGHT + graph + if is_extra(self.color_by) { 22.0 } else { 0.0 }
     }
 
     /// The move that the printer is on, and its place in the G-code.
@@ -1759,10 +1826,21 @@ impl App {
         /// Below the G-code.
         const MARGIN: f32 = 10.0;
         const LINE: f32 = 17.0;
-        let most = self.move_height();
+        let least = self.move_height(0.0);
+        let has_graph = rect.height() >= least + GRAPH;
+        let most = if has_graph { least + GRAPH } else { least };
         let Some(finished) = &mut self.finished else { return };
+        let text = finished.text.get_or_insert_with(|| Text::new(&finished.gcode));
         let playback = &finished.playback;
         let step = playback.step(self.at);
+        let line = step.line as usize;
+        let raw = line.checked_sub(1).and_then(|line| text.lines(&finished.gcode, line).next());
+        let said =
+            raw.map_or("The print has not begun".into(), |raw| explain(raw, playback.deed_of_line(line).as_ref()));
+        let speed = match playback.speed_now(self.at) {
+            Some(now) => format!("{now:.0} of {:.0} mm/s", step.speed),
+            None => format!("{:.0} mm/s", step.speed),
+        };
         let layer = playback.layer(playback.layer_at(self.at));
         let [x, y, z] = playback.printer_place(playback.nozzle(self.at));
         let value = is_extra(self.color_by).then(|| playback.value_at(self.at, self.color_by)).flatten();
@@ -1771,14 +1849,9 @@ impl App {
             Some(([width, height], flow)) => (format!("{width:.2} × {height:.2} mm"), format!("{flow:.1} mm³/s")),
             None => ("None".into(), "None".into()),
         };
-        let color = match step.group() {
-            Group::Line(kind) => theme::line_color(kind),
-            Group::Travel => look.travel,
-            Group::Retraction => look.error,
-            Group::Still => look.dim,
-        };
-        // As many lines as there is room for.
-        let count = ((rect.height() - most - MARGIN) / LINE).floor().clamp(0.0, 6.0);
+        let color = group_color(look, step.group());
+        // As many lines as there is room for, unless they are beside it already.
+        let count = ((rect.height() - most - MARGIN) / LINE).floor().clamp(0.0, if self.reads { 0.0 } else { 6.0 });
         let height = if count > 0.0 { most + MARGIN + count * LINE } else { most.min(rect.height()) };
         let height = if self.is_move_folded { FOLDED } else { height };
         let rect = Rect::from_min_size(rect.min, vec2(rect.width(), height));
@@ -1795,8 +1868,18 @@ impl App {
                 return;
             }
 
+            // Room for two rows, so that nothing below moves.
+            ui.allocate_ui(vec2(ui.available_width(), SAID - 4.0), |ui| {
+                ui.set_min_height(SAID - 4.0);
+                ui.label(RichText::new(said).color(look.ink));
+            });
+
+            if has_graph {
+                show_graph(ui, look, playback, self.at);
+            }
+
             for (name, value) in [
-                ("Speed", format!("{:.0} mm/s", step.speed)),
+                ("Speed", speed),
                 ("Flow", flow),
                 ("Line", size),
                 ("Fan", format!("{} %", step.fan)),
@@ -1817,7 +1900,6 @@ impl App {
             }
 
             ui.separator();
-            let text = finished.text.get_or_insert_with(|| Text::new(&finished.gcode));
             let current = (step.line as usize).saturating_sub(1);
             let first = current.saturating_sub((count as usize / 2).min(2));
             let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), count * LINE), Sense::hover());
@@ -2066,6 +2148,7 @@ impl App {
                 &[
                     ("Space".into(), "Play or pause"),
                     ("Left and right arrow".into(), "One move back or on, in the simulation"),
+                    ("Up and down arrow".into(), "One line back or on, in the file of G-code"),
                 ],
             ),
         ];
@@ -2154,27 +2237,36 @@ impl eframe::App for App {
         // Two rows, for the layers and for the moves.
         let footer = if self.mode == Mode::Preview && self.simulates { 96.0 } else { 60.0 };
         let footer = Rect::from_min_max(pos2(inside.left(), inside.bottom() - footer), inside.max);
+        let reads = self.reads && self.mode == Mode::Preview && self.finished.is_some();
+        let side = if reads { (whole.width() * 0.42).clamp(430.0, 620.0) } else { SIDE };
         let free = Rect::from_min_max(
-            pos2(modes.right() + GAP, modes.bottom() + GAP),
+            pos2(inside.left() + side + GAP, modes.bottom() + GAP),
             pos2(inside.right(), footer.top() - GAP),
         );
 
         self.use_model_keys(&context);
-        self.show_view(ui, look, below, free);
+        // With less room, the models are kept away from the legend too.
+        let covered = if reads { LEGEND + GAP } else { 0.0 };
+        self.show_view(ui, look, below, free.with_max_x(free.right() - covered));
         self.show_bar(ui, look, bar);
         self.show_modes(ui, look, modes);
         self.show_tools(
             ui,
             look,
-            Rect::from_min_max(pos2(free.left(), modes.top()), pos2(free.right(), modes.bottom())),
+            Rect::from_min_max(pos2(modes.right() + GAP, modes.top()), pos2(free.right(), modes.bottom())),
         );
-        let settings = Rect::from_min_max(pos2(inside.left(), free.top()), pos2(modes.right(), free.bottom()));
-        self.show_settings(ui, look, settings);
+        let beside = Rect::from_min_max(pos2(inside.left(), free.top()), pos2(inside.left() + side, free.bottom()));
+
+        if reads {
+            self.show_reader(ui, look, beside);
+        } else {
+            self.show_settings(ui, look, beside);
+        }
 
         match self.mode {
             Mode::Prepare => self.show_object(ui, look, free),
             Mode::Preview => {
-                let lowest = free.bottom() - if self.simulates { self.move_height() + GAP } else { 0.0 };
+                let lowest = free.bottom() - if self.simulates { self.move_height(free.height()) + GAP } else { 0.0 };
                 let bottom = self.show_legend(ui, look, free.right_top(), lowest);
 
                 if self.simulates {
@@ -2241,6 +2333,84 @@ fn row_slider(ui: &mut Ui, look: &Look, value: usize, most: usize, name: &str) -
     slider.widget_info(|| egui::WidgetInfo::slider(true, value as f64, name));
     theme::focus_ring(ui, look, &slider);
     slider.changed().then_some(value)
+}
+
+/// The real speed around a moment. What the G-code asks for is the thin line.
+fn show_graph(ui: &mut Ui, look: &Look, playback: &Playback, at: At) {
+    /// On each side, in seconds.
+    const AROUND: f32 = 2.0;
+    /// The top of the graph is one of these, so that it does not change all the time.
+    const TOPS: [f32; 7] = [25.0, 50.0, 100.0, 200.0, 300.0, 500.0, 1000.0];
+    let (place, graph) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH - 4.0), Sense::hover());
+    let pieces = playback.graph(at, AROUND);
+    let highest = pieces.iter().flat_map(|piece| piece.points).fold(0.0_f32, |highest, [_, speed]| highest.max(speed));
+    let top = TOPS.into_iter().find(|top| *top >= highest).unwrap_or(highest);
+    let plot = Rect::from_min_max(place.min + vec2(0.0, 2.0), place.max - vec2(0.0, 2.0));
+    let painter = ui.painter().with_clip_rect(plot.intersect(ui.clip_rect()));
+    let to_screen = |[time, speed]: [f32; 2]| {
+        pos2(
+            plot.center().x + time.clamp(-AROUND, AROUND) / AROUND * plot.width() / 2.0,
+            plot.bottom() - 1.0 - speed.min(top) / top * (plot.height() - 16.0),
+        )
+    };
+    painter.rect_filled(plot, 4.0, look.field);
+
+    for piece in &pieces {
+        let color = group_color(look, piece.group);
+
+        for points in piece.points.windows(2) {
+            let (from, to) = (cut(points, -AROUND), cut(points, AROUND));
+
+            if points[1][0] < -AROUND || points[0][0] > AROUND {
+                continue;
+            }
+
+            let from = if points[0][0] < -AROUND { from } else { points[0] };
+            let to = if points[1][0] > AROUND { to } else { points[1] };
+            let [from, to] = [from, to].map(to_screen);
+
+            if to.x > from.x {
+                let floor = plot.bottom() - 1.0;
+                let corners = vec![from, to, pos2(to.x, floor), pos2(from.x, floor)];
+                painter.add(egui::Shape::convex_polygon(corners, color.gamma_multiply(0.35), egui::Stroke::NONE));
+            }
+
+            painter.line_segment([from, to], egui::Stroke::new(1.5, color));
+        }
+
+        let [start, end] = [piece.points[0][0], piece.points[5][0]].map(|time| to_screen([time, piece.wanted]));
+
+        if end.x > start.x && piece.wanted > 0.0 {
+            painter.line_segment([start, end], egui::Stroke::new(1.0, look.dim.gamma_multiply(0.7)));
+        }
+    }
+
+    let now = to_screen([0.0, 0.0]).x;
+    painter.line_segment([pos2(now, plot.top()), pos2(now, plot.bottom())], egui::Stroke::new(1.5, look.accent));
+    let font = FontId::proportional(11.0);
+    painter.text(plot.min + vec2(5.0, 2.0), Align2::LEFT_TOP, format!("{top:.0} mm/s"), font, look.ink);
+    graph.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Real speed around this moment"));
+    graph.on_hover_text(format!(
+        "The real speed, from {AROUND} s before this moment to {AROUND} s after. The thin line is the speed in the G-code."
+    ));
+}
+
+/// Where a line between two points of time and speed is at a time.
+fn cut(points: &[[f32; 2]], time: f32) -> [f32; 2] {
+    let ([from, low], [to, high]) = (points[0], points[1]);
+    let part = if to > from { ((time - from) / (to - from)).clamp(0.0, 1.0) } else { 0.0 };
+    [time, low + (high - low) * part]
+}
+
+fn group_color(look: &Look, group: Group) -> Color32 {
+    match group {
+        Group::Line(kind) => theme::line_color(kind),
+        Group::Travel => look.travel,
+        Group::Wipe => look.wipe,
+        Group::Retraction => look.error,
+        Group::Restart => look.restart,
+        Group::Still => look.dim,
+    }
 }
 
 /// The colors of the values, and what they stand for.
@@ -2431,7 +2601,7 @@ fn show_row(ui: &mut Ui, look: &Look, row: &Row, profile: &Settings, changes: &m
 }
 
 /// With a space between every three digits.
-fn thousands(number: usize) -> String {
+pub fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
 

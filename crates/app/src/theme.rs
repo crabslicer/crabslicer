@@ -29,6 +29,10 @@ pub struct Look {
     pub grid: [Color32; 3],
     pub model: Color32,
     pub travel: Color32,
+    pub wipe: Color32,
+    /// Where the filament is pushed forward again. Where it is pulled back, it is `error`.
+    pub restart: Color32,
+    pub seam: Color32,
 }
 
 const DARK: Look = Look {
@@ -54,6 +58,9 @@ const DARK: Look = Look {
     ],
     model: Color32::from_rgb(0xa8, 0xb6, 0xcd),
     travel: Color32::from_rgb(0x6c, 0xb6, 0xff),
+    wipe: Color32::from_rgb(0x5f, 0xe0, 0xd0),
+    restart: Color32::from_rgb(0x8c, 0xe0, 0x7a),
+    seam: Color32::from_rgb(0xd9, 0x4c, 0xf5),
 };
 
 const LIGHT: Look = Look {
@@ -79,6 +86,9 @@ const LIGHT: Look = Look {
     ],
     model: Color32::from_rgb(0x92, 0xa6, 0xc4),
     travel: Color32::from_rgb(0x1f, 0x6f, 0xb5),
+    wipe: Color32::from_rgb(0x0b, 0x80, 0x74),
+    restart: Color32::from_rgb(0x2b, 0x80, 0x2b),
+    seam: Color32::from_rgb(0xb0, 0x1c, 0xd0),
 };
 
 /// Of the lines, by their kind.
@@ -125,7 +135,8 @@ impl Look {
             lines: LINES.map(screen),
             scale: SCALE.map(screen),
             travel: screen(self.travel),
-            retraction: screen(self.error),
+            wipe: screen(self.wipe),
+            marks: [self.error, self.restart, self.seam].map(screen),
             nozzle: NOZZLE.map(screen),
         }
     }
