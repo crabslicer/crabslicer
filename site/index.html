@@ -94,6 +94,10 @@
               <h3>Know the licence</h3>
               <p>CrabSlicer is under AGPL-3.0. If you share an app built on it, or offer one over a network, plan to offer that app’s source too.</p>
             </div>
+            <div>
+              <h3>Not writing Rust?</h3>
+              <p>A slicing service, and an MCP server for AI assistants, are planned.</p>
+            </div>
           </div>
           <div class="code">
             <p class="small">From a mesh to G&#8209;code</p>
@@ -119,16 +123,6 @@ let gcode = make_gcode(
             <p class="small"><a href="https://github.com/crabslicer/crabslicer#quickstart">Start with the Rust quickstart</a></p>
           </div>
         </div>
-        <div class="columns more">
-          <div>
-            <h3>Showing the models too?</h3>
-            <p><a href="https://crabslicer.github.io/crabmesh/">CrabMesh</a>, our sister project, converts STL, OBJ and 3MF to small GLB files for the web, and makes thumbnails of them.</p>
-          </div>
-          <div>
-            <h3>Not writing Rust?</h3>
-            <p>A slicing service, and an MCP server for AI assistants, are planned.</p>
-          </div>
-        </div>
       </section>
 
       <section class="orange">
@@ -152,7 +146,7 @@ let gcode = make_gcode(
               <h3>Works today</h3>
               <ul>
                 <li>STL and OBJ files, several models on the bed</li>
-                <li>Walls, solid layers and nine infill patterns</li>
+                <li>Classic and Arachne walls, solid layers and nine infill patterns</li>
                 <li>G&#8209;code for Marlin, Klipper, RepRapFirmware and Repetier</li>
                 <li>OrcaSlicer’s profiles and print times</li>
                 <li>The G&#8209;code played move by move, and explained line by line</li>
@@ -162,7 +156,7 @@ let gcode = make_gcode(
               <h3>Not yet</h3>
               <ul>
                 <li>Supports and brims</li>
-                <li>Arachne walls, and lines in thin walls and gaps</li>
+                <li>Lines in the gaps of classic walls and solid areas</li>
                 <li>Multi-material, and Bambu Lab’s profiles</li>
                 <li>OrcaSlicer’s project files, and profiles of your own</li>
               </ul>
@@ -183,7 +177,6 @@ let gcode = make_gcode(
     <footer>
       <div class="wrap">
         <p>Free and open source under AGPL-3.0. What you slice stays yours.</p>
-        <p>Sister projects: CrabMesh and CrabPrint. <a href="ecosystem/">See what each one does</a>.</p>
         <p>Built on the work of Slic3r, PrusaSlicer, Bambu Studio and OrcaSlicer. CrabSlicer is independent, and not made or endorsed by the OrcaSlicer project.</p>
       </div>
     </footer>
