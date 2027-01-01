@@ -123,6 +123,7 @@
     "detect_thin_wall": "0",
     "gap_infill_speed": "0",
     "brim_type": "no_brim",
+    "brim_width": "5",
     "seam_position": "back",
     "enable_overhang_speed": "0"
   },
@@ -137,6 +138,7 @@
     "detect_thin_wall": "0",
     "gap_infill_speed": "0",
     "brim_type": "no_brim",
+    "brim_width": "5",
     "seam_position": "back",
     "enable_overhang_speed": "0"
   },
@@ -151,6 +153,7 @@
     "detect_thin_wall": "0",
     "gap_infill_speed": "0",
     "brim_type": "no_brim",
+    "brim_width": "5",
     "seam_position": "back",
     "enable_overhang_speed": "0"
   },

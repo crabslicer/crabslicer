@@ -141,7 +141,7 @@ int main(int argc, char **argv)
         for (size_t i = 2; i < vertices.size(); i += 3)
             top = std::max(top, double(vertices[i]));
 
-        print_gcode(layers, layers_of_model(heights, top), settings, "=== part ===\n");
+        print_gcode(layers, layers_of_model(heights, top), settings, top, "=== part ===\n");
 
         return 0;
     }

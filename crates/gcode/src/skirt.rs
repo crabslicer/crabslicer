@@ -28,7 +28,14 @@ pub struct SkirtLines {
     pub outline: Vec<Point>,
 }
 
-pub fn make_skirt(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Scale) -> Result<SkirtLines, ClipError> {
+/// `brims` are the corners of those, which it goes around too.
+pub fn make_skirt(
+    solids: &[Solid],
+    brims: impl IntoIterator<Item = Point>,
+    flow: &Flow,
+    params: &GcodeParams,
+    scale: Scale,
+) -> Result<SkirtLines, ClipError> {
     let skirt = &params.skirt;
 
     if skirt.loops == 0 || skirt.height == 0 {
@@ -36,7 +43,7 @@ pub fn make_skirt(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Sc
     }
 
     let corners = solids.iter().flat_map(|solid| solid.corners(skirt.height as usize, params.position));
-    let hull = convex_hull(corners.collect());
+    let hull = convex_hull(corners.chain(brims).collect());
 
     if hull.points.len() < 3 {
         return Ok(SkirtLines::default());
@@ -165,7 +172,14 @@ mod tests {
             params.skirt.least_filament = least_filament;
 
             make_skirt(
-                &[Solid { layers: &layers, heights: &heights, copies: &[Point::default()] }],
+                &[Solid {
+                    layers: &layers,
+                    heights: &heights,
+                    model_height: 0.2,
+                    has_lines_on_bed: true,
+                    copies: &[Point::default()],
+                }],
+                [],
                 &flow,
                 &params,
                 scale,

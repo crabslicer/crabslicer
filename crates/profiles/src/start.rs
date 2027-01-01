@@ -28,10 +28,10 @@ pub struct PrintFacts {
     /// Of the highest model.
     pub height: f64,
 
-    /// The hull around all that the first layer has, also the skirt.
+    /// The hull around all that the first layer has, also the skirt and the brims.
     pub first_layer_outline: Vec<[f64; 2]>,
 
-    /// The middle of the first layer of the models themselves.
+    /// The middle of the first layer of the models and their brims, without the skirt.
     pub center: [f64; 2],
 
     /// In mm².

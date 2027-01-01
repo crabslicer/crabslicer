@@ -128,8 +128,12 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
         count => plan.layer_heights(heights.top(count - 1)),
     };
 
-    let made: Vec<MadePart> =
-        parts.iter().map(|part| MadePart::new(&layers, heights_of(part), part, &print)).collect::<Result<_, _>>()?;
+    let model_height = |part: &Part| (part.layers.len() == layers.len()).then(|| (high - low).into());
+
+    let made: Vec<MadePart> = parts
+        .iter()
+        .map(|part| MadePart::new(&layers, heights_of(part), model_height(part), part, &print))
+        .collect::<Result<_, _>>()?;
 
     let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();

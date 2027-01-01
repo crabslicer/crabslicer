@@ -6,12 +6,14 @@
 use std::f64::consts::PI;
 use std::fmt::Write;
 
-use crabslicer_geometry::{Bounds, Point, Region, Scale, path_length, simplify_path};
+use crabslicer_clipper::{FillRule, Operation, clip};
+use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, path_length, simplify_path};
 use crabslicer_slicing::LayerHeights;
 use crabslicer_toolpaths::{
     Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_round_trip, order_with_least_travel,
 };
 
+use crate::brim::{Brims, make_brims};
 use crate::cooling::{
     Cooler, INTERNAL_BRIDGE_END, INTERNAL_BRIDGE_START, LINE_END, OUTER_WALL, OVERHANG_END, OVERHANG_START, SET_SPEED,
     WIPE,
@@ -20,7 +22,7 @@ use crate::format::general;
 use crate::lines::{Line, Loop, Role, shorten};
 use crate::outline_tree::OutlineTree;
 use crate::overhangs::{Step, cut_at_overhangs};
-use crate::params::{Flavor, GcodeParams};
+use crate::params::{BrimKind, Flavor, GcodeParams};
 use crate::seams::{LayerInput, Seams};
 use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
 use crate::writer::{EPSILON, Writer, additional_fan_command, exhaust_fan_command, fan_command};
@@ -63,6 +65,13 @@ pub struct Solid<'a> {
     /// The solid regions of each layer, from the lowest up.
     pub layers: &'a [Vec<Region>],
     pub heights: &'a LayerHeights,
+
+    /// Of the model itself, in millimetres, which may end a little below or above its last layer.
+    pub model_height: f64,
+
+    /// Whether any line of it is on the bed, as [`starts_with_lines`] tells. Without, how well the filament holds on
+    /// makes no difference to an automatic brim.
+    pub has_lines_on_bed: bool,
 
     /// Where the origin of each copy is, counted from [`GcodeParams::position`].
     pub copies: &'a [Point],
@@ -135,9 +144,12 @@ pub fn make_gcode(
     let tops = layer_tops(&solids);
     let count = tops.len();
 
+    let brim_flow = brim_flow(print, params)?;
+    let brims = make_brims(&solids, &brim_flow, params, print.scale)?;
+
     let skirt_width = skirt_width(print, params);
     let skirt_flow = Flow::new(skirt_width, print.first_layer_height as f32)?;
-    let SkirtLines { loops: skirt, .. } = make_skirt(&solids, &skirt_flow, params, print.scale)?;
+    let SkirtLines { loops: skirt, .. } = make_skirt(&solids, brims.corners(), &skirt_flow, params, print.scale)?;
 
     let mut printer = Printer::new(print.scale, params, custom);
     let start = printer.start();
@@ -150,7 +162,8 @@ pub fn make_gcode(
 
         let skirt = if number < params.skirt.height as usize { &skirt[..] } else { &[] };
         let range = [if number == 0 { 0.0 } else { tops[number - 1] }, tops[number]];
-        texts.push(printer.print_layer(number, range, &objects, skirt, skirt_width)?);
+        let brims = (number == 0).then_some((&brims, &brim_flow));
+        texts.push(printer.print_layer(number, range, &objects, (skirt, skirt_width), brims)?);
     }
 
     Ok(Gcode { start, layers: texts, end: printer.end() })
@@ -173,24 +186,81 @@ fn skirt_width(print: &InfillParams, params: &GcodeParams) -> f32 {
     width.map_or(Flow::usual_width(print.nozzle_diameter), |width| width as f32)
 }
 
-/// The corners of what is printed on the bed, the skirt included, counter-clockwise and without dents. Some printers
-/// measure their bed only there.
-pub fn first_layer_outline(
+/// Of the lines of all brims.
+fn brim_flow(print: &InfillParams, params: &GcodeParams) -> Result<Flow, GcodeError> {
+    let width = print.widths.first_layer.or(params.brim.line_width);
+    let width = width.map_or(Flow::usual_width(print.nozzle_diameter), |width| width as f32);
+
+    Ok(Flow::new(width, print.first_layer_height as f32)?)
+}
+
+/// Whether the first layer has any line. Where it is thinner than one, it has none.
+pub fn starts_with_lines(walls: &[LayerWalls], infill: &[Vec<Infill>]) -> bool {
+    let has_walls = walls.first().is_some_and(|layer| layer.islands.iter().any(|island| !island.is_empty()));
+
+    has_walls || infill.first().is_some_and(|fills| fills.iter().any(|fill| !fill.paths.is_empty()))
+}
+
+/// Where the first layer is on the bed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FirstLayer {
+    /// The corners of all that is printed, brims and the skirt included, counter-clockwise and without dents. Some
+    /// printers measure their bed only there.
+    pub outline: Vec<Point>,
+
+    /// Around the models and their brims, without the skirt.
+    pub bounds: Option<Bounds>,
+}
+
+pub fn measure_first_layer(
     solids: &[Solid],
     print: &InfillParams,
     params: &GcodeParams,
-) -> Result<Vec<Point>, GcodeError> {
+) -> Result<FirstLayer, GcodeError> {
     print.check()?;
     params.check()?;
 
+    let brims = make_brims(solids, &brim_flow(print, params)?, params, print.scale)?;
     let flow = Flow::new(skirt_width(print, params), print.first_layer_height as f32)?;
-    let skirt = make_skirt(solids, &flow, params, print.scale)?;
+    let skirt = make_skirt(solids, brims.corners(), &flow, params, print.scale)?;
+    let of_models = || solids.iter().flat_map(|solid| solid.corners(1, params.position));
+    let bounds = Bounds::of(of_models().chain(brims.corners()));
+    let mut corners = skirt.outline;
 
-    if !skirt.outline.is_empty() {
-        return Ok(convex_hull(skirt.outline).points);
+    if params.brim.kind != BrimKind::None {
+        corners.extend(around_brims(solids, &brims, params, print.scale)?);
     }
 
-    Ok(convex_hull(solids.iter().flat_map(|solid| solid.corners(1, params.position)).collect()).points)
+    if corners.is_empty() {
+        corners.extend(of_models());
+    }
+
+    Ok(FirstLayer { outline: convex_hull(corners).points, bounds })
+}
+
+/// The corners of the first layer of the models and of their brims.
+fn around_brims(solids: &[Solid], brims: &Brims, params: &GcodeParams, scale: Scale) -> Result<Vec<Point>, GcodeError> {
+    /// In millimetres.
+    const TOLERANCE: f64 = 0.0125;
+
+    let mut outlines: Vec<Polygon> =
+        brims.areas.iter().flat_map(Region::polygons).map(|ring| ring.simplified(scale.scaled(TOLERANCE))).collect();
+
+    for solid in solids {
+        for copy in solid.copies {
+            let (x, y) = (params.position.x + copy.x, params.position.y + copy.y);
+
+            outlines.extend(solid.layers.iter().take(1).flatten().map(|region| {
+                let points = region.outline.points.iter().map(|point| Point::new(point.x + x, point.y + y));
+
+                Polygon::new(points.collect())
+            }));
+        }
+    }
+
+    let all = clip(Operation::Union, &outlines, [], FillRule::NonZero)?;
+
+    Ok(all.into_iter().flat_map(|outline| outline.points).collect())
 }
 
 impl<'a> Ready<'a> {
@@ -308,7 +378,7 @@ fn on_grid(point: Point, scale: Scale) -> Point {
     Point::new(round(point.x), round(point.y))
 }
 
-fn center_of_mass(points: &[Point]) -> Point {
+pub(crate) fn center_of_mass(points: &[Point]) -> Point {
     let mut area = 0.0;
     let mut sum = [0.0; 2];
 
@@ -514,8 +584,8 @@ impl<'a> Printer<'a> {
         number: usize,
         range: [f64; 2],
         objects: &[Ready],
-        skirt: &[Vec<Point>],
-        skirt_width: f32,
+        (skirt, skirt_width): (&[Vec<Point>], f32),
+        brims: Option<(&Brims, &Flow)>,
     ) -> Result<String, GcodeError> {
         let [bottom, top] = range;
 
@@ -541,16 +611,26 @@ impl<'a> Printer<'a> {
         let mut copies = Vec::new();
 
         for (index, object, islands) in &here {
-            for copy in object.solid.copies {
+            for (number_of_copy, copy) in object.solid.copies.iter().enumerate() {
                 let origin = Point::new(position.x + copy.x, position.y + copy.y);
-                owners.push((*index, *object));
+                owners.push((*index, *object, number_of_copy));
                 copies.push((&islands[..], &object.solid.layers[number][..], origin));
             }
         }
 
+        let mut is_brim_done = vec![false; brims.map_or(0, |(brims, _)| brims.loops.len())];
+
         for visit in plan_visits(&copies, self.scale) {
             let (islands, regions, origin) = copies[visit.copy];
-            let (index, object) = owners[visit.copy];
+            let (index, object, copy) = owners[visit.copy];
+
+            if let Some((brims, flow)) = brims
+                && let Some(brim) = brims.of_copies.get(index).and_then(|copies| copies[copy])
+                && !std::mem::replace(&mut is_brim_done[brim], true)
+            {
+                self.print_brim(&brims.loops[brim], flow);
+            }
+
             self.set_origin(origin);
 
             let order = if visit.islands.is_empty() { self.order_islands(islands, regions) } else { visit.islands };
@@ -693,6 +773,20 @@ impl<'a> Printer<'a> {
         }
 
         Ok(())
+    }
+
+    fn print_brim(&mut self, loops: &[Vec<Point>], flow: &Flow) {
+        self.set_origin(Point::default());
+
+        for points in loops {
+            let line = Line::new(Role::Brim, points.clone(), flow);
+            // OrcaSlicer keeps it with less precision than that of other lines.
+            let lines = vec![Line { volume: f64::from(line.volume as f32), ..line }];
+            let mut ring = Loop { lines, is_closed: true, is_hole: false, is_outermost: false };
+
+            ring.open_near(self.place(), false, self.scale);
+            self.print_loop(&ring, None);
+        }
     }
 
     /// The end of the last line. At first the head is taken to be at the corner of the bed.
@@ -913,6 +1007,7 @@ impl<'a> Printer<'a> {
             Role::Top => volume *= ratios.top,
             Role::Bottom => volume *= ratios.bottom,
             Role::InternalBridge => volume *= ratios.internal_bridge,
+            Role::Brim => volume *= self.params.brim.flow_ratio,
             _ => {}
         }
 
@@ -926,7 +1021,7 @@ impl<'a> Printer<'a> {
                 _ => {}
             }
 
-            if self.layer == 0 && line.role != Role::Skirt {
+            if self.layer == 0 && !matches!(line.role, Role::Skirt | Role::Brim) {
                 volume *= others.first_layer;
             }
         }
@@ -994,7 +1089,7 @@ impl<'a> Printer<'a> {
             Role::OuterWall => all.outer_wall,
             Role::InnerWall => all.inner_wall,
             Role::Top if all.top > 0.0 => all.top,
-            Role::OverhangWall | Role::Skirt => 0.0,
+            Role::OverhangWall | Role::Skirt | Role::Brim => 0.0,
             _ => all.infill,
         };
 
@@ -1005,7 +1100,8 @@ impl<'a> Printer<'a> {
     fn speed_of(&self, role: Role, speed: Option<f64>, volume: f64) -> f64 {
         let speeds = &self.params.speeds;
         let max_volume = self.params.filament.max_volume;
-        let first = if role.is_wall() { speeds.first_layer } else { speeds.first_layer_infill };
+        let is_as_walls = role.is_wall() || role == Role::Brim;
+        let first = if is_as_walls { speeds.first_layer } else { speeds.first_layer_infill };
 
         let mut speed = speed.unwrap_or(match role {
             Role::InnerWall => speeds.inner_wall,
@@ -1017,6 +1113,7 @@ impl<'a> Printer<'a> {
             Role::Top => speeds.top,
             Role::Bottom => speeds.first_layer_infill,
             Role::Skirt => speeds.skirt,
+            Role::Brim => speeds.first_layer,
         });
 
         if speed == 0.0 {

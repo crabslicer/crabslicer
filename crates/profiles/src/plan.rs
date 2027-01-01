@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.5.5: PrintRegion.cpp (flow), LayerRegion.cpp (bridging_flow), Flow.cpp,
+// Ported from OrcaSlicer 2.5.5: MaterialType.cpp, Model.cpp (setPrintSpeedTable), PrintRegion.cpp (flow), LayerRegion.cpp (bridging_flow), Flow.cpp,
 // GCodeWriter.cpp (apply_print_config), Slicing.cpp (min_layer_height_from_nozzle), GCode.cpp
 
 //! From the settings of a profile to what each step of slicing wants to know.
 
 use crabslicer_gcode::{
-    Accelerations, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits,
-    OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures, first_layer_outline, layer_tops,
+    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams,
+    Jerks, LiftKind, MachineLimits, OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures,
+    layer_tops, measure_first_layer,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
@@ -121,15 +122,13 @@ impl Plan {
 
     /// What the profile's G-code may ask about a print. `name` is that of the first model.
     pub fn facts(&self, name: &str, time: LocalTime, solids: &[Solid]) -> Result<PrintFacts, ProfileError> {
-        let outline = first_layer_outline(solids, &self.infill, &self.gcode)
+        let first_layer = measure_first_layer(solids, &self.infill, &self.gcode)
             .map_err(|error| ProfileError::new("skirt_loops", error.to_string()))?;
 
         let mm = self.infill.scale.mm_per_unit();
         let on_bed = |point: Point| [point.x as f64 * mm, point.y as f64 * mm];
-        let first = solids.iter().flat_map(|solid| solid.corners(1, Point::default()));
-        let Bounds { min, max } = Bounds::of(first).unwrap_or_default();
+        let Bounds { min, max } = first_layer.bounds.unwrap_or_default();
         let ([left, front], [right, back]) = (on_bed(min), on_bed(max));
-        let position = on_bed(self.gcode.position);
 
         let area = |solid: &Solid| {
             let first = solid.layers.first().into_iter().flatten();
@@ -142,15 +141,18 @@ impl Plan {
             count: solids.iter().map(|solid| solid.copies.len()).sum(),
             layer_tops: layer_tops(solids),
             height: solids.iter().filter_map(|solid| solid.heights.tops().last().copied()).fold(0.0, f64::max),
-            first_layer_outline: outline.into_iter().map(on_bed).collect(),
-            center: [(left + right) / 2.0 + position[0], (front + back) / 2.0 + position[1]],
+            first_layer_outline: first_layer.outline.into_iter().map(on_bed).collect(),
+            center: [(left + right) / 2.0, (front + back) / 2.0],
             first_layer_area: solids.iter().map(area).sum::<f64>() * mm * mm,
             time,
         })
     }
 
-    /// Whether all of the print, with its skirt, is where the printer can print.
+    /// Whether all of the print, with its skirt and its brim, is where the printer can print.
     pub fn check_place(&self, facts: &PrintFacts, solids: &[Solid]) -> Result<(), ProfileError> {
+        /// In units. A brim is cut off at the edge of the bed, and lies on it but for rounding.
+        const SLACK: i64 = 10_000;
+
         let scale = Scale::default();
         let area = |key: &str| Polygon::new(self.settings.corners(key));
         let (bed, excluded) = (area("printable_area"), area("bed_exclude_area"));
@@ -163,15 +165,21 @@ impl Plan {
         }
 
         let of_layers = solids.iter().flat_map(|solid| solid.corners(usize::MAX, self.gcode.position));
-        let of_skirt = facts.first_layer_outline.iter();
-        let of_skirt = of_skirt.map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64));
+        let of_first = facts.first_layer_outline.iter();
+        let of_first = of_first.map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64));
 
-        for point in of_layers.chain(of_skirt) {
-            if !bed.contains(point) {
+        let around = |point: Point| {
+            let sides = [-SLACK, 0, SLACK];
+
+            sides.into_iter().flat_map(move |x| sides.map(|y| Point::new(point.x + x, point.y + y)))
+        };
+
+        for point in of_layers.chain(of_first) {
+            if !around(point).any(|point| bed.contains(point)) {
                 return Err(ProfileError::new("printable_area", "the print does not fit on the bed"));
             }
 
-            if excluded.contains(point) {
+            if around(point).all(|point| excluded.contains(point)) {
                 let problem = "the print would be on a part of the bed that the printer needs for itself";
 
                 return Err(ProfileError::new("bed_exclude_area", problem));
@@ -242,6 +250,12 @@ impl Plan {
     }
 }
 
+fn corners_in_units(corners: &[[f64; 2]]) -> Vec<Point> {
+    let scale = Scale::default();
+
+    corners.iter().map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64)).collect()
+}
+
 const MOST_USED: &str = "most_used_physical_extruder_id";
 
 impl Settings {
@@ -268,10 +282,7 @@ impl Settings {
 
     /// The corners of a part of the bed, in units.
     fn corners(&self, key: &str) -> Vec<Point> {
-        let scale = Scale::default();
-        let corner = |[x, y]: [f64; 2]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64);
-
-        self.points(key).into_iter().map(corner).collect()
+        corners_in_units(&self.points(key))
     }
 
     fn count_of(&self, key: &str) -> u32 {
@@ -538,6 +549,7 @@ impl Settings {
                 least_filament: number("min_skirt_length"),
                 width: (line_width > 0.0).then(|| self.amount_of("line_width", least.into())),
             },
+            brim: self.brim(),
             temperatures: Temperatures {
                 first_layer_nozzle: self.count_of("nozzle_temperature_initial_layer"),
                 nozzle: self.count_of("nozzle_temperature"),
@@ -558,6 +570,81 @@ impl Settings {
             is_filament_absolute: !self.is("use_relative_e_distances"),
             survives_power_loss: survives,
         })
+    }
+
+    fn brim(&self) -> Brim {
+        let number = |key: &str| self.number(key, 0);
+        let width = number("brim_width");
+
+        let kind = match self.choice("brim_type") {
+            "auto_brim" => BrimKind::Auto(self.auto_brim()),
+            _ if width <= 0.0 => BrimKind::None,
+
+            // Only a belt has a leading edge.
+            "outer_only" | "leading_edge_only" => BrimKind::Outside,
+            "inner_only" => BrimKind::Inside,
+            "outer_and_inner" => BrimKind::Both,
+            "brim_ears" => BrimKind::Ears(BrimEars {
+                widest_corner: number("brim_ears_max_angle"),
+                detail: number("brim_ears_detection_length"),
+                is_only_outside: self.is("brim_ears_outer_only"),
+            }),
+            _ => BrimKind::None,
+        };
+
+        let of_nozzle = |key: &str| (number(key) > 0.0).then(|| self.amount_of(key, self.nozzle().into()));
+
+        // Of a printer with more than one nozzle, where the first one can print.
+        let (bed, left_out) = match self.item("extruder_printable_area", 0) {
+            Some(Item::Points(corners)) if !corners.is_empty() => (corners_in_units(corners), Vec::new()),
+            _ => {
+                let excluded = self.corners("bed_exclude_area");
+                let rectangles = excluded.as_chunks::<4>().0.iter().map(|corners| Polygon::new(corners.to_vec()));
+                let mut bed = Polygon::new(self.corners("printable_area"));
+                bed.make_counter_clockwise();
+
+                (bed.points, rectangles.collect())
+            }
+        };
+
+        Brim {
+            kind,
+            width,
+            gap: number("brim_object_gap"),
+            is_combined: self.is("combine_brims"),
+            flow_ratio: number("brim_flow_ratio"),
+            line_width: of_nozzle("inner_wall_line_width").or_else(|| of_nozzle("line_width")),
+            resolution: number("resolution"),
+            bed: Polygon::new(bed),
+            left_out,
+        }
+    }
+
+    fn auto_brim(&self) -> AutoBrim {
+        let speeds = [
+            "inner_wall_speed",
+            "outer_wall_speed",
+            "sparse_infill_speed",
+            "internal_solid_infill_speed",
+            "top_surface_speed",
+            "support_speed",
+        ];
+
+        let (adhesion, thermal_length) = match self.text("filament_type") {
+            "FLEX" | "TPS" | "TPU" => (0.5, 1000.0),
+            "PCTG" => (2.0, 200.0),
+            "PET" | "PET-CF" | "PET-GF" | "PETG" => (2.0, 100.0),
+            "ABS" | "ABS-CF" | "ABS-GF" | "ASA" | "ASA-CF" | "ASA-GF" | "ASA-AERO" | "PA" | "PA-CF" | "PA-GF"
+            | "PA6" | "PA6-CF" | "PA6-GF" | "PA11" | "PA11-CF" | "PA11-GF" | "PA12" | "PA12-CF" | "PA12-GF"
+            | "PETG-CF" | "PETG-GF" => (1.0, 100.0),
+            "PC" | "PC-PBT" => (1.0, 40.0),
+            "PC-ABS" | "PC-CF" => (1.0, 80.0),
+            _ => (1.0, 200.0),
+        };
+
+        let speed = speeds.into_iter().map(|key| self.number(key, 0)).fold(0.0, f64::max);
+
+        AutoBrim { adhesion, thermal_length, speed }
     }
 
     fn speeds(&self) -> Speeds {

@@ -13,6 +13,7 @@ std::vector<double> layers_of_model(const std::vector<float> &middles, double mo
 
 // Runs OrcaSlicer's own exporter on the layers of an object with one region, and prints for each layer the heading and
 // its G-code. What comes before the first layer and after the last one is printed with those. The numbers are those of
-// the infill, and then those that the conformance tool's gcode_numbers() gives. The heights are as for make_filled_print().
+// the infill, and then those that the conformance tool's gcode_numbers() gives. The heights are as for make_filled_print(), and
+// the model may end a little above or below the last of them.
 void print_gcode(const std::vector<Slic3r::ExPolygons> &layers, const std::vector<double> &heights,
-                 const std::vector<double> &numbers, const char *heading);
+                 const std::vector<double> &numbers, double model_height, const char *heading);

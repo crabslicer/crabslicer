@@ -136,7 +136,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
 
             let parts: Vec<MadePart> = parts
                 .iter()
-                .map(|part| MadePart::new(&layers, even_heights(&print.infill, part.layers.len()), part, print))
+                .map(|part| MadePart::new(&layers, even_heights(&print.infill, part.layers.len()), None, part, print))
                 .collect::<Result<_, _>>()?;
 
             let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();

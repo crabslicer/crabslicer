@@ -140,6 +140,16 @@ const SOLID: &[Name] = &[
 
 const WALLS: &[Name] = &[("Arachne", "arachne"), ("Classic", "classic")];
 
+const BRIMS: &[Name] = &[
+    ("Automatic", "auto_brim"),
+    ("None", "no_brim"),
+    ("Outside", "outer_only"),
+    ("Inside holes", "inner_only"),
+    ("Outside and inside holes", "outer_and_inner"),
+    ("At corners", "brim_ears"),
+    ("At the leading edge", "leading_edge_only"),
+];
+
 const fn height(key: &'static str) -> Field {
     Field::Number { key, least: 0.04, most: 1.0, decimals: 2, unit: " mm" }
 }
@@ -185,7 +195,9 @@ pub const ROWS: &[Row] = &[
     row(Tab::Support, "Support", "Enable support", Field::NotYet),
     row(Tab::Support, "Raft", "Raft layers", Field::NotYet),
     row(Tab::Others, "Bed adhesion", "Skirt loops", count("skirt_loops", 0.0)),
-    row(Tab::Others, "Bed adhesion", "Brim", Field::NotYet),
+    row(Tab::Others, "Bed adhesion", "Brim", Field::Choice { key: "brim_type", names: BRIMS }),
+    row(Tab::Others, "Bed adhesion", "Brim width", Field::Number { key: "brim_width", least: 0.0, most: 100.0, decimals: 1, unit: " mm" }),
+    row(Tab::Others, "Bed adhesion", "Gap between brim and model", Field::Number { key: "brim_object_gap", least: 0.0, most: 2.0, decimals: 2, unit: " mm" }),
     row(Tab::Others, "Special mode", "Spiral vase", Field::NotYet),
 ];
 

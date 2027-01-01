@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crabslicer_gcode::{Solid, make_gcode};
+use crabslicer_gcode::{Solid, make_gcode, starts_with_lines};
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
@@ -152,6 +152,9 @@ struct Made {
     walls: Vec<LayerWalls>,
     infill: Vec<Vec<Infill>>,
 
+    /// In millimetres.
+    model_height: f64,
+
     /// As the engine counts.
     copies: Vec<Point>,
 }
@@ -189,11 +192,17 @@ impl Made {
         let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
         let copies = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
 
-        Ok(Self { layers, heights, walls, infill, copies })
+        Ok(Self { layers, heights, walls, infill, model_height: height, copies })
     }
 
     fn solid(&self) -> Solid<'_> {
-        Solid { layers: &self.layers, heights: &self.heights, copies: &self.copies }
+        Solid {
+            layers: &self.layers,
+            heights: &self.heights,
+            model_height: self.model_height,
+            has_lines_on_bed: starts_with_lines(&self.walls, &self.infill),
+            copies: &self.copies,
+        }
     }
 
     /// The lines of a layer, if the object is that high, for each copy.

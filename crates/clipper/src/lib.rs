@@ -20,6 +20,9 @@ pub use offset::{Corner, End};
 
 type Paths = Vec<Vec<Point>>;
 
+/// Rounding may put a ring this far outside the one it is in.
+const SLACK: i64 = 100;
+
 fn slices<'a>(polygons: impl IntoIterator<Item = &'a Polygon>) -> impl Iterator<Item = &'a [Point]> {
     polygons.into_iter().map(|polygon| polygon.points.as_slice())
 }
@@ -65,9 +68,6 @@ fn to_regions(mut tree: Tree) -> Vec<Region> {
 
 /// Gives each hole to the smallest outline around it. One with nothing around it becomes a region as it is.
 fn attach_holes(regions: &mut Vec<Region>, holes: Vec<(Polygon, f64)>) {
-    /// Rounding may put a hole this far outside.
-    const SLACK: i64 = 100;
-
     let mut outlines: Vec<(usize, Rectangle, f64)> = regions
         .iter()
         .enumerate()
@@ -121,6 +121,65 @@ pub fn clip_to_regions<'a>(
 /// The solid areas that `polygons` make up.
 pub fn unite<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, rule: FillRule) -> Result<Vec<Region>, ClipError> {
     clip_to_regions(Operation::Union, polygons, [], rule)
+}
+
+/// The rings that separate what is in an odd number of `polygons` from what is not, each under the one around it.
+///
+/// Unlike in [`Clipper::execute_tree`], no ring is beside the one it lies in.
+pub fn nest<'a>(polygons: impl IntoIterator<Item = &'a Polygon>) -> Result<Tree, ClipError> {
+    let mut clipper = Clipper::new();
+    clipper.add(slices(polygons), Role::Subject);
+    let mut tree = clipper.execute_tree(Operation::Union, FillRule::EvenOdd)?;
+
+    let areas: Vec<f64> = tree.nodes.iter().map(|node| ring::area(&node.points)).collect();
+    let roots = std::mem::take(&mut tree.roots);
+    tree.roots = put_under(&mut tree, &areas, roots, false);
+
+    // With whether the rings in it are holes.
+    let mut pending: Vec<(usize, bool)> = tree.roots.iter().map(|&root| (root, areas[root] > 0.0)).collect();
+
+    while let Some((node, are_holes)) = pending.pop() {
+        let children = std::mem::take(&mut tree.nodes[node].children);
+        let children = put_under(&mut tree, &areas, children, are_holes);
+        pending.extend(children.iter().map(|&child| (child, areas[child] > 0.0)));
+        tree.nodes[node].children = children;
+    }
+
+    Ok(tree)
+}
+
+/// Takes rings that are beside each other. Those that run the wrong way for that go under the smallest one around them.
+/// Gives those that stay.
+fn put_under(tree: &mut Tree, areas: &[f64], level: Vec<usize>, are_holes: bool) -> Vec<usize> {
+    let (mut fitting, misplaced): (Vec<usize>, Vec<usize>) =
+        level.iter().partition(|&&node| (areas[node] < 0.0) == are_holes);
+
+    if misplaced.is_empty() {
+        return level;
+    }
+
+    fitting.sort_by(|&a, &b| areas[a].abs().total_cmp(&areas[b].abs()));
+    let mut moved = Vec::new();
+
+    for node in misplaced {
+        let inner = Polygon::new(tree.nodes[node].points.clone());
+        let bounds = Rectangle::of(&inner.points);
+
+        let around = fitting.iter().copied().find(|&outer| {
+            let points = &tree.nodes[outer].points;
+
+            areas[outer].abs() > areas[node].abs()
+                && Rectangle::of(points).grown(SLACK).contains(bounds)
+                && ring::encloses(&Polygon::new(points.clone()), &inner)
+        });
+
+        if let Some(outer) = around {
+            tree.nodes[outer].children.push(node);
+            moved.push(node);
+        }
+    }
+
+    level.into_iter().filter(|node| !moved.contains(node)).collect()
 }
 
 /// The parts of open paths inside `clip` (`Intersection`) or outside it (`Difference`). A part may run either way.

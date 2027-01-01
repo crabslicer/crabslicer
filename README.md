@@ -28,7 +28,7 @@ libraries that run anywhere: in a web page, in a desktop app, on a command line 
 > [!IMPORTANT]
 > This is the very beginning. CrabSlicer turns simple models into G-code, the same as OrcaSlicer's to the last digit for
 > what is ported, and takes its settings from OrcaSlicer's own printer profiles. But nobody has printed with it yet, and
-> it has no supports or brims. To print something you care about today, use OrcaSlicer.
+> it has no supports. To print something you care about today, use OrcaSlicer.
 
 ## Why CrabSlicer?
 
@@ -81,7 +81,7 @@ filament from OrcaSlicer's profiles.
 You don't have to trust a rewrite. OrcaSlicer's own C++ code is built beside the port, both get the same input, and
 their output is compared point by point.
 
-The numbers below are for what is ported. Supports, brims and [other features](#where-it-stands) are still missing. Where
+The numbers below are for what is ported. Supports and [other features](#where-it-stands) are still missing. Where
 a profile asks for one of them, both slicers get the nearest setting that CrabSlicer has.
 
 | What is ported, against OrcaSlicer 2.5.5 | Compared | Identical |
@@ -123,6 +123,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Arachne walls, whose width varies ([#4](https://github.com/crabslicer/crabslicer/issues/4))
 - [x] Classic walls, but for [the thinnest parts](docs/porting.md#stages)
 - [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
+- [x] Brims, but for ears that were painted ([#7](https://github.com/crabslicer/crabslicer/issues/7))
 - [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
 - [x] OrcaSlicer's profiles, for Marlin, Klipper, RepRapFirmware and Repetier, [but not Bambu Lab's](docs/porting.md#stages)
 - [x] The print time of G-code, [as OrcaSlicer estimates it](docs/porting.md#stages)
@@ -132,7 +133,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Several models one after the other ([#2](https://github.com/crabslicer/crabslicer/issues/2)), each from bottom to top
 - [ ] Lines in the gaps of classic walls and of solid areas ([#3](https://github.com/crabslicer/crabslicer/issues/3))
 - [ ] The other infill patterns ([#5](https://github.com/crabslicer/crabslicer/issues/5))
-- [ ] Supports ([#6](https://github.com/crabslicer/crabslicer/issues/6)), brims ([#7](https://github.com/crabslicer/crabslicer/issues/7)), seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
+- [ ] Supports ([#6](https://github.com/crabslicer/crabslicer/issues/6)), seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
 - [ ] OrcaSlicer's project files ([#9](https://github.com/crabslicer/crabslicer/issues/9)), and profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
 - [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))
 - [ ] Multi-material ([#11](https://github.com/crabslicer/crabslicer/issues/11))

@@ -36,6 +36,9 @@ const PATTERNS: &[&str] = &[
 ];
 const SOLID_PATTERNS: &[&str] = &["rectilinear", "alignedrectilinear", "monotonic", "monotonicline"];
 
+const BRIMS: &[&str] =
+    &["no_brim", "auto_brim", "outer_only", "inner_only", "outer_and_inner", "leading_edge_only", "brim_ears"];
+
 /// Of the same words, only one gets through.
 const HOLES: &str = "Holes, corners and shrinking material are not corrected for";
 const SOLID: &str = "Solid areas are filled with straight lines, not with the pattern of the profile";
@@ -56,7 +59,7 @@ const RULES: &[Rule] = &[
     rule("enable_support", &["0"], "0", "No supports are made"),
     rule("enforce_support_layers", &["0"], "0", "No supports are made"),
     rule("raft_layers", &["0"], "0", "No raft is made"),
-    rule("brim_type", &["no_brim"], "no_brim", "No brim is made"),
+    rule("brim_type", BRIMS, "no_brim", "Brim ears are not made where they were painted"),
     rule("draft_shield", &["disabled"], "disabled", "No draft shield is made"),
     rule("skirt_type", &["combined"], "combined", ""),
     rule("seam_position", &["back"], "back", "Seams are at the back"),

@@ -6,6 +6,7 @@
 //! order, opens the walls where their seams go, and adds travel, retraction, speeds, temperatures and cooling. What a
 //! printer needs before and after, such as finding its corner, is up to the caller: see [`CustomGcode`].
 
+mod brim;
 mod contours;
 mod cooling;
 mod export;
@@ -26,11 +27,13 @@ use std::fmt;
 use crabslicer_clipper::ClipError;
 use crabslicer_toolpaths::ToolpathError;
 
-pub use export::{CustomGcode, Gcode, Object, Solid, first_layer_outline, layer_tops, make_gcode};
+pub use export::{
+    CustomGcode, FirstLayer, Gcode, Object, Solid, layer_tops, make_gcode, measure_first_layer, starts_with_lines,
+};
 pub use format::general;
 pub use params::{
-    Accelerations, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios,
-    OverhangSpeed, Retraction, Skirt, Speeds, Temperatures,
+    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks,
+    LiftKind, MachineLimits, OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Speeds, Temperatures,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +47,7 @@ pub enum GcodeError {
     /// A setting is too small or too large.
     OutOfRange,
 
-    /// The settings of the lines are not usable, or the skirt could not be made.
+    /// The settings of the lines are not usable, or the skirt or the brim could not be made.
     Toolpaths(ToolpathError),
 }
 

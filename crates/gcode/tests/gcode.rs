@@ -3,7 +3,10 @@
 //! OrcaSlicer's tests of its export (test_printgcode.cpp, test_gcode.cpp, test_skirt_brim.cpp, test_cooling.cpp and
 //! test_wipe.cpp), as far as they are about what the port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
-use crabslicer_gcode::{CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, layer_tops, make_gcode};
+use crabslicer_gcode::{
+    AutoBrim, Brim, BrimKind, CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, layer_tops, make_gcode,
+    measure_first_layer,
+};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
 use crabslicer_toolpaths::{InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
@@ -33,7 +36,13 @@ fn try_print(
     let areas = find_fill_areas(layers, &heights, &surfaces, &walls, print, &|| false).unwrap();
     let infill = make_infill(&areas, &heights, print, &|| false).unwrap();
 
-    let solid = Solid { layers, heights: &heights, copies: &[Point::default()] };
+    let solid = Solid {
+        layers,
+        heights: &heights,
+        model_height: heights.tops().last().copied().unwrap_or(0.0),
+        has_lines_on_bed: true,
+        copies: &[Point::default()],
+    };
 
     make_gcode(
         &[Object { solid, walls: &walls, infill: &infill }],
@@ -249,7 +258,14 @@ fn stops_when_cancelled_or_given_other_layers() {
 
     let heights = heights_of(&layers);
     let custom = CustomGcode::default();
-    let solid = Solid { layers: &layers, heights: &heights, copies: &[Point::default()] };
+    let solid = Solid {
+        layers: &layers,
+        heights: &heights,
+        model_height: heights.tops().last().copied().unwrap_or(0.0),
+        has_lines_on_bed: true,
+        copies: &[Point::default()],
+    };
+
     let object = Object { solid, walls: &[], infill: &[] };
 
     assert_eq!(make_gcode(&[object], &print, &params, &custom, &|| false), Err(GcodeError::LayersDiffer));
@@ -276,11 +292,21 @@ fn finishes_each_copy_before_the_next() {
 
     let objects = [
         Object {
-            solid: Solid { layers: &high, heights: &of_high.2, copies: &two },
+            solid: Solid {
+                layers: &high,
+                heights: &of_high.2,
+                model_height: 1.0,
+                has_lines_on_bed: true,
+                copies: &two,
+            },
             walls: &of_high.0,
             infill: &of_high.1,
         },
-        Object { solid: Solid { layers: &low, heights: &of_low.2, copies: &one }, walls: &of_low.0, infill: &of_low.1 },
+        Object {
+            solid: Solid { layers: &low, heights: &of_low.2, model_height: 1.0, has_lines_on_bed: true, copies: &one },
+            walls: &of_low.0,
+            infill: &of_low.1,
+        },
     ];
 
     let gcode = make_gcode(&objects, &print, &params, &CustomGcode::default(), &|| false).unwrap();
@@ -297,6 +323,105 @@ fn finishes_each_copy_before_the_next() {
         // The low one is between the others until it is done, and the last is the closest to the corner of the bed.
         assert_eq!(visits, if number < 4 { &[2, 1, 0][..] } else { &[2, 0] }, "{number}");
     }
+}
+
+/// The kinds of lines of the first layer of two cubes, each once in a row, and the G-code.
+fn kinds_beside_a_brim(gap: i64, is_combined: bool, speed: f64) -> (Vec<String>, String) {
+    let layers = vec![vec![block(20)]; 2];
+    let print = InfillParams::usual(0.4, 0.2);
+    let usual = GcodeParams::usual(0.4);
+    let brim = Brim { kind: BrimKind::Outside, width: 5.0, is_combined, ..usual.brim.clone() };
+    let speeds = crabslicer_gcode::Speeds { first_layer: speed, ..usual.speeds };
+    let skirt = crabslicer_gcode::Skirt { loops: 0, ..usual.skirt };
+    let params = GcodeParams { brim, speeds, skirt, ..usual };
+
+    let walls = make_walls(&layers, &WallParams::usual(0.4, 0.2).unwrap(), &|| false).unwrap();
+    let heights = heights_of(&layers);
+    let infill = vec![Vec::new(); 2];
+    let copies = [Point::new(0, 0), Point::new((20 + gap) * MM, 0)];
+
+    let solid =
+        Solid { layers: &layers, heights: &heights, model_height: 0.4, has_lines_on_bed: true, copies: &copies };
+
+    let object = Object { solid, walls: &walls, infill: &infill };
+    let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
+
+    assert!(!gcode.layers[1].contains(";TYPE:Brim"));
+
+    let kinds = gcode.layers[0].lines().filter_map(|line| line.strip_prefix(";TYPE:"));
+    let mut kinds: Vec<String> = kinds.map(|kind| kind.replace("Inner ", "").replace("Outer ", "")).collect();
+    kinds.dedup();
+
+    (kinds, gcode.layers[0].clone())
+}
+
+#[test]
+fn a_brim_comes_before_what_it_is_around() {
+    assert_eq!(kinds_beside_a_brim(0, false, 30.0).0, ["Brim", "wall", "Brim", "wall"]);
+    assert_eq!(kinds_beside_a_brim(60, true, 30.0).0, ["Brim", "wall", "Brim", "wall"]);
+    assert_eq!(kinds_beside_a_brim(5, true, 30.0).0, ["Brim", "wall"]);
+}
+
+#[test]
+fn a_brim_is_as_fast_as_the_first_layer() {
+    let (_, layer) = kinds_beside_a_brim(60, false, 10.0);
+    let brim = layer.split_once(";TYPE:Brim").unwrap().1;
+    let speed = brim.lines().find_map(|line| word(line, 'F'));
+
+    assert_eq!(speed, Some(600.0));
+}
+
+#[test]
+fn what_is_printed_first_includes_the_brim() {
+    let layers = vec![vec![block(20)]];
+    let heights = heights_of(&layers);
+    let print = InfillParams::usual(0.4, 0.2);
+    let usual = GcodeParams::usual(0.4);
+    let copies = [Point::default()];
+
+    let solid =
+        Solid { layers: &layers, heights: &heights, model_height: 0.2, has_lines_on_bed: true, copies: &copies };
+
+    let measure = |kind, loops| {
+        let brim = Brim { kind, width: 5.0, ..usual.brim.clone() };
+        let skirt = crabslicer_gcode::Skirt { loops, ..usual.skirt };
+        let first = measure_first_layer(&[solid], &print, &GcodeParams { brim, skirt, ..usual.clone() }).unwrap();
+        let mm = |value: i64| value as f64 / MM as f64;
+
+        (mm(first.outline.iter().map(|point| point.x).min().unwrap()), mm(first.bounds.unwrap().min.x))
+    };
+
+    let (plain, bare) = measure(BrimKind::None, 0);
+
+    assert_eq!((plain, bare), (0.0, 0.0));
+
+    let (outline, bounds) = measure(BrimKind::Outside, 0);
+
+    assert!((-5.0..-4.0).contains(&outline), "{outline}");
+    assert!((outline - bounds).abs() < 0.02);
+
+    // The skirt goes around the brim, and is not in the bounds.
+    let (outline, bounds) = measure(BrimKind::Outside, 1);
+    let (around_model, _) = measure(BrimKind::None, 1);
+
+    assert!(outline < around_model - 4.0 && outline < bounds - 1.0, "{outline} {around_model} {bounds}");
+}
+
+#[test]
+fn refuses_brims_that_make_no_sense() {
+    let refuses = |kind, width| {
+        let usual = GcodeParams::usual(0.4);
+        let params = GcodeParams { brim: Brim { kind, width, ..usual.brim.clone() }, ..usual };
+        let result = try_print(&vec![vec![block(20)]; 2], &InfillParams::usual(0.4, 0.2), &params, &|| false);
+
+        matches!(result, Err(GcodeError::OutOfRange))
+    };
+
+    assert!(!refuses(BrimKind::Outside, 5.0));
+    assert!(refuses(BrimKind::Outside, -1.0));
+    assert!(refuses(BrimKind::Outside, f64::NAN));
+    assert!(refuses(BrimKind::Both, 1e9));
+    assert!(refuses(BrimKind::Auto(AutoBrim { adhesion: 1.0, thermal_length: 0.0, speed: 100.0 }), 5.0));
 }
 
 #[test]
@@ -348,8 +473,11 @@ fn islands_of_all_copies_are_one_tour() {
     let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
     let copies = [Point::default(), Point::new(50 * MM, 0)];
 
-    let object =
-        Object { solid: Solid { layers: &layers, heights: &heights, copies: &copies }, walls: &walls, infill: &infill };
+    let object = Object {
+        solid: Solid { layers: &layers, heights: &heights, model_height: 1.0, has_lines_on_bed: true, copies: &copies },
+        walls: &walls,
+        infill: &infill,
+    };
 
     let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
 
@@ -444,7 +572,7 @@ fn what_wiping_has_no_time_for_is_pulled_back_before() {
 fn layers_are_printed_where_the_first_object_has_them() {
     let layers = vec![vec![block(20)]; 3];
     let (low, high) = (LayerHeights::even(0.2, 0.2, 2), LayerHeights::even(0.2, 0.2001, 3));
-    let solid = |heights| Solid { layers: &layers, heights, copies: &[] };
+    let solid = |heights| Solid { layers: &layers, heights, model_height: 1.0, has_lines_on_bed: true, copies: &[] };
     let tops = [low.top(0), low.top(1), high.top(2)];
 
     assert_eq!(layer_tops(&[solid(&low), solid(&high)]), tops);

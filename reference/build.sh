@@ -76,6 +76,8 @@ for name in "${CHANGED[@]}"; do
     GCode/SeamPlacer) sed -e 's/Geometry::fit_cubic_bspline(/curve_in_order(/' -e '/^namespace Slic3r {/{
 r seam_curve.inc
 }' "$file" ;;
+    # A print that is not made by its constructor has no virtual functions.
+    Brim) sed 's/print\.print_object_ids()/print.Print::print_object_ids()/' "$file" ;;
     *) cat "$file" ;;
     esac | sed -e "s/std::sort(/$SORT(/g" -e 's|#include "\.\./|#include "|' \
         -e 's|#include "RegionExpansion|#include "Algorithm/RegionExpansion|' \
@@ -135,9 +137,14 @@ cmp -s build/detect_surfaces_type.new build/detect_surfaces_type.inc ||
     cp build/detect_surfaces_type.new build/detect_surfaces_type.inc
 
 # And a few of Print.cpp, for gcode_text.cpp.
-awk '/^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height|bool Print::has_(belt_brim|tilted_belt)|Polygons Print::get_extruder_shared_printable_polygon)\(\)|^int Print::get_(config_index|nozzle_config_index|filament_config_indx)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+awk '/^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height|bool Print::has_(belt_brim|tilted_belt|brim)|Polygons Print::get_extruder_shared_printable_polygon|std::vector<Polygons> Print::get_extruder_printable_polygons|std::vector<ObjectID> Print::print_object_ids)\(\)|^int Print::get_(config_index|nozzle_config_index|filament_config_indx)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
     "$SOURCE/src/libslic3r/Print.cpp" | copy build/make_skirt.inc
 grep -q 'm_skirt_brim_groups.push_back' build/make_skirt.inc
+
+# What an automatic brim wants to know of the material and the speeds.
+awk '/^void Model::set(PrintSpeedTable|ExtruderParams)\(|^double Model::(findMaxSpeed|getThermalLength)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+    "$SOURCE/src/libslic3r/Model.cpp" | copy build/model_brim.inc
+grep -q 'extruderParamsMap.insert' build/model_brim.inc
 
 awk '/^size_t get_utf8_sequence_length\(const char/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
     "$SOURCE/src/libslic3r/utils.cpp" | copy build/utf8_length.inc
@@ -180,7 +187,7 @@ for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
     OBJECTS+=("$object")
     newer=("$file" "${SHARED[@]}")
-    case "$file" in */*) ;; *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc) ;; esac
+    case "$file" in */*) ;; *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc) ;; esac
     if [ ! -e "$object" ] || [ -n "$(find "${newer[@]}" -newer "$object")" ]; then
         while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.1; done
         clang++ "${FLAGS[@]}" -c "$file" -o "$object" & PIDS+=($!)

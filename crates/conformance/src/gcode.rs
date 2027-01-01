@@ -3,10 +3,10 @@
 //! G-code in the form in which the reference prints it, and its settings in the form in which it reads them.
 
 use crabslicer_gcode::{
-    Accelerations, Cooling, Filament, Flavor, Gcode, GcodeParams, LiftKind, Object, OverhangSpeed, Retraction, Skirt,
-    Solid, Speeds, Temperatures,
+    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Filament, Flavor, Gcode, GcodeParams, LiftKind, Object,
+    OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures, starts_with_lines,
 };
-use crabslicer_geometry::{Point, Region};
+use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, find_surfaces};
 use crabslicer_toolpaths::{
     Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
@@ -21,15 +21,18 @@ use crate::{Failure, Layers};
 pub struct MadePart<'a> {
     layers: &'a [Vec<Region>],
     heights: LayerHeights,
+    model_height: f64,
     copies: &'a [Point],
     walls: Vec<LayerWalls>,
     infill: Vec<Vec<Infill>>,
 }
 
 impl<'a> MadePart<'a> {
+    /// Without a height, the model ends on top of its last layer.
     pub fn new(
         layers: &'a [Vec<Region>],
         heights: LayerHeights,
+        model_height: Option<f64>,
         part: &'a Part,
         print: &Print,
     ) -> Result<Self, Failure> {
@@ -40,11 +43,21 @@ impl<'a> MadePart<'a> {
         let areas = find_fill_areas(layers, &heights, &surfaces, &walls, &print.infill, &never)?;
         let infill = make_infill(&areas, &heights, &print.infill, &never)?;
 
-        Ok(Self { layers, heights, copies: &part.copies, walls, infill })
+        // Models are of single precision.
+        let last = heights.tops().last().map_or(0.0, |&top| f64::from(top as f32));
+        let model_height = model_height.unwrap_or(last);
+
+        Ok(Self { layers, heights, model_height, copies: &part.copies, walls, infill })
     }
 
     pub fn object(&self) -> Object<'_> {
-        let solid = Solid { layers: self.layers, heights: &self.heights, copies: self.copies };
+        let solid = Solid {
+            layers: self.layers,
+            heights: &self.heights,
+            model_height: self.model_height,
+            has_lines_on_bed: starts_with_lines(&self.walls, &self.infill),
+            copies: self.copies,
+        };
 
         Object { solid, walls: &self.walls, infill: &self.infill }
     }
@@ -78,6 +91,9 @@ pub fn decode(text: &str) -> Layers {
 pub fn named_gcode(gcode: Gcode) -> Layers {
     [gcode.start].iter().chain(&gcode.layers).chain([&gcode.end]).map(|text| lines(text)).collect()
 }
+
+/// How PLA, PETG, TPU and PC hold on to the bed and shrink.
+const MATERIALS: [(f64, f64); 4] = [(1.0, 200.0), (2.0, 100.0), (0.5, 1000.0), (1.0, 40.0)];
 
 /// What reference/gcode_text.cpp reads.
 pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
@@ -144,6 +160,36 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
 
     numbers.push(params.bed.len() as f64);
     numbers.extend(params.bed.iter().flat_map(|corner| [corner.x, corner.y].map(|value| value as f64 * 1e-6)));
+
+    let Brim { kind, width, gap, flow_ratio, resolution, .. } = params.brim;
+    let usual_ears = BrimEars { widest_corner: 125.0, detail: 1.0, is_only_outside: false };
+    let ears = if let BrimKind::Ears(ears) = kind { ears } else { usual_ears };
+
+    numbers.push(match kind {
+        BrimKind::Auto(_) => 0.0,
+        BrimKind::Ears(_) => 1.0,
+        BrimKind::Outside => 3.0,
+        BrimKind::Inside => 4.0,
+        BrimKind::Both => 5.0,
+        BrimKind::None => 6.0,
+    });
+
+    numbers.extend([width, gap, flow_ratio, ears.widest_corner, ears.detail, yes(ears.is_only_outside)]);
+    numbers.extend([yes(params.brim.is_combined), resolution]);
+
+    // The number of a material in the reference that has these, and the speed of supports, which is the fastest there.
+    let (material, speed) = match kind {
+        BrimKind::Auto(AutoBrim { adhesion, thermal_length, speed }) => {
+            let is_same = |&(a, b): &(f64, f64)| a == adhesion && b == thermal_length;
+            // For a profile, its name is in the settings that come after the numbers.
+            let material = MATERIALS.iter().position(is_same).unwrap_or(0);
+
+            (material, speed)
+        }
+        _ => (0, 0.0),
+    };
+
+    numbers.extend([material as f64, speed]);
 
     numbers
 }
@@ -235,6 +281,24 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
     let with_retraction = |params: &GcodeParams, retraction| GcodeParams { retraction, ..params.clone() };
     let with_cooling = |params: &GcodeParams, cooling| GcodeParams { cooling, ..params.clone() };
     let with_skirt = |params: &GcodeParams, skirt| GcodeParams { skirt, ..params.clone() };
+
+    let with_brim = |params: &GcodeParams, kind, width, gap| {
+        let bed = Polygon::new(params.bed.clone());
+        // What the reference has where the first layer has no width of its own.
+        let line_width = Some(usual.widths.inner_wall);
+
+        GcodeParams { brim: Brim { kind, width, gap, line_width, bed, ..plain.brim.clone() }, ..params.clone() }
+    };
+
+    let combined = |params: GcodeParams| GcodeParams { brim: Brim { is_combined: true, ..params.brim }, ..params };
+    let ears = BrimEars { widest_corner: 125.0, detail: 1.0, is_only_outside: false };
+
+    let automatic = |material: usize, speed| {
+        let (adhesion, thermal_length) = MATERIALS[material];
+
+        BrimKind::Auto(AutoBrim { adhesion, thermal_length, speed })
+    };
+
     let long_layers = Cooling { least_layer_time: 60.0, fan_layer_time: 300.0, ..plain.cooling };
 
     vec![
@@ -359,7 +423,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
             on_bed.clone(),
         ),
         ("gcode, precise", print(grid), precise),
-        ("gcode, little room", print(usual), little_room),
+        ("gcode, little room", print(usual), little_room.clone()),
         (
             "gcode, overhangs cooled",
             print(usual),
@@ -396,5 +460,45 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
         ),
         ("gcode, no walls", print(InfillParams { walls: 0, ..grid }), modern.clone()),
         ("gcode, single wall", print(InfillParams { walls: 1, ..usual }), modern.clone()),
+        ("gcode, brim", print(usual), with_brim(&plain, BrimKind::Outside, 5.0, 0.0)),
+        ("gcode, brim inside", print(uneven), with_brim(&modern, BrimKind::Inside, 3.0, 0.1)),
+        ("gcode, brim on both sides", print(grid), combined(with_brim(&modern, BrimKind::Both, 12.0, 0.2))),
+        ("gcode, large brim", print(usual), with_brim(&modern, BrimKind::Both, 30.0, 0.0)),
+        ("gcode, large brim combined", print(usual), combined(with_brim(&modern, BrimKind::Outside, 30.0, 0.15))),
+        ("gcode, brim, little room", print(usual), with_brim(&little_room, BrimKind::Both, 8.0, 0.1)),
+        // Low models only need one at speeds that no printer has.
+        ("gcode, automatic brim", print(usual), with_brim(&modern, automatic(0, 300.0), 0.0, 0.1)),
+        ("gcode, automatic brim, PETG", print(uneven), combined(with_brim(&on_bed, automatic(1, 40_000.0), 0.0, 0.0))),
+        ("gcode, automatic brim, TPU", print(grid), with_brim(&modern, automatic(2, 400_000.0), 5.0, 0.0)),
+        ("gcode, automatic brim, PC", print(zigzag), combined(with_brim(&plain, automatic(3, 60_000.0), 0.0, 0.1))),
+        ("gcode, brim ears", print(usual), with_brim(&modern, BrimKind::Ears(ears), 5.0, 0.0)),
+        (
+            "gcode, many brim ears outside",
+            print(uneven),
+            with_brim(
+                &modern,
+                BrimKind::Ears(BrimEars { widest_corner: 180.0, detail: 0.0, is_only_outside: true }),
+                8.0,
+                0.1,
+            ),
+        ),
+        (
+            "gcode, sharp brim ears",
+            print(grid),
+            combined(with_brim(
+                &modern,
+                BrimKind::Ears(BrimEars { widest_corner: 91.0, detail: 2.0, ..ears }),
+                10.0,
+                0.05,
+            )),
+        ),
+        (
+            "gcode, brim without a skirt",
+            print(usual),
+            GcodeParams {
+                brim: Brim { flow_ratio: 0.9, ..with_brim(&modern, BrimKind::Both, 4.0, 0.0).brim },
+                ..with_skirt(&modern, Skirt { loops: 0, ..plain.skirt })
+            },
+        ),
     ]
 }

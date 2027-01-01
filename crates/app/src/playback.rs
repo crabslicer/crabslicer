@@ -29,7 +29,7 @@ pub enum Group {
     Still,
 }
 
-const KINDS: [(&str, Group); 18] = [
+const KINDS: [(&str, Group); 19] = [
     ("Outer wall", Group::Line(LineKind::OuterWall)),
     ("Inner wall", Group::Line(LineKind::InnerWall)),
     ("Overhang wall", Group::Line(LineKind::Overhang)),
@@ -40,6 +40,7 @@ const KINDS: [(&str, Group); 18] = [
     ("Bridge", Group::Line(LineKind::Bridge)),
     ("Internal bridge", Group::Line(LineKind::Bridge)),
     ("Skirt", Group::Line(LineKind::Other)),
+    ("Brim", Group::Line(LineKind::Other)),
     ("Start and end", Group::Line(LineKind::Other)),
     ("Other line", Group::Line(LineKind::Other)),
     ("Travel", Group::Travel),
@@ -49,8 +50,8 @@ const KINDS: [(&str, Group); 18] = [
     ("Loading filament", Group::Still),
     ("Nothing yet", Group::Still),
 ];
-const TRAVEL: Kind = 12;
-const NOTHING: Kind = 17;
+const TRAVEL: Kind = 13;
+const NOTHING: Kind = 18;
 /// Added to the kind where an outer wall ends where it began.
 const SEAM: Kind = 0x80;
 
@@ -66,13 +67,14 @@ fn kind_of(step: &Move) -> Kind {
         (MoveKind::Extrude, Role::Bridge) => 7,
         (MoveKind::Extrude, Role::InternalBridge) => 8,
         (MoveKind::Extrude, Role::Skirt) => 9,
-        (MoveKind::Extrude, Role::Custom) => 10,
-        (MoveKind::Extrude, _) => 11,
+        (MoveKind::Extrude, Role::Brim) => 10,
+        (MoveKind::Extrude, Role::Custom) => 11,
+        (MoveKind::Extrude, _) => 12,
         (MoveKind::Travel, _) => TRAVEL,
-        (MoveKind::Wipe, _) => 13,
-        (MoveKind::Retract, _) => 14,
-        (MoveKind::Unretract, _) => 15,
-        (MoveKind::ToolChange, _) => 16,
+        (MoveKind::Wipe, _) => 14,
+        (MoveKind::Retract, _) => 15,
+        (MoveKind::Unretract, _) => 16,
+        (MoveKind::ToolChange, _) => 17,
         (MoveKind::Seam, _) => NOTHING,
     }
 }
@@ -938,7 +940,7 @@ mod tests {
 
     /// Two layers, each of a travel, a line, and a retraction that takes no time.
     fn playback() -> Playback {
-        let layer = [step(10.0, 1.0, TRAVEL), step(20.0, 2.0, 0), step(20.0, 0.0, 14)];
+        let layer = [step(10.0, 1.0, TRAVEL), step(20.0, 2.0, 0), step(20.0, 0.0, 15)];
         Playback::from_steps([layer, layer].concat(), vec![3, 6], [0.0; 2])
     }
 
@@ -987,8 +989,8 @@ mod tests {
             step(10.0, 1.0, TRAVEL),
             Step { area: 0.08, ..step(20.0, 2.0, 0) },
             Step { area: 0.1, ..step(50.0, 4.0, 3) },
-            step(50.0, 0.5, 14),
-            step(50.0, 0.25, 15),
+            step(50.0, 0.5, 15),
+            step(50.0, 0.25, 16),
         ];
 
         let playback = Playback::from_steps(layer.to_vec(), vec![5], [0.0; 2]);
@@ -1061,7 +1063,7 @@ mod tests {
 
     #[test]
     fn marks_seams_of_all_layers() {
-        let layer = [step(10.0, 1.0, SEAM), step(20.0, 1.0, 13), step(20.0, 0.5, 14), step(20.0, 0.5, 15)];
+        let layer = [step(10.0, 1.0, SEAM), step(20.0, 1.0, 14), step(20.0, 0.5, 15), step(20.0, 0.5, 16)];
         let playback = Playback::from_steps([layer, layer].concat(), vec![4, 8], [0.0; 2]);
         let moment = playback.moment(At { done: 8, into: 0.0 }, ALL, &PLAIN);
 

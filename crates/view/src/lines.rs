@@ -16,7 +16,7 @@ pub enum LineKind {
     Bottom,
     Bridge,
 
-    /// The skirt, and what the printer does of its own before and after the print.
+    /// The skirt, brims, and what the printer does of its own before and after the print.
     Other,
 }
 

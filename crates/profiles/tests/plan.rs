@@ -2,7 +2,7 @@
 
 //! From the files of a brand to what a print needs.
 
-use crabslicer_gcode::{Flavor, Solid};
+use crabslicer_gcode::{BrimKind, Flavor, Solid};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
 use crabslicer_slicing::ExpansionDirection;
@@ -39,7 +39,13 @@ fn heights(layers: &[Vec<Region>]) -> LayerHeights {
 }
 
 fn alone<'a>(layers: &'a [Vec<Region>], heights: &'a LayerHeights) -> Solid<'a> {
-    Solid { layers, heights, copies: &[Point { x: 0, y: 0 }] }
+    Solid {
+        layers,
+        heights,
+        model_height: heights.tops().last().copied().unwrap_or(0.0),
+        has_lines_on_bed: true,
+        copies: &[Point { x: 0, y: 0 }],
+    }
 }
 
 #[test]
@@ -136,6 +142,102 @@ fn a_print_has_to_fit_the_printer() {
     assert_eq!(check(&plan, 180.0, 1).unwrap_err(), "bed_exclude_area");
 }
 
+fn with_brim(changes: &[(&str, &str)]) -> Plan {
+    let mut settings = settings("0.20mm Standard");
+
+    for (key, text) in changes {
+        settings.set(key, text).unwrap();
+    }
+
+    Plan::from_settings(settings).unwrap()
+}
+
+#[test]
+fn a_brim_is_what_the_profile_asks_for() {
+    let kind = |kind, width| with_brim(&[("brim_type", kind), ("brim_width", width)]).gcode.brim.kind;
+
+    assert_eq!(kind("no_brim", "5"), BrimKind::None);
+    assert_eq!(kind("outer_only", "0"), BrimKind::None);
+    assert_eq!(kind("outer_only", "5"), BrimKind::Outside);
+    assert_eq!(kind("leading_edge_only", "5"), BrimKind::Outside);
+    assert_eq!(kind("inner_only", "5"), BrimKind::Inside);
+    assert_eq!(kind("outer_and_inner", "5"), BrimKind::Both);
+    assert!(matches!(kind("brim_ears", "5"), BrimKind::Ears(ears) if ears.widest_corner == 125.0));
+    assert!(matches!(kind("auto_brim", "0"), BrimKind::Auto(_)));
+
+    // Ears that are painted would need a project file.
+    let painted = with_brim(&[("brim_type", "painted"), ("brim_width", "5")]);
+
+    assert_eq!(painted.gcode.brim.kind, BrimKind::None);
+    assert!(painted.changes.iter().any(|change| change.contains("painted")));
+}
+
+#[test]
+fn an_automatic_brim_knows_the_filament_and_the_speed() {
+    let auto = |filament| {
+        let changes = [("brim_type", "auto_brim"), ("filament_type", filament), ("sparse_infill_speed", "432")];
+
+        match with_brim(&changes).gcode.brim.kind {
+            BrimKind::Auto(auto) => (auto.adhesion, auto.thermal_length, auto.speed),
+            other => panic!("{other:?}"),
+        }
+    };
+
+    assert_eq!(auto("PLA"), (1.0, 200.0, 432.0));
+    assert_eq!(auto("PETG"), (2.0, 100.0, 432.0));
+    assert_eq!(auto("TPU"), (0.5, 1000.0, 432.0));
+    assert_eq!(auto("something new"), (1.0, 200.0, 432.0));
+}
+
+/// From test_perimeters.cpp. What it does to the walls is in the tests of those.
+#[test]
+fn a_brim_against_the_outer_walls_has_them_printed_first() {
+    for (kind, width, expected) in [
+        ("no_brim", "5", false),
+        ("inner_only", "5", false),
+        ("auto_brim", "5", false),
+        ("outer_only", "0", false),
+        ("outer_only", "5", true),
+        ("outer_and_inner", "5", true),
+        ("leading_edge_only", "5", true),
+    ] {
+        let plan = with_brim(&[("brim_type", kind), ("brim_width", width)]);
+
+        assert_eq!(plan.walls.starts_outside_on_first_layer, expected, "{kind} {width}");
+    }
+}
+
+#[test]
+fn a_brim_is_cut_off_at_the_edge_of_the_bed() {
+    let check = |size: f64, changes: &[(&str, &str)]| {
+        let brim = [("brim_type", "outer_only"), ("brim_width", "8"), ("skirt_loops", "0")];
+        let plan = with_brim(&[&brim[..], changes].concat());
+        let layers = blocks(size, 1);
+        let heights = heights(&layers);
+        let solids = [alone(&layers, &heights)];
+        let facts = plan.facts("block", LocalTime::default(), &solids).unwrap();
+        let least = facts.first_layer_outline.iter().map(|corner| corner[1]).fold(f64::MAX, f64::min);
+
+        (plan.check_place(&facts, &solids).map_err(|error| error.place), least)
+    };
+
+    let (result, least) = check(100.0, &[]);
+
+    assert_eq!(result, Ok(()));
+    assert!((42.0..43.0).contains(&least), "{least}");
+
+    let (result, least) = check(194.0, &[]);
+
+    assert_eq!(result, Ok(()));
+    assert!(least.abs() < 1e-4, "{least}");
+
+    // Beside a part of the bed that the printer needs for itself.
+    assert_eq!(check(180.0, &[("bed_exclude_area", "0x0,220x0,220x8,0x8")]).0, Ok(()));
+
+    // The skirt goes around the brim, and is not cut off.
+    assert_eq!(check(180.0, &[("skirt_loops", "1")]).0.unwrap_err(), "printable_area");
+}
+
 #[test]
 fn refuses_what_it_cannot_make() {
     let refused = |key: &str, value: &str| {
@@ -159,8 +261,20 @@ fn knows_all_models_of_a_print() {
     let (of_high, of_low) = (heights(&high), heights(&low));
 
     let solids = [
-        Solid { layers: &high, heights: &of_high, copies: &two },
-        Solid { layers: &low, heights: &of_low, copies: &one },
+        Solid {
+            layers: &high,
+            heights: &of_high,
+            model_height: of_high.top(of_high.count() - 1),
+            has_lines_on_bed: true,
+            copies: &two,
+        },
+        Solid {
+            layers: &low,
+            heights: &of_low,
+            model_height: of_low.top(of_low.count() - 1),
+            has_lines_on_bed: true,
+            copies: &one,
+        },
     ];
 
     let facts = plan.facts("block", LocalTime::default(), &solids).unwrap();
@@ -172,7 +286,13 @@ fn knows_all_models_of_a_print() {
     assert_eq!(plan.check_place(&facts, &solids), Ok(()));
 
     // One copy beside the bed is too much.
-    let beside = [Solid { layers: &high, heights: &of_high, copies: &[at(0), at(105)] }];
+    let beside = [Solid {
+        layers: &high,
+        heights: &of_high,
+        model_height: of_high.top(of_high.count() - 1),
+        has_lines_on_bed: true,
+        copies: &[at(0), at(105)],
+    }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();
 
     assert_eq!(plan.check_place(&facts, &beside).unwrap_err().place, "printable_area");

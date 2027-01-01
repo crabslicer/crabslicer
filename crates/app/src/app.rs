@@ -1965,7 +1965,7 @@ impl App {
             (LineKind::Top, "Top surface"),
             (LineKind::Bottom, "Bottom surface"),
             (LineKind::Bridge, "Bridge"),
-            (LineKind::Other, "Skirt, start and end"),
+            (LineKind::Other, "Skirt, brim, start and end"),
         ];
 
         // What is not drawn has no color.
@@ -2516,8 +2516,8 @@ impl App {
                 ui.strong("Not tried on a printer yet.");
 
                 ui.label(
-                    "The G-code is made as OrcaSlicer makes it, but without supports or a brim. Look through it first, \
-                     and stay with the print.",
+                    "The G-code is made as OrcaSlicer makes it, but without supports. Look through it first, and \
+                     stay with the print.",
                 );
 
                 ui.add_space(6.0);

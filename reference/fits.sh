@@ -35,6 +35,9 @@ fits 1 "$LIBRARY/GCode.cpp" 'timelapse_gcode_for_traditional = \(\(is_i3'
 fits 1 "$LIBRARY/GCode/SeamPlacer.cpp" 'Geometry::fit_cubic_bspline\(observations'
 fits 1 "$LIBRARY/GCode/SeamPlacer.cpp" '^namespace Slic3r \{'
 
+# A virtual function of a print.
+fits 1 "$LIBRARY/Brim.cpp" 'print\.print_object_ids\(\)'
+
 # Hash tables in whose order the result is.
 fits 1 "$LIBRARY/BridgeDetector.hpp" 'std::unordered_map<double, Vec2d> directions\{\};'
 fits 1 "$LIBRARY/BridgeDetector.hpp" '^namespace Slic3r \{'
@@ -54,7 +57,8 @@ fits 1 "$LIBRARY/Geometry/VoronoiUtilsCgal.cpp" '^bool VoronoiUtilsCgal::is_voro
 
 # Single functions.
 fits 1 "$LIBRARY/PrintObject.cpp" '^void PrintObject::detect_surfaces_type\(\)'
-fits 13 "$LIBRARY/Print.cpp" '^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height|bool Print::has_(belt_brim|tilted_belt)|Polygons Print::get_extruder_shared_printable_polygon)\(\)|^int Print::get_(config_index|nozzle_config_index|filament_config_indx)\('
+fits 16 "$LIBRARY/Print.cpp" '^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height|bool Print::has_(belt_brim|tilted_belt|brim)|Polygons Print::get_extruder_shared_printable_polygon|std::vector<Polygons> Print::get_extruder_printable_polygons|std::vector<ObjectID> Print::print_object_ids)\(\)|^int Print::get_(config_index|nozzle_config_index|filament_config_indx)\('
+fits 5 "$LIBRARY/Model.cpp" '^void Model::set(PrintSpeedTable|ExtruderParams)\(|^double Model::(findMaxSpeed|getThermalLength)\('
 fits 1 "$LIBRARY/utils.cpp" '^size_t get_utf8_sequence_length\(const char'
 fits 1 "$LIBRARY/GCode/Thumbnails.cpp" '^std::pair<.*make_and_check_thumbnail_list\(const std::string'
 

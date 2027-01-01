@@ -2,12 +2,14 @@
 // Runs OrcaSlicer's own GCode, SeamPlacer and CoolingBuffer classes with its own settings. Never shipped.
 
 #include "open_classes.hpp"
+#include "libslic3r/Brim.hpp"
 #include "libslic3r/ExclusionVolumeGeometry.hpp"
 #include "libslic3r/GCode.hpp"
 #include "libslic3r/GCode/CoolingBuffer.hpp"
 #include "libslic3r/GCode/ToolOrdering.hpp"
 #include "libslic3r/Geometry/ConvexHull.hpp"
 #include "libslic3r/Layer.hpp"
+#include "libslic3r/MaterialType.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/ShortEdgeCollapse.hpp"
@@ -23,7 +25,7 @@
 
 using namespace Slic3r;
 
-// Defined where the reference does not go: brims, supports, painted seams, wipe towers, pictures of the print, and
+// Defined where the reference does not go: supports, painted seams, wipe towers, pictures of the print, and
 // travels that avoid walls.
 namespace Slic3r {
 [[noreturn]] static void not_here(int line = __builtin_LINE())
@@ -31,13 +33,10 @@ namespace Slic3r {
     throw std::logic_error("the reference does not have this, line " + std::to_string(line));
 }
 
-static ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPolygons &, const Print &, Polygons &)
-{
-    not_here();
-}
-
-bool Print::has_brim() const { return false; }
 size_t Print::get_extruder_id(unsigned int) const { return 0; }
+bool Print::has_wipe_tower() const { return false; }
+Point PrintInstance::shift_without_plate_offset() const { return shift; }
+size_t ObjectBase::s_last_id = 0;
 unsigned int Print::num_object_instances() const
 {
     unsigned int count = 0;
@@ -78,11 +77,17 @@ bool ExclusionVolumeTravelAvoidance::empty() const { return true; }
 #include "utf8_length.inc"
 
 // Parts of the bed that are left out. No printer here has any.
-static std::vector<std::vector<BedExcludeRegion>> translated_bed_exclusion_volumes_by_extruder(const Print &) { not_here(); }
-std::vector<size_t> bed_exclusion_physical_extruders(const Print &, const std::vector<unsigned int> &, size_t, int) { not_here(); }
+static std::vector<std::vector<BedExcludeRegion>> translated_bed_exclusion_volumes_by_extruder(const Print &) { return {}; }
+std::vector<size_t> bed_exclusion_physical_extruders(const Print &, const std::vector<unsigned int> &, size_t, int) { return { 0 }; }
 ExPolygons active_bed_exclusion_footprints(const std::vector<std::vector<BedExcludeRegion>> &, const std::vector<size_t> &,
-                                           double, double, const Point &, coord_t) { not_here(); }
+                                           double, double, const Point &, coord_t) { return {}; }
 #include "make_skirt.inc"
+
+// A model that is not painted, of one volume, which the first filament is for.
+std::map<size_t, ExtruderParams> Model::extruderParamsMap;
+GlobalSpeedMap Model::printSpeedMap {};
+int ModelVolume::extruder_id() const { return 1; }
+#include "model_brim.inc"
 }
 
 // The settings of the G-code, over those that the walls and the infill have set.
@@ -197,6 +202,19 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
         print.printable_area.values.emplace_back(corner_x, number());
     }
 
+    // The brim. The walls have set its kind by whether they are printed from the outside in beside it.
+    object.brim_type.value = BrimType(int(number()));
+    one(object.brim_width);
+    one(object.brim_object_gap);
+    one(object.brim_flow_ratio);
+    one(object.brim_ears_max_angle);
+    one(object.brim_ears_detection_length);
+    object.brim_ears_outer_only.value = number() != 0;
+    print.combine_brims.value = number() != 0;
+    print.resolution.value = number();
+    print.filament_type.values.assign(1, std::array { "PLA", "PETG", "TPU", "PC" }.at(size_t(number())));
+    one(object.support_speed);
+
     print.curr_bed_type.value            = btPEI;
     print.gcode_label_objects.value      = false;
     print.emit_machine_limits_to_gcode.value = false;
@@ -218,6 +236,13 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     apply_job_settings(print);
     apply_job_settings(object);
     apply_job_settings(region);
+
+    // As Print::apply() does where it is not set for a kind of lines.
+    for (auto *filament : { &region.outer_wall_filament_id, &region.inner_wall_filament_id, &region.sparse_infill_filament_id,
+                            &region.internal_solid_filament_id, &region.top_surface_filament_id,
+                            &region.bottom_surface_filament_id })
+        filament->value = 1;
+
     print.machine_start_gcode.value = job_text.text("start");
     print.machine_end_gcode.value = job_text.text("end");
     print.time_lapse_gcode.value.clear();
@@ -250,6 +275,54 @@ static void simplify(ExtrusionEntityCollection &collection, double resolution)
         else if (auto *line = dynamic_cast<ExtrusionMultiPath*>(entity))
             for (ExtrusionPath &path : line->paths)
                 path.simplify(resolution);
+}
+
+// What the brim wants to know of a model: how high it is, and that it has one volume.
+static ModelObject *model_of(PrintObject &object, double height)
+{
+    ModelObject &model  = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+    ModelVolume &volume = *static_cast<ModelVolume*>(calloc(1, sizeof(ModelVolume)));
+    new (&model.config) ModelConfigObject();
+    new (&volume.m_transformation) Geometry::Transformation();
+    volume.object = &model;
+    volume.m_type = ModelVolumeType::MODEL_PART;
+    volume.m_id   = object.id();
+    volume.m_mesh = std::make_shared<const TriangleMesh>(
+        indexed_triangle_set({ { 0, 1, 2 } }, { { 0.f, 0.f, 0.f }, { 1.f, 0.f, 0.f }, { 0.f, 1.f, float(height) } }));
+    model.volumes.push_back(&volume);
+
+    groupedVolumeSlices group;
+    group.groupId    = 0;
+    group.volume_ids = { volume.m_id };
+    group.slices     = object.m_layers.front()->lslices;
+    object.firstLayerObjSliceByGroups = { group };
+
+    return &model;
+}
+
+// What Print::process() does before the skirt.
+static void make_brims(Print &print)
+{
+    DynamicPrintConfig config;
+    config.apply(print.m_config, true);
+    config.apply(print.m_objects.front()->m_config, true);
+    config.apply(print.m_print_regions.front()->config(), true);
+    Model::setPrintSpeedTable(config, print.m_config);
+    Model::setExtruderParams(config, 1);
+
+    std::vector<std::pair<ObjectID, unsigned int>> filaments;
+    std::vector<unsigned int>                      extruders { 0 };
+
+    for (const PrintObject *object : print.m_objects) {
+        filaments.emplace_back(object->id(), 1);
+        print.m_brimFilamentMap.emplace(object->id(), 0);
+    }
+
+    Polygons islands;
+
+    if (print.has_brim())
+        make_brim(print, print.make_try_cancel(), islands, print.m_brimMap, print.m_brimMapByInstance, filaments, extruders,
+                  &print.m_objectBrimAreasByInstance);
 }
 
 // Some of the layers as an object of its own, and where its copies are.
@@ -312,7 +385,7 @@ std::vector<double> layers_of_model(const std::vector<float> &middles, double mo
 }
 
 void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double> &heights,
-                 const std::vector<double> &numbers, const char *heading)
+                 const std::vector<double> &numbers, double model_height, const char *heading)
 {
     Print *all = nullptr;
     size_t layer_count = 0;
@@ -320,6 +393,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     for (const Part &part : read_parts(layers)) {
         // Those that are not as high are as if the model ended on top of their last layer.
         std::vector<double> own = heights;
+        bool is_whole = !heights.empty() && 2 * part.layers.size() == heights.size();
 
         if (size_t count = part.layers.size(); 2 * count < heights.size())
             own = layers_of(heights[2 * count - 1]);
@@ -338,12 +412,15 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
         all->m_objects.push_back(&object);
         region.m_print_region_id = 0;
         object.m_print = all;
-        object.m_model_object = static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+        static_cast<ObjectBase&>(object).m_id = ObjectID(all->m_objects.size());
+        object.m_model_object = model_of(object, is_whole ? model_height : object.m_layers.back()->print_z);
 
         for (const Point &copy : part.copies) {
             PrintInstance instance {};
             instance.print_object   = &object;
-            instance.model_instance = static_cast<ModelInstance*>(calloc(1, sizeof(ModelInstance)));
+            auto         *model    = static_cast<ModelInstance*>(calloc(1, sizeof(ModelInstance)));
+            model->object          = object.m_model_object;
+            instance.model_instance = model;
             instance.shift          = shift + copy;
             object.m_instances.push_back(instance);
         }
@@ -374,6 +451,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
             layer->lslices_bboxes.emplace_back(get_extents(island));
     }
 
+    make_brims(print);
     print._make_skirt();
 
     // From GCode::_do_export().
@@ -394,6 +472,13 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     gcode.m_pa_processor = std::make_unique<AdaptivePAProcessor>(gcode);
     gcode.m_cooling_buffer = std::make_unique<CoolingBuffer>(gcode);
     gcode.m_cooling_buffer->set_current_extruder(0, 0);
+
+    for (const Print::SkirtBrimGroup &group : print.skirt_brim_groups())
+        for (const Print::SkirtBrimGroup::Brim &brim : group.brims)
+            if (!brim.brim.empty())
+                gcode.m_objsWithBrim.insert(brim.instances.begin(), brim.instances.end());
+
+    gcode.m_brim_done = gcode.m_objsWithBrim.empty();
 
     // Printed as it is, with nothing worked out from it.
     fflush(stdout);

@@ -2,7 +2,7 @@
 
 //! The settings of printing. Those of lines are in [`crabslicer_toolpaths::InfillParams`].
 
-use crabslicer_geometry::Point;
+use crabslicer_geometry::{Point, Polygon};
 
 use crate::GcodeError;
 
@@ -138,7 +138,7 @@ pub struct OtherFlowRatios {
     pub sparse: f64,
     pub solid: f64,
 
-    /// Of every line of the first layer but the skirt.
+    /// Of every line of the first layer but the skirt and the brim.
     pub first_layer: f64,
 }
 
@@ -296,6 +296,88 @@ pub struct Skirt {
     pub width: Option<f64>,
 }
 
+/// Flat lines around the first layer that hold the print to the bed. Lengths are in millimetres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Brim {
+    pub kind: BrimKind,
+
+    /// Rounded down to an even number of lines. An automatic brim finds its own.
+    pub width: f64,
+
+    /// Between the brim and the model.
+    pub gap: f64,
+
+    /// Makes one brim of those that touch. Otherwise the first one has what both would cover.
+    pub is_combined: bool,
+
+    /// How much to feed, compared with what its lines should take.
+    pub flow_ratio: f64,
+
+    /// Of its lines, where the first layer has no width of its own. `None` is usual for the nozzle.
+    pub line_width: Option<f64>,
+
+    /// Gaps up to this between brims that become one are closed.
+    pub resolution: f64,
+
+    /// The corners of where it may be, in units, and rectangles in there that it has to leave out. Without any corners,
+    /// it may be anywhere.
+    pub bed: Polygon,
+    pub left_out: Vec<Polygon>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BrimKind {
+    None,
+    Outside,
+
+    /// In holes.
+    Inside,
+    Both,
+
+    /// Outside, where the shape of the model needs it.
+    Auto(AutoBrim),
+
+    /// Only at corners.
+    Ears(BrimEars),
+}
+
+impl BrimKind {
+    pub(crate) fn is_outside(self) -> bool {
+        !matches!(self, BrimKind::None | BrimKind::Inside)
+    }
+
+    pub(crate) fn is_inside(self) -> bool {
+        match self {
+            BrimKind::Inside | BrimKind::Both => true,
+            BrimKind::Ears(ears) => !ears.is_only_outside,
+            _ => false,
+        }
+    }
+}
+
+/// What decides how wide an automatic brim is, besides the model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoBrim {
+    /// How much wider than usual the filament needs it.
+    pub adhesion: f64,
+
+    /// The longer, the less the filament pulls itself off the bed while it cools.
+    pub thermal_length: f64,
+
+    /// The fastest that lines are printed, in millimetres a second.
+    pub speed: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrimEars {
+    /// In degrees. Corners that are wider have no ear.
+    pub widest_corner: f64,
+
+    /// Of the outline, what is smaller than this has no corners.
+    pub detail: f64,
+    pub is_only_outside: bool,
+}
+
 /// In degrees Celsius.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Temperatures {
@@ -320,6 +402,7 @@ pub struct GcodeParams {
     pub retraction: Retraction,
     pub cooling: Cooling,
     pub skirt: Skirt,
+    pub brim: Brim,
     pub temperatures: Temperatures,
 
     /// How far before its start a wall ends, in millimetres, so that the seam is not a bump.
@@ -348,7 +431,7 @@ pub struct GcodeParams {
 }
 
 impl GcodeParams {
-    /// OrcaSlicer's own settings, but without slower overhangs, for which the port has no speeds yet.
+    /// OrcaSlicer's own settings, but without a brim, and without slower overhangs, for which the port has no speeds yet.
     pub fn usual(nozzle_diameter: f64) -> Self {
         Self {
             flavor: Flavor::MarlinLegacy,
@@ -431,6 +514,17 @@ impl GcodeParams {
                 exhaust_fan_after: None,
             },
             skirt: Skirt { loops: 1, distance: 2.0, height: 1, start_angle: -135.0, least_filament: 0.0, width: None },
+            brim: Brim {
+                kind: BrimKind::None,
+                width: 0.0,
+                gap: 0.0,
+                is_combined: false,
+                flow_ratio: 1.0,
+                line_width: None,
+                resolution: 0.01,
+                bed: Polygon::default(),
+                left_out: Vec::new(),
+            },
             temperatures: Temperatures {
                 first_layer_nozzle: 200,
                 nozzle: 200,
@@ -460,10 +554,14 @@ impl GcodeParams {
         /// In degrees. No printer gets hotter.
         const HOTTEST: u32 = 600;
 
+        /// In millimetres. A brim is made of as many lines as it takes, so a mistake here would take forever.
+        const WIDEST_BRIM: f64 = 1000.0;
+
         /// In units: more than any bed, also of the coarser scale.
         const FURTHEST: u64 = 1_000_000_000_000;
 
-        let Self { speeds, accelerations, jerks, flow, filament, retraction, cooling, skirt, temperatures, .. } = self;
+        let Self { speeds, accelerations, jerks, flow, filament, retraction, cooling, temperatures, .. } = self;
+        let Self { skirt, brim, .. } = self;
         let is_usable = |value: f64| (0.0..=MOST).contains(&value);
         let is_speed = |speed: f64| (LEAST_SPEED..=MOST).contains(&speed);
         let is_speed_or_none = |speed: f64| speed == 0.0 || is_speed(speed);
@@ -511,6 +609,7 @@ impl GcodeParams {
             cooling.least_layer_time,
             skirt.distance,
             skirt.least_filament,
+            brim.resolution,
             self.seam_gap,
             self.resolution,
             retraction.lift_above,
@@ -526,7 +625,7 @@ impl GcodeParams {
         ];
 
         let is_ratio = |ratio: f64| (0.01..=100.0).contains(&ratio);
-        let ratios = [filament.flow_ratio, flow.all, flow.top, flow.bottom, flow.internal_bridge];
+        let ratios = [filament.flow_ratio, flow.all, flow.top, flow.bottom, flow.internal_bridge, brim.flow_ratio];
 
         let others = flow.others.map(|others| {
             let OtherFlowRatios { outer_wall, inner_wall, overhang, sparse, solid, first_layer } = others;
@@ -557,6 +656,20 @@ impl GcodeParams {
         let percents = [retraction.before_wipe, retraction.after_wipe, cooling.fan_min, cooling.fan_max];
         let is_near = |point: &Point| point.x.unsigned_abs().max(point.y.unsigned_abs()) <= FURTHEST;
 
+        let is_kind_usable = match brim.kind {
+            BrimKind::Auto(AutoBrim { adhesion, thermal_length, speed }) => {
+                is_ratio(adhesion) && is_speed(thermal_length) && is_usable(speed)
+            }
+            BrimKind::Ears(BrimEars { widest_corner, detail, .. }) => {
+                (0.0..=180.0).contains(&widest_corner) && is_usable(detail)
+            }
+            BrimKind::None | BrimKind::Outside | BrimKind::Inside | BrimKind::Both => true,
+        };
+
+        let is_brim_usable = is_kind_usable
+            && [brim.width, brim.gap].into_iter().all(|length| (0.0..=WIDEST_BRIM).contains(&length))
+            && brim.left_out.iter().chain([&brim.bed]).flat_map(|polygon| &polygon.points).all(is_near);
+
         let is_rest_usable = percents.into_iter().all(is_percent)
             && cooling.overhang_overlap.is_none_or(|overlap| (0.0..=1.0).contains(&overlap))
             && (0.1..=89.0).contains(&retraction.lift_slope)
@@ -574,6 +687,7 @@ impl GcodeParams {
         if are_speeds_usable
             && is_every_number_usable
             && is_rest_usable
+            && is_brim_usable
             && hottest.into_iter().all(|degrees| degrees <= HOTTEST)
         {
             Ok(())
