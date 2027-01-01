@@ -37,11 +37,11 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 - **Walls without any width.** With some settings a line of Arachne's comes out so narrow that OrcaSlicer stops slicing.
   The port goes on.
 - **Order of a layer's cuts.** OrcaSlicer's depends on its threads. The port's is the order of the triangles.
-- **Time-lapse pictures.** On printers with a moving bed or several nozzles, OrcaSlicer 2.5.5 writes the profile's
-  time-lapse G-code in the middle or at the end of a layer. The port writes it at the start, as for other printers, and
+- **Time-lapse pictures.** On printers with a moving bed or several nozzles, OrcaSlicer writes the profile's time-lapse
+  G-code in the middle or at the end of a layer. The port writes it at the start, as for other printers, and
   `build.sh` makes the reference do so too.
 - **Supports with next to no gap between them.** Where the support of one part ends as high as that on another, but for
-  rounding, OrcaSlicer 2.5.5 makes layers until the memory is full. The port makes none, and the reference is changed to
+  rounding, OrcaSlicer makes layers until the memory is full. The port makes none, and the reference is changed to
   do so too.
 - **What a profile asks for that is not there yet.** Such a setting is changed to the nearest that is
   (`crates/profiles/src/supported.rs`), and `Plan::changes` says so in plain words. OrcaSlicer gets the changed settings
