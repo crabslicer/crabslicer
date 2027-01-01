@@ -26,14 +26,23 @@ impl Flavor {
     }
 }
 
-/// How fast walls are that hang over what is below them. Zero is as fast as others.
+/// A speed that may depend on another one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum OverhangSpeed {
+pub enum SpeedShare {
     /// In millimetres a second.
     Absolute(f64),
 
-    /// Of the speed of the wall.
+    /// Of the other speed.
     Percent(f64),
+}
+
+impl SpeedShare {
+    pub fn of(self, other: f64) -> f64 {
+        match self {
+            SpeedShare::Absolute(speed) => speed,
+            SpeedShare::Percent(percent) => other * percent / 100.0,
+        }
+    }
 }
 
 /// In millimetres a second. A line's speed of zero stands for as fast as the filament melts.
@@ -46,6 +55,10 @@ pub struct Speeds {
     pub sparse: f64,
     pub solid: f64,
     pub top: f64,
+    pub support: f64,
+
+    /// Of supports next to the model.
+    pub support_interface: f64,
 
     /// Of the walls of the first layer.
     pub first_layer: f64,
@@ -65,12 +78,16 @@ pub struct Speeds {
     /// Walls are short when a circle as long has up to this radius, in millimetres.
     pub small_wall_radius: f64,
 
+    /// The same for short lines of supports, of the speed of others. Zero is half of that.
+    pub small_supports: SpeedShare,
+    pub small_support_radius: f64,
+
     /// Over how many layers the speed rises from that of the first layer.
     pub slow_layers: u32,
 
-    /// Where up to a quarter of the width, a half, three quarters or nearly all of it hangs over. Nothing is printed
-    /// slower yet: these only tell where a line may be cut for the fan.
-    pub overhangs: [OverhangSpeed; 4],
+    /// Where up to a quarter of the width, a half, three quarters or nearly all of it hangs over, of the speed of the wall.
+    /// Zero is as fast as that. Nothing is printed slower yet: these only tell where a line may be cut for the fan.
+    pub overhangs: [SpeedShare; 4],
 }
 
 /// In millimetres a second, each second. Zero is as `usual`; when that is zero too, the printer's own are left as they
@@ -137,6 +154,8 @@ pub struct OtherFlowRatios {
     pub overhang: f64,
     pub sparse: f64,
     pub solid: f64,
+    pub support: f64,
+    pub support_interface: f64,
 
     /// Of every line of the first layer but the skirt and the brim.
     pub first_layer: f64,
@@ -248,6 +267,9 @@ pub struct Cooling {
     /// `None` is that of overhangs.
     pub internal_bridge_fan: Option<u32>,
 
+    /// Of supports next to the model. `None` is as usual.
+    pub support_interface_fan: Option<u32>,
+
     /// Prints slower where a layer would take less than `least_layer_time`.
     pub slows_down: bool,
     pub least_layer_time: f64,
@@ -285,6 +307,9 @@ pub struct Skirt {
 
     /// In layers.
     pub height: u32,
+
+    /// Layers that are only of supports have a skirt too where it would otherwise grow by more than this at once.
+    pub most_layer_height: f64,
 
     /// Where it starts, in degrees counter-clockwise from the right.
     pub start_angle: f64,
@@ -339,6 +364,17 @@ pub enum BrimKind {
 
     /// Only at corners.
     Ears(BrimEars),
+}
+
+impl Brim {
+    /// Whether any model gets one, as far as the settings tell.
+    pub(crate) fn is_wanted(&self) -> bool {
+        match self.kind {
+            BrimKind::None => false,
+            BrimKind::Auto(_) => true,
+            _ => self.width > 0.0,
+        }
+    }
 }
 
 impl BrimKind {
@@ -443,6 +479,8 @@ impl GcodeParams {
                 sparse: 100.0,
                 solid: 100.0,
                 top: 100.0,
+                support: 80.0,
+                support_interface: 80.0,
                 first_layer: 30.0,
                 first_layer_infill: 60.0,
                 travel: 120.0,
@@ -451,8 +489,10 @@ impl GcodeParams {
                 skirt: 50.0,
                 small_walls: 30.0,
                 small_wall_radius: 0.0,
+                small_supports: SpeedShare::Percent(50.0),
+                small_support_radius: 0.0,
                 slow_layers: 0,
-                overhangs: [OverhangSpeed::Absolute(0.0); 4],
+                overhangs: [SpeedShare::Absolute(0.0); 4],
             },
             accelerations: Accelerations {
                 usual: 500.0,
@@ -501,6 +541,7 @@ impl GcodeParams {
                 fan_layer_time: 60.0,
                 overhang_fan: 100,
                 internal_bridge_fan: None,
+                support_interface_fan: None,
                 slows_down: true,
                 least_layer_time: 5.0,
                 least_speed: 10.0,
@@ -513,7 +554,15 @@ impl GcodeParams {
                 exhaust_fan: None,
                 exhaust_fan_after: None,
             },
-            skirt: Skirt { loops: 1, distance: 2.0, height: 1, start_angle: -135.0, least_filament: 0.0, width: None },
+            skirt: Skirt {
+                loops: 1,
+                distance: 2.0,
+                height: 1,
+                most_layer_height: 0.75 * nozzle_diameter,
+                start_angle: -135.0,
+                least_filament: 0.0,
+                width: None,
+            },
             brim: Brim {
                 kind: BrimKind::None,
                 width: 0.0,
@@ -571,15 +620,19 @@ impl GcodeParams {
 
         let from_line = [speeds.outer_wall, speeds.inner_wall, speeds.bridge, speeds.internal_bridge];
         let from_line = [&from_line[..], &[speeds.sparse, speeds.solid, speeds.top]].concat();
+        let of_supports = [speeds.support, speeds.support_interface];
+        let of_small_supports = of_supports.map(|speed| speeds.small_supports.of(speed));
         let always = [speeds.first_layer, speeds.first_layer_infill, speeds.travel, speeds.first_layer_travel];
 
-        let are_speeds_usable = from_line.iter().all(|&speed| is_speed(speed) || speed == 0.0 && is_limited)
-            && always.into_iter().chain([retraction.speed]).all(is_speed)
-            && [speeds.small_walls, speeds.vertical, speeds.skirt, retraction.return_speed]
-                .into_iter()
-                .all(is_speed_or_none)
-            && retraction.wipe_speed.is_none_or(is_speed)
-            && is_speed(cooling.least_speed);
+        let are_speeds_usable =
+            from_line.iter().chain(&of_supports).all(|&speed| is_speed(speed) || speed == 0.0 && is_limited)
+                && always.into_iter().chain([retraction.speed]).all(is_speed)
+                && [speeds.small_walls, speeds.vertical, speeds.skirt, retraction.return_speed]
+                    .into_iter()
+                    .chain(of_small_supports)
+                    .all(is_speed_or_none)
+                && retraction.wipe_speed.is_none_or(is_speed)
+                && is_speed(cooling.least_speed);
 
         let Accelerations { usual, outer_wall, inner_wall, first_layer, travel, first_layer_travel, .. } =
             *accelerations;
@@ -588,7 +641,7 @@ impl GcodeParams {
         let corners = [jerks.usual, jerks.outer_wall, jerks.inner_wall, jerks.top, jerks.infill, jerks.first_layer];
 
         let overhangs = speeds.overhangs.map(|speed| match speed {
-            OverhangSpeed::Absolute(value) | OverhangSpeed::Percent(value) => value,
+            SpeedShare::Absolute(value) | SpeedShare::Percent(value) => value,
         });
 
         let limits = self.limits.map(|limits| [limits.accelerations, limits.speeds, limits.jerks].concat());
@@ -601,6 +654,7 @@ impl GcodeParams {
 
         let lengths = [
             speeds.small_wall_radius,
+            speeds.small_support_radius,
             retraction.length,
             retraction.least_travel,
             retraction.wipe_length,
@@ -608,6 +662,7 @@ impl GcodeParams {
             cooling.fan_layer_time,
             cooling.least_layer_time,
             skirt.distance,
+            skirt.most_layer_height,
             skirt.least_filament,
             brim.resolution,
             self.seam_gap,
@@ -628,9 +683,10 @@ impl GcodeParams {
         let ratios = [filament.flow_ratio, flow.all, flow.top, flow.bottom, flow.internal_bridge, brim.flow_ratio];
 
         let others = flow.others.map(|others| {
-            let OtherFlowRatios { outer_wall, inner_wall, overhang, sparse, solid, first_layer } = others;
+            let OtherFlowRatios { outer_wall, inner_wall, overhang, sparse, solid, .. } = others;
+            let OtherFlowRatios { support, support_interface, first_layer, .. } = others;
 
-            [outer_wall, inner_wall, overhang, sparse, solid, first_layer]
+            [outer_wall, inner_wall, overhang, sparse, solid, support, support_interface, first_layer]
         });
 
         let is_every_number_usable =
@@ -648,6 +704,7 @@ impl GcodeParams {
         let fans = [
             cooling.first_layer_fan,
             cooling.internal_bridge_fan,
+            cooling.support_interface_fan,
             cooling.additional_fan,
             cooling.exhaust_fan,
             cooling.exhaust_fan_after,

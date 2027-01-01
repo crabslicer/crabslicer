@@ -29,7 +29,7 @@ pub enum Group {
     Still,
 }
 
-const KINDS: [(&str, Group); 19] = [
+const KINDS: [(&str, Group); 21] = [
     ("Outer wall", Group::Line(LineKind::OuterWall)),
     ("Inner wall", Group::Line(LineKind::InnerWall)),
     ("Overhang wall", Group::Line(LineKind::Overhang)),
@@ -49,6 +49,8 @@ const KINDS: [(&str, Group); 19] = [
     ("Restart", Group::Restart),
     ("Loading filament", Group::Still),
     ("Nothing yet", Group::Still),
+    ("Support", Group::Line(LineKind::Support)),
+    ("Support interface", Group::Line(LineKind::SupportInterface)),
 ];
 const TRAVEL: Kind = 13;
 const NOTHING: Kind = 18;
@@ -69,6 +71,8 @@ fn kind_of(step: &Move) -> Kind {
         (MoveKind::Extrude, Role::Skirt) => 9,
         (MoveKind::Extrude, Role::Brim) => 10,
         (MoveKind::Extrude, Role::Custom) => 11,
+        (MoveKind::Extrude, Role::Support) => 19,
+        (MoveKind::Extrude, Role::SupportInterface) => 20,
         (MoveKind::Extrude, _) => 12,
         (MoveKind::Travel, _) => TRAVEL,
         (MoveKind::Wipe, _) => 14,

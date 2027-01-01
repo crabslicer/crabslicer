@@ -70,7 +70,8 @@ for name in "${CHANGED[@]}"; do
     # G-code is only written, and not read again to tell how long it takes.
     # A printer with a bed that moves or with two nozzles would take its picture of a layer twice: the second time in
     # the middle of the layer, which is meant for Bambu Lab's printers only.
-    GCode) sed -e 's/^ *m_processor.process_buffer(std::string(gcode));$//' \
+    # Nobody is there to be warned of empty layers.
+    GCode) sed -e 's/const_cast<Print\*>(object.print())->active_step_add_warning(/(void) std::make_tuple(/' -e 's/^ *m_processor.process_buffer(std::string(gcode));$//' \
         -e 's/\(timelapse_gcode_for_traditional = \)((is_i3.*/\1is_BBL_Printer();/' "$file" ;;
     # The curve through the seams, from spline.cpp.
     GCode/SeamPlacer) sed -e 's/Geometry::fit_cubic_bspline(/curve_in_order(/' -e '/^namespace Slic3r {/{

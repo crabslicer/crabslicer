@@ -7,7 +7,7 @@ use crabslicer_geometry::{Point, Scale};
 
 use crate::lines::{Line, Role};
 use crate::outline_tree::OutlineTree;
-use crate::params::{GcodeParams, OverhangSpeed};
+use crate::params::{GcodeParams, SpeedShare};
 use crate::writer::EPSILON;
 
 type Place = [f64; 2];
@@ -96,11 +96,8 @@ impl Rules {
             usual = usual.min(fastest);
         }
 
-        let percent = |speed: OverhangSpeed| {
-            let speed = match speed {
-                OverhangSpeed::Absolute(speed) => speed,
-                OverhangSpeed::Percent(percent) => usual * percent / 100.0,
-            };
+        let percent = |speed: SpeedShare| {
+            let speed = speed.of(usual);
 
             if speed < LEAST_SPEED { 100.0 } else { speed * 100.0 / usual }
         };

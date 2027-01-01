@@ -89,21 +89,8 @@ static void print(const ExtrusionEntitiesPtr &entities)
     }
 }
 
-void print_support_areas(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers, const char *heading)
+static void generate(PrintObject &object, const char *heading)
 {
-    PrintObject &object = *make_filled_print(layers, numbers).object;
-    auto        &model  = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
-    object.m_model_object = &model;
-
-    for (size_t i = 0; i < layers.size(); ++ i) {
-        Layer &layer = *object.m_layers[i];
-        layer.get_region(0)->raw_slices = layers[i];
-        layer.make_fills(nullptr);
-
-        for (const ExPolygon &island : layer.lslices)
-            layer.lslices_bboxes.emplace_back(get_extents(island));
-    }
-
     object.m_slicing_params = SlicingParameters::create_from_config(object.print()->config(), object.config(),
         object.m_layers.back()->print_z, { 0 }, Vec3d::Ones());
 
@@ -125,9 +112,11 @@ void print_support_areas(const std::vector<ExPolygons> &layers, const std::vecto
     supports.generate_base_layers(object, bottom, top, between, areas);
     supports.trim_top_contacts_by_bottom_contacts(object, bottom, top);
 
-    print("top", top, heading);
-    print("bottom", bottom, heading);
-    print("between", between, heading);
+    if (heading) {
+        print("top", top, heading);
+        print("bottom", bottom, heading);
+        print("between", between, heading);
+    }
 
     // Where build.sh leaves out a gap of nothing but rounding, the layer above it has no height, which would end in an
     // exception.
@@ -145,6 +134,32 @@ void print_support_areas(const std::vector<ExPolygons> &layers, const std::vecto
     generate_support_layers(object, raft, bottom, top, between, dense, base_dense);
     generate_support_toolpaths(object.support_layers(), object.config(), params, slicing, raft, bottom, top, between,
                                dense, base_dense);
+}
+
+void make_supports(PrintObject &object, const char *heading)
+{
+    for (Layer *layer : object.m_layers)
+        layer->get_region(0)->raw_slices = layer->lslices;
+
+    // One that has nothing painted on it.
+    ModelObject *model = object.m_model_object;
+    object.m_model_object = static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+    generate(object, heading);
+    object.m_model_object = model;
+}
+
+void print_support_areas(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers, const char *heading)
+{
+    PrintObject &object = *make_filled_print(layers, numbers).object;
+
+    for (Layer *layer : object.m_layers) {
+        layer->make_fills(nullptr);
+
+        for (const ExPolygon &island : layer->lslices)
+            layer->lslices_bboxes.emplace_back(get_extents(island));
+    }
+
+    make_supports(object, heading);
 
     for (const SupportLayer *layer : object.support_layers()) {
         printf("%sprinted/%llx/%llx\n", heading, bits(layer->print_z), bits(layer->height));

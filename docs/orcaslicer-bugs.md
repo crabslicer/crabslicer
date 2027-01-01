@@ -23,8 +23,10 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [8](#8-lengths-compared-with-squared-lengths) | Lengths compared with squared lengths | Read | Kept |
 | [9](#9-one-end-too-few-is-marked-as-used) | One end too few is marked as used | Read | Kept |
 | [10](#10-straight-lines-have-no-box) | Straight lines have no box | Read | Kept |
+| [13](#13-the-brim-makes-room-for-supports-in-the-air) | The brim makes room for supports in the air | Read | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
+| [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
 
 Files are below `src/libslic3r`.
 
@@ -140,6 +142,16 @@ looks for steep overhangs. So part of the layer below may be missing there.
 - **When:** only with `overhang_reverse`.
 - **Fix:** ask for the box with its border (`IncludeBoundary`).
 
+### 13. The brim makes room for supports in the air
+
+`Brim.cpp`, where `no_brim_area_support` is filled, and `Print.cpp`, `first_layer_islands()`
+
+Both take `support_layers().front()` for the supports on the bed, without looking at how high it is.
+
+- **When:** all supports of an object stand on the object itself. The lowest of them is then somewhere up in the air, but
+  the brim is still cut out below it, and the skirt goes around it.
+- **Fix:** only take that layer if its bottom is on the bed.
+
 ## Harmless
 
 ### 11. The wipe tower is looked for in the corner
@@ -157,6 +169,16 @@ is worked out as if the tower were in the corner of the bed, also when there is 
 
 After some changes of layer, `;HEIGHT:` comes twice with the same number: once with the layer and once with the first
 line.
+
+### 14. A mark for the fan stays in the file
+
+`GCode/CoolingBuffer.cpp`, `apply_layer_cooldown()`
+
+`;_SUPP_INTERFACE_FAN_END` is only taken out if the fan was changed at the mark before it. In layers where it was not, such
+as the first ones without a fan, the mark stays in the G-code as a comment. The marks for bridges and for ironing are
+always taken out.
+
+- **Fix:** ask whether the fan was changed inside that branch, as the one for ironing does.
 
 ## Adding one
 

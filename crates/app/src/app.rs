@@ -1965,7 +1965,9 @@ impl App {
             (LineKind::Top, "Top surface"),
             (LineKind::Bottom, "Bottom surface"),
             (LineKind::Bridge, "Bridge"),
-            (LineKind::Other, "Skirt, brim, start and end"),
+            (LineKind::Support, "Support"),
+            (LineKind::SupportInterface, "Support interface"),
+            (LineKind::Other, "Skirt, brim, other"),
         ];
 
         // What is not drawn has no color.
@@ -3006,6 +3008,13 @@ fn show_row(ui: &mut Ui, look: &Look, row: &Row, profile: &Settings, changes: &m
                         }
                     }
                 });
+            }
+            Field::Switch { key } => {
+                let mut is_on = settings::is_on(key, profile, changes);
+
+                if ui.checkbox(&mut is_on, "").changed() {
+                    settings::switch(key, is_on, profile, changes);
+                }
             }
             Field::NotYet => {
                 ui.label(RichText::new("Not yet").color(look.dim));

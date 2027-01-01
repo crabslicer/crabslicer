@@ -13,54 +13,50 @@ use crabslicer_toolpaths::{BridgeLines, Flow, InfillParams, Length, LineWidths, 
 use crate::Layers;
 use crate::infill::Print;
 
+const EXPECT: &str = "these widths are usable";
+
+/// What is the same for the supports as for the rest of the print.
+pub fn supports_for(print: &Print, line_width: f64, width: f64) -> SupportParams {
+    let (infill, walls) = (&print.infill, &print.walls);
+    let first_layer_width = infill.widths.first_layer.unwrap_or(width);
+
+    SupportParams {
+        flow: Flow::new(width as f32, infill.layer_height as f32).expect(EXPECT),
+        first_layer_flow: Flow::new(first_layer_width as f32, infill.first_layer_height as f32).expect(EXPECT),
+        layer_height: infill.layer_height,
+        nozzle_diameter: infill.nozzle_diameter.into(),
+        line_width,
+        outer_wall: walls.flows.outer,
+        inner_wall: walls.flows.inner,
+        bridges: infill.bridges,
+        has_thick_bridges: infill.has_thick_bridges,
+        has_overhang_walls: walls.finds_overhangs,
+        ..SupportParams::usual(0.4, 0.2).expect(EXPECT)
+    }
+}
+
 /// Settings that between them reach every part of the search for what needs support, and of the way down.
 pub fn supported_prints() -> Vec<(&'static str, Print, SupportParams)> {
-    let expect = "these widths are usable";
-    let walls = WallParams::usual(0.4, 0.2).expect(expect);
+    let walls = WallParams::usual(0.4, 0.2).expect(EXPECT);
     let usual = InfillParams::usual(0.4, 0.2);
 
     let widths =
         LineWidths { outer_wall: 0.42, inner_wall: 0.45, sparse: 0.5, solid: 0.42, top: 0.4, first_layer: Some(0.6) };
 
     let uneven = InfillParams { first_layer_height: 0.3, layer_height: 0.16, widths, ..usual };
-    let print = |infill| Print::new(infill, walls).expect(expect);
-
-    let first_layer_flow = |infill: &InfillParams, width: f64| {
-        let width = infill.widths.first_layer.unwrap_or(width);
-
-        Flow::new(width as f32, infill.first_layer_height as f32).expect(expect)
-    };
-
-    // What is the same for the supports as for the rest of the print.
-    let for_print = |print: &Print, line_width: f64, width: f64| {
-        let (infill, walls) = (&print.infill, &print.walls);
-
-        SupportParams {
-            flow: Flow::new(width as f32, infill.layer_height as f32).expect(expect),
-            first_layer_flow: first_layer_flow(infill, width),
-            layer_height: infill.layer_height,
-            nozzle_diameter: infill.nozzle_diameter.into(),
-            line_width,
-            outer_wall: walls.flows.outer,
-            inner_wall: walls.flows.inner,
-            bridges: infill.bridges,
-            has_thick_bridges: infill.has_thick_bridges,
-            has_overhang_walls: walls.finds_overhangs,
-            ..SupportParams::usual(0.4, 0.2).expect(expect)
-        }
-    };
+    let print = |infill| Print::new(infill, walls).expect(EXPECT);
 
     let plain = print(usual);
     let other = print(uneven);
     let bridges = BridgeLines { width: Some(0.38), ratio: 0.9 };
     let mut thick = print(InfillParams { has_thick_bridges: true, bridges, ..uneven });
-    let thread = bridges.flow(0.4, thick.walls.flows.inner, true).expect(expect);
+    let thread = bridges.flow(0.4, thick.walls.flows.inner, true).expect(EXPECT);
     thick.walls.flows.overhang = thread;
     thick.walls.first_layer_flows.overhang = thread;
 
-    let of_plain = for_print(&plain, 0.45, 0.42);
-    let of_other = for_print(&other, 0.42, 0.36);
-    let of_thick = for_print(&thick, 0.42, 0.4);
+    let of_plain = supports_for(&plain, 0.45, 0.42);
+    let of_other = supports_for(&other, 0.42, 0.36);
+    let of_thick = supports_for(&thick, 0.42, 0.4);
 
     let snug = ShapeStyle::Snug;
     let all = Threshold::Angle(80.0);

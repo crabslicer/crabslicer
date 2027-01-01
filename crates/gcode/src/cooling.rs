@@ -19,6 +19,8 @@ pub const OVERHANG_START: &str = ";_OVERHANG_FAN_START";
 pub const OVERHANG_END: &str = ";_OVERHANG_FAN_END";
 pub const INTERNAL_BRIDGE_START: &str = ";_INTERNAL_BRIDGE_FAN_START";
 pub const INTERNAL_BRIDGE_END: &str = ";_INTERNAL_BRIDGE_FAN_END";
+pub const SUPPORT_INTERFACE_START: &str = ";_SUPP_INTERFACE_FAN_START";
+pub const SUPPORT_INTERFACE_END: &str = ";_SUPP_INTERFACE_FAN_END";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Marker {
@@ -27,6 +29,16 @@ enum Marker {
     OverhangEnd,
     InternalBridgeStart,
     InternalBridgeEnd,
+    SupportInterfaceStart,
+    SupportInterfaceEnd,
+}
+
+/// The speeds of the fan for a layer, where they differ from the usual one.
+struct Fans {
+    usual: u32,
+    overhang: Option<u32>,
+    internal_bridge: Option<u32>,
+    support_interface: Option<u32>,
 }
 
 /// A command that takes time or sets a speed, or a marker.
@@ -110,18 +122,18 @@ impl Cooler {
         self.write(text, &steps, layer, time)
     }
 
-    /// The speeds of the fan for a layer: usually, over overhangs, and over internal bridges, where they differ.
-    fn fans(&self, layer: usize, time: f32) -> (u32, Option<u32>, Option<u32>) {
+    fn fans(&self, layer: usize, time: f32) -> Fans {
         let params = &self.params;
         let until = params.layers_without_fan as usize;
         let first = params.first_layer_fan.filter(|_| until == 0);
+        let always = |usual: u32| Fans { usual, overhang: None, internal_bridge: None, support_interface: None };
 
         if let (0, Some(speed)) = (layer, first) {
-            return (speed, None, None);
+            return always(speed);
         }
 
         if layer < until {
-            return (0, None, None);
+            return always(0);
         }
 
         let mut usual = if params.keeps_fan_on { params.fan_min as u32 } else { 0 };
@@ -160,7 +172,12 @@ impl Cooler {
 
         let overhang = (overhang > usual).then_some(overhang);
 
-        (usual, overhang, params.internal_bridge_fan.or(overhang))
+        Fans {
+            usual,
+            overhang,
+            internal_bridge: params.internal_bridge_fan.or(overhang),
+            support_interface: params.support_interface_fan,
+        }
     }
 
     /// Finds everything that takes time or sets a speed.
@@ -203,6 +220,8 @@ impl Cooler {
                     OVERHANG_END => Some(Marker::OverhangEnd),
                     INTERNAL_BRIDGE_START => Some(Marker::InternalBridgeStart),
                     INTERNAL_BRIDGE_END => Some(Marker::InternalBridgeEnd),
+                    SUPPORT_INTERFACE_START => Some(Marker::SupportInterfaceStart),
+                    SUPPORT_INTERFACE_END => Some(Marker::SupportInterfaceEnd),
                     _ => continue,
                 };
 
@@ -284,7 +303,7 @@ impl Cooler {
 
     fn write(&mut self, text: &str, steps: &[Step], layer: usize, time: f32) -> String {
         let mut out = String::with_capacity(text.len());
-        let (usual, overhang, internal_bridge) = self.fans(layer, time);
+        let Fans { usual, overhang, internal_bridge, support_interface } = self.fans(layer, time);
         let weakest = self.params.weakest_fan;
 
         // The layer before may have ended over nothing.
@@ -304,7 +323,7 @@ impl Cooler {
 
         let mut position = 0;
         let mut speed = 0;
-        let (mut is_over_nothing, mut is_over_sparse) = (false, false);
+        let (mut is_over_nothing, mut is_over_sparse, mut is_below_model) = (false, false, false);
 
         for step in steps {
             out.push_str(&text[position..step.text.start]);
@@ -325,6 +344,19 @@ impl Cooler {
 
                     true
                 }
+                Some(Marker::SupportInterfaceStart) => {
+                    support_interface.is_some() && !std::mem::replace(&mut is_below_model, true)
+                }
+                Some(Marker::SupportInterfaceEnd) => {
+                    let has_ended = std::mem::take(&mut is_below_model);
+
+                    // OrcaSlicer forgets to take it out where the fan was left as it is.
+                    if !has_ended {
+                        out.push_str(&text[step.text.clone()]);
+                    }
+
+                    has_ended
+                }
                 Some(Marker::LineEnd) => false,
                 None => {
                     write_move(&mut out, &text[step.text.clone()], step, &mut speed);
@@ -336,7 +368,8 @@ impl Cooler {
             if has_changed {
                 let over_nothing = overhang.filter(|_| is_over_nothing);
                 let over_sparse = internal_bridge.filter(|_| is_over_sparse);
-                let speed = over_nothing.or(over_sparse).unwrap_or(usual);
+                let below_model = support_interface.filter(|_| is_below_model);
+                let speed = over_nothing.or(over_sparse).or(below_model).unwrap_or(usual);
 
                 if self.current_fan.replace(speed) != Some(speed) {
                     out.push_str(&fan_command(speed, weakest));

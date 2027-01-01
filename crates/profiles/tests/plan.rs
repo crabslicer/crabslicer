@@ -7,6 +7,8 @@ use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
 use crabslicer_slicing::ExpansionDirection;
 use crabslicer_slicing::LayerHeights;
+use crabslicer_supports::{PrintedSupport, SupportLine, SupportPart, SupportPiece};
+use crabslicer_toolpaths::Flow;
 
 fn example() -> Brand {
     Brand::read_packed("Example", None, include_bytes!("../../../tests/data/profiles.json")).unwrap()
@@ -45,6 +47,7 @@ fn alone<'a>(layers: &'a [Vec<Region>], heights: &'a LayerHeights) -> Solid<'a> 
         model_height: heights.tops().last().copied().unwrap_or(0.0),
         has_lines_on_bed: true,
         copies: &[Point { x: 0, y: 0 }],
+        supports: &[],
     }
 }
 
@@ -75,18 +78,47 @@ fn a_plan_has_the_settings_of_all_three() {
 
 #[test]
 fn says_what_it_does_not_do() {
-    let plan = plan();
+    let plan = with_settings(&[("support_type", "tree(auto)")]);
 
-    assert!(plan.changes.iter().any(|change| change.contains("supports")));
+    assert!(plan.changes.iter().any(|change| change.contains("branches of a tree")));
+    assert_eq!(plan.settings.choice("support_type"), "normal(auto)");
     // Arachne's walls are what is usual.
     assert!(plan.walls.variable_width.is_some());
     assert!(!plan.changes.iter().any(|change| change.contains("Arachne")));
-    assert!(!plan.settings.is("enable_support"));
+}
 
-    // The other quality does not ask for them.
+#[test]
+fn supports_are_made_where_the_profile_asks_for_them() {
+    let standard = plan();
     let fine = Plan::from_settings(settings("0.12mm Fine")).unwrap();
+    let enforced = with_settings(&[("enable_support", "0"), ("enforce_support_layers", "5")]);
 
-    assert!(!fine.changes.iter().any(|change| change.contains("supports")));
+    assert!(standard.settings.is("enable_support") && standard.supports.is_some());
+    assert!(!standard.changes.iter().any(|change| change.contains("upports")));
+    assert!(fine.supports.is_none());
+    assert!(enforced.supports.is_some());
+}
+
+#[test]
+fn supports_have_to_be_on_the_bed_too() {
+    let plan = plan();
+    let layers = blocks(20.0, 1);
+    let heights = heights(&layers);
+
+    let check = |x: i64| {
+        let path = [0, 10].map(|y| Point::new(x * 1_000_000, y * 1_000_000)).to_vec();
+        let piece = SupportPiece { path, flow: Flow::new(0.4, 0.2).unwrap() };
+        let line = SupportLine { is_dense: false, pieces: vec![piece] };
+        let parts = vec![SupportPart { lines: vec![line], keeps_order: false }];
+        let supports = [PrintedSupport { top: 0.25, height: 0.25, parts, areas: Vec::new() }];
+        let solid = Solid { supports: &supports, ..alone(&layers, &heights) };
+        let facts = plan.facts("block", LocalTime::default(), &[alone(&layers, &heights)]).unwrap();
+
+        plan.check_place(&facts, &[solid]).map_err(|error| error.place)
+    };
+
+    assert_eq!(check(100), Ok(()));
+    assert_eq!(check(120).unwrap_err(), "printable_area");
 }
 
 #[test]
@@ -142,7 +174,7 @@ fn a_print_has_to_fit_the_printer() {
     assert_eq!(check(&plan, 180.0, 1).unwrap_err(), "bed_exclude_area");
 }
 
-fn with_brim(changes: &[(&str, &str)]) -> Plan {
+fn with_settings(changes: &[(&str, &str)]) -> Plan {
     let mut settings = settings("0.20mm Standard");
 
     for (key, text) in changes {
@@ -154,7 +186,7 @@ fn with_brim(changes: &[(&str, &str)]) -> Plan {
 
 #[test]
 fn a_brim_is_what_the_profile_asks_for() {
-    let kind = |kind, width| with_brim(&[("brim_type", kind), ("brim_width", width)]).gcode.brim.kind;
+    let kind = |kind, width| with_settings(&[("brim_type", kind), ("brim_width", width)]).gcode.brim.kind;
 
     assert_eq!(kind("no_brim", "5"), BrimKind::None);
     assert_eq!(kind("outer_only", "0"), BrimKind::None);
@@ -166,7 +198,7 @@ fn a_brim_is_what_the_profile_asks_for() {
     assert!(matches!(kind("auto_brim", "0"), BrimKind::Auto(_)));
 
     // Ears that are painted would need a project file.
-    let painted = with_brim(&[("brim_type", "painted"), ("brim_width", "5")]);
+    let painted = with_settings(&[("brim_type", "painted"), ("brim_width", "5")]);
 
     assert_eq!(painted.gcode.brim.kind, BrimKind::None);
     assert!(painted.changes.iter().any(|change| change.contains("painted")));
@@ -177,7 +209,7 @@ fn an_automatic_brim_knows_the_filament_and_the_speed() {
     let auto = |filament| {
         let changes = [("brim_type", "auto_brim"), ("filament_type", filament), ("sparse_infill_speed", "432")];
 
-        match with_brim(&changes).gcode.brim.kind {
+        match with_settings(&changes).gcode.brim.kind {
             BrimKind::Auto(auto) => (auto.adhesion, auto.thermal_length, auto.speed),
             other => panic!("{other:?}"),
         }
@@ -201,7 +233,7 @@ fn a_brim_against_the_outer_walls_has_them_printed_first() {
         ("outer_and_inner", "5", true),
         ("leading_edge_only", "5", true),
     ] {
-        let plan = with_brim(&[("brim_type", kind), ("brim_width", width)]);
+        let plan = with_settings(&[("brim_type", kind), ("brim_width", width)]);
 
         assert_eq!(plan.walls.starts_outside_on_first_layer, expected, "{kind} {width}");
     }
@@ -211,7 +243,7 @@ fn a_brim_against_the_outer_walls_has_them_printed_first() {
 fn a_brim_is_cut_off_at_the_edge_of_the_bed() {
     let check = |size: f64, changes: &[(&str, &str)]| {
         let brim = [("brim_type", "outer_only"), ("brim_width", "8"), ("skirt_loops", "0")];
-        let plan = with_brim(&[&brim[..], changes].concat());
+        let plan = with_settings(&[&brim[..], changes].concat());
         let layers = blocks(size, 1);
         let heights = heights(&layers);
         let solids = [alone(&layers, &heights)];
@@ -267,6 +299,7 @@ fn knows_all_models_of_a_print() {
             model_height: of_high.top(of_high.count() - 1),
             has_lines_on_bed: true,
             copies: &two,
+            supports: &[],
         },
         Solid {
             layers: &low,
@@ -274,6 +307,7 @@ fn knows_all_models_of_a_print() {
             model_height: of_low.top(of_low.count() - 1),
             has_lines_on_bed: true,
             copies: &one,
+            supports: &[],
         },
     ];
 
@@ -292,6 +326,7 @@ fn knows_all_models_of_a_print() {
         model_height: of_high.top(of_high.count() - 1),
         has_lines_on_bed: true,
         copies: &[at(0), at(105)],
+        supports: &[],
     }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();
 

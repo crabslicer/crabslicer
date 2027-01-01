@@ -42,8 +42,12 @@ pub fn make_skirt(
         return Ok(SkirtLines::default());
     }
 
-    let corners = solids.iter().flat_map(|solid| solid.corners(skirt.height as usize, params.position));
-    let hull = convex_hull(corners.chain(brims).collect());
+    let count = skirt.height as usize;
+    let tops = solids.iter().filter_map(|solid| solid.heights.tops().iter().take(count).next_back());
+    let top = tops.copied().fold(0.0, f64::max);
+    let corners = solids.iter().flat_map(|solid| solid.corners(count, params.position));
+    let of_supports = solids.iter().flat_map(|solid| solid.support_corners(top, params.position));
+    let hull = convex_hull(corners.chain(of_supports).chain(brims).collect());
 
     if hull.points.len() < 3 {
         return Ok(SkirtLines::default());
@@ -178,6 +182,7 @@ mod tests {
                     model_height: 0.2,
                     has_lines_on_bed: true,
                     copies: &[Point::default()],
+                    supports: &[],
                 }],
                 [],
                 &flow,

@@ -16,7 +16,7 @@ use crabslicer_toolpaths::{
     WallSequence,
 };
 
-use crate::gcode::printed;
+use crate::gcode::{printed, printed_with_supports};
 use crate::infill::Print;
 use crate::supports::supported_prints;
 
@@ -53,6 +53,15 @@ impl Part {
     }
 }
 
+/// Everything about a print but the model.
+#[derive(Clone)]
+pub struct Job {
+    pub print: Print,
+    pub gcode: GcodeParams,
+    pub supports: Option<SupportParams>,
+    pub parts: Vec<Part>,
+}
+
 #[derive(Clone)]
 pub enum Stage {
     Contours,
@@ -63,7 +72,7 @@ pub enum Stage {
 
     /// Areas, and the lines in them.
     Fills(Box<Print>),
-    Gcode(Box<(Print, GcodeParams, Vec<Part>)>),
+    Gcode(Box<Job>),
     Supports(Box<(Print, SupportParams)>),
 }
 
@@ -236,14 +245,18 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
             cases.push(Case { name: named(name), mesh: mesh.clone(), stage: fills, params, heights: heights.clone() });
         }
 
-        for (index, (name, print, gcode)) in printed(variable_width).into_iter().enumerate() {
+        let without = printed(variable_width).into_iter().map(|(name, print, gcode)| (name, print, gcode, None));
+        let with = printed_with_supports(variable_width).into_iter();
+        let with = with.map(|(name, print, gcode, supports)| (name, print, gcode, Some(supports)));
+
+        for (index, (name, print, gcode, supports)) in without.chain(with).enumerate() {
             let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
 
             for (name, parts) in [
                 (name, Part::whole(heights.len())),
                 (format!("{name}, several objects").leak(), Part::several(heights.len())),
             ] {
-                let gcode = Stage::Gcode(Box::new((print, gcode.clone(), parts)));
+                let gcode = Stage::Gcode(Box::new(Job { print, gcode: gcode.clone(), supports, parts }));
 
                 cases.push(Case {
                     name: named(name),

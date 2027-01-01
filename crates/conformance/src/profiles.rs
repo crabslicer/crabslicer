@@ -182,6 +182,7 @@ fn facts() -> PrintFacts {
         name: "calibration cube".to_owned(),
         count: 1,
         layer_tops: (1..100).map(|layer| 0.2 * f64::from(layer)).chain([20.1]).collect(),
+        empty_layers: Vec::new(),
         height: 20.1,
         first_layer_outline: vec![[88.25, 87.5], [131.5, 88.0], [132.0, 131.5], [88.0, 132.25]],
         center: [110.0, 110.0],

@@ -3,7 +3,7 @@
 //! What holds up the parts of a model that have nothing below them.
 //!
 //! [`find_support_areas`] gives the areas that supports cover on each of their layers, and [`draw_supports`] the lines
-//! in them. Nothing prints those yet.
+//! in them.
 
 mod areas;
 mod bridges;

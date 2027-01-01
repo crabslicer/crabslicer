@@ -25,6 +25,9 @@ pub struct Writer {
     params: GcodeParams,
     digits: Digits,
 
+    /// Writes lines, and travel between them, with the usual number of digits, whatever the settings say.
+    pub is_rough: bool,
+
     /// Where the head can go, in units on the bed. Without corners, nobody knows.
     bed_outline: Polygon,
     scale: Scale,
@@ -71,6 +74,7 @@ impl Writer {
             text: String::new(),
             params: params.clone(),
             digits: Digits::new(params.is_precise),
+            is_rough: false,
             bed_outline: Polygon::new(params.bed.clone()),
             scale,
             is_first_layer: true,
@@ -92,10 +96,19 @@ impl Writer {
     }
 
     fn command(&mut self, words: &[(char, f64)]) {
+        self.command_with(words, self.digits);
+    }
+
+    /// For what stays at its height, which may be written with fewer digits.
+    fn flat_command(&mut self, words: &[(char, f64)]) {
+        self.command_with(words, if self.is_rough { Digits::new(false) } else { self.digits });
+    }
+
+    fn command_with(&mut self, words: &[(char, f64)], digits: Digits) {
         self.text.push_str("G1");
 
         for &(letter, value) in words {
-            push_word(&mut self.text, letter, value, self.digits.of(letter));
+            push_word(&mut self.text, letter, value, digits.of(letter));
         }
 
         self.text.push('\n');
@@ -369,7 +382,7 @@ impl Writer {
             self.move_to(target, speed);
         } else if !is_height_new && !self.changes_height(target[2]) {
             self.stay_above(target[2]);
-            self.command(&[('X', target[0]), ('Y', target[1]), ('F', speed)]);
+            self.flat_command(&[('X', target[0]), ('Y', target[1]), ('F', speed)]);
             self.position[0] = target[0];
             self.position[1] = target[1];
         } else {
@@ -557,7 +570,7 @@ impl Writer {
         self.position[1] = y;
 
         if filament.abs() <= f64::EPSILON {
-            return self.command(&[('X', x), ('Y', y)]);
+            return self.flat_command(&[('X', x), ('Y', y)]);
         }
 
         if filament < 0.0 {
@@ -565,13 +578,13 @@ impl Writer {
         }
 
         let filament = self.feed(filament);
-        self.command(&[('X', x), ('Y', y), ('E', filament)]);
+        self.flat_command(&[('X', x), ('Y', y), ('E', filament)]);
     }
 
     /// What to write to feed this much filament.
     fn feed(&mut self, length: f64) -> f64 {
         if !self.params.is_filament_absolute {
-            if !self.params.is_precise || length == 0.0 {
+            if self.is_rough || !self.params.is_precise || length == 0.0 {
                 return length;
             }
 
@@ -611,7 +624,7 @@ impl Writer {
         if is_by_firmware {
             self.text.push_str("G10 ; retract\n");
         } else {
-            self.command(&[('E', filament), ('F', whole_speed(speed))]);
+            self.flat_command(&[('E', filament), ('F', whole_speed(speed))]);
         }
     }
 
@@ -630,7 +643,7 @@ impl Writer {
             self.text.push_str("G11 ; unretract\n");
             self.count_filament_from_here();
         } else {
-            self.command(&[('E', filament), ('F', speed)]);
+            self.flat_command(&[('E', filament), ('F', speed)]);
         }
     }
 

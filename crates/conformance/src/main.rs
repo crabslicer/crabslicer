@@ -38,8 +38,8 @@ use crabslicer_slicing::{
 use crabslicer_supports::{Model, draw_supports, find_support_areas};
 use crabslicer_toolpaths::{InfillParams, find_fill_areas, make_infill, make_walls};
 
-use cases::{Case, Stage};
-use gcode::{MadePart, gcode_numbers, named_gcode, part_lines};
+use cases::{Case, Job, Part, Stage};
+use gcode::{MadePart, gcode_numbers, lines_with_supports, named_gcode, part_lines};
 use infill::{infill_numbers, named_area, named_infill};
 use supports::{named_lines, named_supports, support_lines};
 use walls::{NUMBERS, named_walls, wall_numbers};
@@ -135,16 +135,17 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             Ok(areas.into_iter().zip(fills).map(named).collect())
         }
         Stage::Gcode(settings) => {
-            let (print, params, parts) = &**settings;
+            let Job { print, gcode, supports, parts } = &**settings;
+            let heights = |part: &Part| even_heights(&print.infill, part.layers.len());
 
             let parts: Vec<MadePart> = parts
                 .iter()
-                .map(|part| MadePart::new(&layers, even_heights(&print.infill, part.layers.len()), None, part, print))
+                .map(|part| MadePart::new(&layers, heights(part), None, part, print, supports.as_ref()))
                 .collect::<Result<_, _>>()?;
 
             let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();
 
-            Ok(named_gcode(make_gcode(&objects, &print.infill, params, &CustomGcode::default(), &|| false)?))
+            Ok(named_gcode(make_gcode(&objects, &print.infill, gcode, &CustomGcode::default(), &|| false)?))
         }
         Stage::Supports(settings) => {
             let (print, params) = &**settings;
@@ -326,7 +327,7 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
     let mut actual = run_port(case)?;
 
     // Supports have layers of their own, and more or fewer of them are a difference like any other.
-    if matches!(case.stage, Stage::Supports(_)) {
+    if matches!(case.stage, Stage::Supports(_) | Stage::Gcode(_)) {
         let count = expected.len().max(actual.len());
         expected.resize(count, Vec::new());
         actual.resize(count, Vec::new());
@@ -437,7 +438,7 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Surfaces(params) => surface_numbers(params),
         Stage::Walls(params) => wall_numbers(params),
         Stage::Areas(print) | Stage::Fills(print) => infill_numbers(print),
-        Stage::Gcode(settings) => gcode_numbers(&settings.0, &settings.1),
+        Stage::Gcode(settings) => gcode_numbers(&settings.print, &settings.gcode),
         Stage::Supports(settings) => infill_numbers(&settings.0),
         _ => Vec::new(),
     };
@@ -459,7 +460,13 @@ fn encode(case: &Case) -> Vec<u8> {
     case.heights.iter().for_each(|value| bytes.extend(value.to_ne_bytes()));
 
     match &case.stage {
-        Stage::Gcode(settings) => bytes.extend(part_lines(&settings.2).into_bytes()),
+        Stage::Gcode(job) => {
+            bytes.extend(part_lines(&job.parts).into_bytes());
+
+            if let Some(supports) = &job.supports {
+                bytes.extend(lines_with_supports(&job.gcode, supports).into_bytes());
+            }
+        }
         Stage::Supports(settings) => bytes.extend(support_lines(&settings.1).into_bytes()),
         _ => {}
     }

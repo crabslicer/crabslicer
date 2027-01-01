@@ -5,12 +5,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crabslicer_gcode::{Solid, make_gcode, starts_with_lines};
+use crabslicer_gcode::{Own, PrintedLayer, Solid, make_gcode, plan_layers, starts_with_lines};
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
 use crabslicer_simulation::simulate;
 use crabslicer_slicing::{LayerHeights, find_surfaces, slice_regions};
+use crabslicer_supports::{Model as Supported, PrintedSupport, draw_supports, find_support_areas};
 use crabslicer_toolpaths::{FillKind, Infill, LayerWalls, WallKind, find_fill_areas, make_infill, make_walls};
 use crabslicer_view::glam::Vec3;
 use crabslicer_view::{LineKind, Lines};
@@ -18,6 +19,9 @@ use crabslicer_view::{LineKind, Lines};
 use crate::choice::in_words;
 use crate::place::Placement;
 use crate::playback::Playback;
+
+/// How often looking for what needs support asks whether to stop, for each layer.
+const SUPPORT_STEPS: usize = 3;
 
 /// More than any printer makes of one model.
 const MAX_LAYERS: f64 = 10_000.0;
@@ -151,6 +155,7 @@ struct Made {
     heights: LayerHeights,
     walls: Vec<LayerWalls>,
     infill: Vec<Vec<Infill>>,
+    supports: Vec<PrintedSupport>,
 
     /// In millimetres.
     model_height: f64,
@@ -188,11 +193,24 @@ impl Made {
         let areas =
             find_fill_areas(&layers, &heights, &surfaces, &walls, &plan.infill, &is_cancelled).map_err(words)?;
 
-        let infill = make_infill(&areas, &heights, &plan.infill, &step(0.8, 1.0, 1)).map_err(words)?;
+        let filled = if plan.supports.is_some() { 0.85 } else { 1.0 };
+        let infill = make_infill(&areas, &heights, &plan.infill, &step(0.8, filled, 1)).map_err(words)?;
+
+        let supports = match &plan.supports {
+            Some(params) => {
+                let (layers, surfaces, walls) = (&layers[..], &surfaces[..], &walls[..]);
+                let model = Supported { heights: &heights, layers, surfaces, walls, areas: &areas, fills: &infill };
+                let areas = find_support_areas(&model, params, &step(filled, 0.95, SUPPORT_STEPS)).map_err(words)?;
+
+                draw_supports(&model, areas, params, &step(0.95, 1.0, 1)).map_err(words)?
+            }
+            None => Vec::new(),
+        };
+
         let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
         let copies = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
 
-        Ok(Self { layers, heights, walls, infill, model_height: height, copies })
+        Ok(Self { layers, heights, walls, infill, supports, model_height: height, copies })
     }
 
     fn solid(&self) -> Solid<'_> {
@@ -202,11 +220,17 @@ impl Made {
             model_height: self.model_height,
             has_lines_on_bed: starts_with_lines(&self.walls, &self.infill),
             copies: &self.copies,
+            supports: &self.supports,
         }
     }
 
-    /// The lines of a layer, if the object is that high, for each copy.
-    fn add_lines(&self, layer: usize, lines: &mut Lines, [top, height]: [f32; 2], scale: Scale) {
+    /// What the object has in a layer of the print, for each copy.
+    fn add_lines(&self, own: Own, lines: &mut Lines, [top, height]: [f32; 2], scale: Scale) {
+        if let Some(support) = own.support.and_then(|support| self.supports.get(support)) {
+            self.add_support(support, lines, top, scale);
+        }
+
+        let Some(layer) = own.layer else { return };
         let (Some(walls), Some(infill)) = (self.walls.get(layer), self.infill.get(layer)) else { return };
 
         for &copy in &self.copies {
@@ -231,6 +255,22 @@ impl Made {
 
                 for path in &infill.paths {
                     lines.add_path(places(path, copy, scale), top, infill.flow.width(), height, kind);
+                }
+            }
+        }
+    }
+}
+
+impl Made {
+    fn add_support(&self, support: &PrintedSupport, lines: &mut Lines, top: f32, scale: Scale) {
+        for &copy in &self.copies {
+            for line in support.parts.iter().flat_map(|part| &part.lines) {
+                let kind = if line.is_dense { LineKind::SupportInterface } else { LineKind::Support };
+
+                for piece in &line.pieces {
+                    let (width, height) = (piece.flow.width(), support.height as f32);
+
+                    lines.add_path(places(&piece.path, copy, scale), top, width, height, kind);
                 }
             }
         }
@@ -266,14 +306,24 @@ pub fn slice(objects: &[Object], plan: &Plan, time: LocalTime, watch: Watch) -> 
     let profiles = format!("; for {}\n", names.map(|key| plan.settings.text(key)).join(", "));
     let gcode = [&header, &profiles, &gcode.start[..], &gcode.layers.concat(), &gcode.end].concat();
 
-    let layer_tops: Vec<f32> = facts.layer_tops.iter().map(|&top| top as f32).collect();
+    // Those without a line are not in the G-code either.
+    let layers: Vec<PrintedLayer> = plan_layers(&solids).into_iter().filter(|layer| layer.is_printed).collect();
+    let layer_tops: Vec<f32> = layers.iter().map(|layer| layer.top as f32).collect();
     let mut lines = Lines::default();
+
+    // Of the last layer that has any part of the model: those of supports may be at other heights.
     let mut bottom = 0.0;
 
-    for (layer, &top) in layer_tops.iter().enumerate() {
-        made.iter().for_each(|made| made.add_lines(layer, &mut lines, [top, top - bottom], plan.infill.scale));
+    for (layer, &top) in layers.iter().zip(&layer_tops) {
+        for (made, &own) in made.iter().zip(&layer.of_solids) {
+            made.add_lines(own, &mut lines, [top, top - bottom], plan.infill.scale);
+        }
+
         lines.end_layer();
-        bottom = top;
+
+        if layer.has_model() {
+            bottom = top;
+        }
     }
 
     // It asks after so many lines, and not for each layer.
@@ -402,6 +452,43 @@ mod tests {
         assert!((all.time - playback.time()).abs() < 1e-6);
         assert!(sliced.gcode.contains("M104 S0") && sliced.gcode.contains("M140 S0"));
         assert!(sliced.gcode.contains("; for Marlin, 220 × 220 mm, 0.20 mm Standard, Generic PLA\n"));
+    }
+
+    #[test]
+    fn supports_can_be_turned_on_and_are_drawn() {
+        let model = Model::read("Overhang.obj", include_bytes!("../../../tests/data/overhang.obj")).unwrap();
+
+        let with = |changes: &[(&'static str, &str)]| {
+            let changes: Changes = changes.iter().map(|&(key, text)| (key, text.to_owned())).collect();
+
+            slice_alone(&model, &change(&generic(), &changes).unwrap()).unwrap()
+        };
+
+        let plain = with(&[("enable_support", "0")]);
+        let supported = with(&[("enable_support", "1"), ("support_top_z_distance", "0.15")]);
+
+        assert!(!plain.gcode.contains(";TYPE:Support"));
+        assert!(supported.gcode.contains(";TYPE:Support\n") && supported.gcode.contains(";TYPE:Support interface\n"));
+
+        // Each layer that is printed is drawn and played back, also those that are only of supports.
+        let count = supported.gcode.lines().filter(|line| *line == ";LAYER_CHANGE").count();
+
+        assert!(count > plain.layer_tops.len());
+        assert_eq!((supported.lines.layer_count(), supported.layer_tops.len()), (count, count));
+        assert_eq!(supported.playback.layer_ends().len(), count);
+        assert!(supported.layer_tops.is_sorted());
+
+        for name in ["Support", "Support interface"] {
+            assert!(supported.playback.steps().iter().any(|step| step.name() == name), "{name}");
+            assert!(!plain.playback.steps().iter().any(|step| step.name() == name), "{name}");
+        }
+
+        for (layer, top) in supported.layer_tops.iter().enumerate() {
+            let steps = &supported.playback.steps()[supported.playback.layer(layer)];
+            let mut printed = steps.iter().filter(|step| step.name().starts_with("Support"));
+
+            assert!(printed.all(|step| (step.to[2] - top).abs() < 0.001));
+        }
     }
 
     #[test]

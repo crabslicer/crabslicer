@@ -11,6 +11,7 @@ mod contours;
 mod cooling;
 mod export;
 mod format;
+mod layers;
 mod lines;
 mod outline_tree;
 mod overhangs;
@@ -18,6 +19,7 @@ mod params;
 mod seams;
 mod skirt;
 mod spline;
+mod supports;
 #[cfg(test)]
 mod tests;
 mod writer;
@@ -27,13 +29,12 @@ use std::fmt;
 use crabslicer_clipper::ClipError;
 use crabslicer_toolpaths::ToolpathError;
 
-pub use export::{
-    CustomGcode, FirstLayer, Gcode, Object, Solid, layer_tops, make_gcode, measure_first_layer, starts_with_lines,
-};
+pub use export::{CustomGcode, FirstLayer, Gcode, Object, Solid, make_gcode, measure_first_layer, starts_with_lines};
 pub use format::general;
+pub use layers::{Own, PrintedLayer, plan_layers};
 pub use params::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks,
-    LiftKind, MachineLimits, OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Speeds, Temperatures,
+    LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, SpeedShare, Speeds, Temperatures,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

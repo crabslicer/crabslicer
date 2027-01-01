@@ -15,13 +15,17 @@ pub enum LineKind {
     Top,
     Bottom,
     Bridge,
+    Support,
+
+    /// Supports right below the model, or right on it.
+    SupportInterface,
 
     /// The skirt, brims, and what the printer does of its own before and after the print.
     Other,
 }
 
 impl LineKind {
-    pub const ALL: [LineKind; 9] = [
+    pub const ALL: [LineKind; 11] = [
         LineKind::OuterWall,
         LineKind::InnerWall,
         LineKind::Overhang,
@@ -30,6 +34,8 @@ impl LineKind {
         LineKind::Top,
         LineKind::Bottom,
         LineKind::Bridge,
+        LineKind::Support,
+        LineKind::SupportInterface,
         LineKind::Other,
     ];
 }

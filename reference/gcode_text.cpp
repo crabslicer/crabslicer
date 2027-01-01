@@ -19,13 +19,14 @@
 #include "infill.hpp"
 #include "job.hpp"
 #include "settings.hpp"
+#include "support_areas.hpp"
 #include "walls.hpp"
 
 #include <cfloat>
 
 using namespace Slic3r;
 
-// Defined where the reference does not go: supports, painted seams, wipe towers, pictures of the print, and
+// Defined where the reference does not go: painted supports, painted seams, wipe towers, pictures of the print, and
 // travels that avoid walls.
 namespace Slic3r {
 [[noreturn]] static void not_here(int line = __builtin_LINE())
@@ -361,6 +362,63 @@ static std::vector<coordf_t> layers_of(double model_height)
     return generate_object_layers(slicing, layer_height_profile_from_ranges(slicing, {}), object.precise_z_height.value);
 }
 
+// As GCode::collect_layers_to_print() does for a print, which also allows an object to start with an empty layer here.
+static std::vector<std::vector<GCode::LayerToPrint>> collect_layers(const Print &print, std::vector<LayerTools> &tools)
+{
+    struct Item { double top; size_t object; GCode::LayerToPrint layer; };
+    std::vector<Item> items;
+
+    for (size_t object = 0; object < print.m_objects.size(); ++ object)
+        for (const GCode::LayerToPrint &layer : GCode::collect_layers_to_print(*print.m_objects[object], true))
+            items.push_back({ layer.print_z(), object, layer });
+
+    std::stable_sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.top < b.top; });
+    std::vector<std::vector<GCode::LayerToPrint>> layers;
+
+    for (size_t i = 0; i < items.size(); ) {
+        size_t end = i + 1;
+
+        while (end < items.size() && items[end].top <= items[i].top + EPSILON)
+            ++ end;
+
+        // And as ToolOrdering does, which has no extruder where there is nothing but an empty layer of a support.
+        LayerTools own(0.5 * (items[i].top + items[end - 1].top));
+        std::vector<GCode::LayerToPrint> layer(print.m_objects.size());
+
+        for (; i < end; ++ i) {
+            const GCode::LayerToPrint &one = layer[items[i].object] = items[i].layer;
+
+            if (one.object_layer)
+                own.has_object = true;
+
+            if (one.support_layer && !one.support_layer->support_fills.empty())
+                own.has_support = true;
+        }
+
+        if (own.has_object || own.has_support)
+            own.extruders = { 0 };
+
+        tools.push_back(std::move(own));
+        layers.push_back(std::move(layer));
+    }
+
+    return layers;
+}
+
+// As calc_max_layer_height() of ToolOrdering.cpp for one nozzle.
+static double most_layer_height(const Print &print)
+{
+    double most = print.m_config.max_layer_height.get_at(0);
+
+    if (most == 0.)
+        most = 0.75 * print.m_config.nozzle_diameter.get_at(0);
+
+    for (const PrintObject *object : print.m_objects)
+        most = std::max(most, object->m_config.layer_height.value);
+
+    return most;
+}
+
 static void fail(const char *what, size_t layer, double actual, double expected)
 {
     fprintf(stderr, "%s %zu is %.17g, not %.17g\n", what, layer, actual, expected);
@@ -369,7 +427,8 @@ static void fail(const char *what, size_t layer, double actual, double expected)
 
 std::vector<double> layers_of_model(const std::vector<float> &middles, double model_height)
 {
-    if (job_text.settings.empty())
+    // Only a whole print has its heights from a profile.
+    if (job_text.texts.count("start") == 0)
         return {};
 
     std::vector<coordf_t> layers = layers_of(model_height);
@@ -388,7 +447,6 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
                  const std::vector<double> &numbers, double model_height, const char *heading)
 {
     Print *all = nullptr;
-    size_t layer_count = 0;
 
     for (const Part &part : read_parts(layers)) {
         // Those that are not as high are as if the model ended on top of their last layer.
@@ -424,8 +482,6 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
             instance.shift          = shift + copy;
             object.m_instances.push_back(instance);
         }
-
-        layer_count = std::max(layer_count, object.m_layers.size());
     }
 
     Print       &print  = *all;
@@ -441,25 +497,42 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     new (&print.m_slice_used_filaments) std::vector<unsigned int>{ 0 };
     new (&print.m_slice_used_filaments_first_layer) std::vector<unsigned int>{ 0 };
 
-    for (PrintObject *object : print.m_objects) for (Layer *layer : object->m_layers) {
-        LayerRegion &only = *layer->get_region(0);
-        layer->make_fills(nullptr);
-        simplify(only.perimeters, scaled<double>(print.m_config.resolution.value));
-        simplify(only.fills, scaled<double>(print.m_config.resolution.value));
+    const double resolution = scaled<double>(print.m_config.resolution.value);
 
-        for (const ExPolygon &island : layer->lslices)
-            layer->lslices_bboxes.emplace_back(get_extents(island));
+    for (PrintObject *object : print.m_objects) {
+        for (Layer *layer : object->m_layers) {
+            layer->make_fills(nullptr);
+
+            for (const ExPolygon &island : layer->lslices)
+                layer->lslices_bboxes.emplace_back(get_extents(island));
+        }
+
+        if (object->has_support() && object->m_layers.size() > 1)
+            make_supports(*object, nullptr);
+
+        for (Layer *layer : object->m_layers) {
+            simplify(layer->get_region(0)->perimeters, resolution);
+            simplify(layer->get_region(0)->fills, resolution);
+        }
     }
 
     make_brims(print);
     print._make_skirt();
+
+    for (PrintObject *object : print.m_objects)
+        for (SupportLayer *layer : object->m_support_layers)
+            simplify(layer->support_fills, resolution);
+
+    ToolOrdering ordering;
+    std::vector<std::vector<GCode::LayerToPrint>> to_print = collect_layers(print, ordering.m_layer_tools);
+    ordering.mark_skirt_layers(print.m_config, most_layer_height(print));
 
     // From GCode::_do_export().
     // The comments of printers other than Bambu Lab's.
     GCodeProcessor::s_IsBBLPrinter = false;
     GCode &gcode = *new GCode();
     gcode.m_print = &print;
-    gcode.m_layer_count = layer_count;
+    gcode.m_layer_count = to_print.size();
     gcode.m_curr_print = &print;
     GCodeWriter::full_gcode_comment = false;
     gcode.m_is_role_based_fan_on.fill(false);
@@ -519,35 +592,19 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     gcode.m_seam_placer.init(print, [] {});
     file.write(gcode.set_extruder(0, 0.));
 
-    for (size_t i = 0; i < layer_count; ++ i) {
-        // As GCode::collect_layers_to_print() does, with nothing for an object that is not as high.
-        std::vector<GCode::LayerToPrint> to_print(print.m_objects.size());
-        double                           lowest = DBL_MAX, highest = 0.;
-
-        for (size_t object = 0; object < to_print.size(); ++ object)
-            if (i < print.m_objects[object]->m_layers.size()) {
-                to_print[object].object_layer    = print.m_objects[object]->m_layers[i];
-                to_print[object].original_object = print.m_objects[object];
-                lowest  = std::min(lowest, to_print[object].object_layer->print_z);
-                highest = std::max(highest, to_print[object].object_layer->print_z);
-            }
-
-        LayerTools tools(0.5 * (lowest + highest));
-        tools.extruders  = { 0 };
-        tools.has_object = true;
-        tools.has_skirt  = true;
-
+    for (size_t i = 0; i < to_print.size(); ++ i) {
         for (auto *part : { &print.m_config, static_cast<PrintConfig*>(&gcode.m_config) }) {
             part->before_layer_change_gcode.value = job_text.text("before", i);
             part->time_lapse_gcode.value          = job_text.text("timelapse", i);
             part->layer_change_gcode.value        = job_text.text("after", i);
         }
 
-        LayerResult result = gcode.process_layer(print, to_print, tools, i + 1 == layer_count, nullptr, size_t(-1));
+        LayerResult result = gcode.process_layer(print, to_print[i], ordering.m_layer_tools[i], i + 1 == to_print.size(),
+                                                 nullptr, size_t(-1));
         file.write(heading);
 
         file.write(getenv("BEFORE_COOLING") ? result.gcode :
-                   gcode.m_cooling_buffer->process_layer(std::move(result.gcode), result.layer_id, true));
+                   gcode.m_cooling_buffer->process_layer(std::move(result.gcode), result.layer_id, result.cooling_buffer_flush));
     }
 
     file.write(heading);

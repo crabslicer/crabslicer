@@ -25,6 +25,9 @@ pub struct PrintFacts {
     /// The top of each layer, as it is printed.
     pub layer_tops: Vec<f64>,
 
+    /// Which of these layers have nothing to print, as some of supports. They have no number of their own.
+    pub empty_layers: Vec<usize>,
+
     /// Of the highest model.
     pub height: f64,
 

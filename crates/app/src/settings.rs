@@ -48,6 +48,11 @@ pub enum Field {
         names: &'static [Name],
     },
 
+    /// On or off.
+    Switch {
+        key: &'static str,
+    },
+
     /// The slicer cannot do it.
     NotYet,
 }
@@ -63,7 +68,7 @@ impl Row {
     /// None for what the slicer cannot do.
     pub fn key(&self) -> Option<&'static str> {
         match self.field {
-            Field::Number { key, .. } | Field::Choice { key, .. } => Some(key),
+            Field::Number { key, .. } | Field::Choice { key, .. } | Field::Switch { key } => Some(key),
             Field::NotYet => None,
         }
     }
@@ -105,6 +110,18 @@ pub fn choose(key: &'static str, name: &str, profile: &Settings, changes: &mut C
         changes.remove(key);
     } else {
         changes.insert(key, name.to_owned());
+    }
+}
+
+pub fn is_on(key: &str, profile: &Settings, changes: &Changes) -> bool {
+    changes.get(key).map_or_else(|| profile.is(key), |text| text == "1")
+}
+
+pub fn switch(key: &'static str, is_on: bool, profile: &Settings, changes: &mut Changes) {
+    if is_on == profile.is(key) {
+        changes.remove(key);
+    } else {
+        changes.insert(key, if is_on { "1" } else { "0" }.to_owned());
     }
 }
 
@@ -192,7 +209,11 @@ pub const ROWS: &[Row] = &[
     row(Tab::Speed, "Other layers", "Bridge", speed("bridge_speed")),
     row(Tab::Speed, "Travel", "Travel", speed("travel_speed")),
     row(Tab::Speed, "Overhangs", "Slow down for overhangs", Field::NotYet),
-    row(Tab::Support, "Support", "Enable support", Field::NotYet),
+    row(Tab::Support, "Support", "Enable support", Field::Switch { key: "enable_support" }),
+    row(Tab::Support, "Support", "On build plate only", Field::Switch { key: "support_on_build_plate_only" }),
+    row(Tab::Support, "Support", "Threshold angle", Field::Number { key: "support_threshold_angle", least: 0.0, most: 90.0, decimals: 0, unit: "°" }),
+    row(Tab::Support, "Support", "Top Z distance", Field::Number { key: "support_top_z_distance", least: 0.0, most: 2.0, decimals: 2, unit: " mm" }),
+    row(Tab::Support, "Support", "Tree supports", Field::NotYet),
     row(Tab::Support, "Raft", "Raft layers", Field::NotYet),
     row(Tab::Others, "Bed adhesion", "Skirt loops", count("skirt_loops", 0.0)),
     row(Tab::Others, "Bed adhesion", "Brim", Field::Choice { key: "brim_type", names: BRIMS }),
@@ -242,6 +263,18 @@ mod tests {
                         assert_eq!(row.is_changed(&changes), *name != usual);
                         assert_eq!(super::change(&plan, &changes).unwrap().settings.choice(key), *name);
                     }
+                }
+                Field::Switch { key } => {
+                    let usual = is_on(key, &plan.settings, &changes);
+                    switch(key, !usual, &plan.settings, &mut changes);
+
+                    assert!(row.is_changed(&changes));
+                    assert_eq!(is_on(key, &plan.settings, &changes), !usual);
+                    assert_eq!(super::change(&plan, &changes).unwrap().settings.is(key), !usual);
+
+                    switch(key, usual, &plan.settings, &mut changes);
+
+                    assert!(!row.is_changed(&changes));
                 }
                 Field::NotYet => assert!(!row.is_changed(&changes)),
             }

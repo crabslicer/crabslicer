@@ -4,8 +4,8 @@
 //! test_wipe.cpp), as far as they are about what the port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
 use crabslicer_gcode::{
-    AutoBrim, Brim, BrimKind, CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, layer_tops, make_gcode,
-    measure_first_layer,
+    AutoBrim, Brim, BrimKind, CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, make_gcode,
+    measure_first_layer, plan_layers,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
@@ -42,6 +42,7 @@ fn try_print(
         model_height: heights.tops().last().copied().unwrap_or(0.0),
         has_lines_on_bed: true,
         copies: &[Point::default()],
+        supports: &[],
     };
 
     make_gcode(
@@ -264,6 +265,7 @@ fn stops_when_cancelled_or_given_other_layers() {
         model_height: heights.tops().last().copied().unwrap_or(0.0),
         has_lines_on_bed: true,
         copies: &[Point::default()],
+        supports: &[],
     };
 
     let object = Object { solid, walls: &[], infill: &[] };
@@ -298,12 +300,20 @@ fn finishes_each_copy_before_the_next() {
                 model_height: 1.0,
                 has_lines_on_bed: true,
                 copies: &two,
+                supports: &[],
             },
             walls: &of_high.0,
             infill: &of_high.1,
         },
         Object {
-            solid: Solid { layers: &low, heights: &of_low.2, model_height: 1.0, has_lines_on_bed: true, copies: &one },
+            solid: Solid {
+                layers: &low,
+                heights: &of_low.2,
+                model_height: 1.0,
+                has_lines_on_bed: true,
+                copies: &one,
+                supports: &[],
+            },
             walls: &of_low.0,
             infill: &of_low.1,
         },
@@ -340,8 +350,14 @@ fn kinds_beside_a_brim(gap: i64, is_combined: bool, speed: f64) -> (Vec<String>,
     let infill = vec![Vec::new(); 2];
     let copies = [Point::new(0, 0), Point::new((20 + gap) * MM, 0)];
 
-    let solid =
-        Solid { layers: &layers, heights: &heights, model_height: 0.4, has_lines_on_bed: true, copies: &copies };
+    let solid = Solid {
+        layers: &layers,
+        heights: &heights,
+        model_height: 0.4,
+        has_lines_on_bed: true,
+        copies: &copies,
+        supports: &[],
+    };
 
     let object = Object { solid, walls: &walls, infill: &infill };
     let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
@@ -379,8 +395,14 @@ fn what_is_printed_first_includes_the_brim() {
     let usual = GcodeParams::usual(0.4);
     let copies = [Point::default()];
 
-    let solid =
-        Solid { layers: &layers, heights: &heights, model_height: 0.2, has_lines_on_bed: true, copies: &copies };
+    let solid = Solid {
+        layers: &layers,
+        heights: &heights,
+        model_height: 0.2,
+        has_lines_on_bed: true,
+        copies: &copies,
+        supports: &[],
+    };
 
     let measure = |kind, loops| {
         let brim = Brim { kind, width: 5.0, ..usual.brim.clone() };
@@ -474,7 +496,14 @@ fn islands_of_all_copies_are_one_tour() {
     let copies = [Point::default(), Point::new(50 * MM, 0)];
 
     let object = Object {
-        solid: Solid { layers: &layers, heights: &heights, model_height: 1.0, has_lines_on_bed: true, copies: &copies },
+        solid: Solid {
+            layers: &layers,
+            heights: &heights,
+            model_height: 1.0,
+            has_lines_on_bed: true,
+            copies: &copies,
+            supports: &[],
+        },
         walls: &walls,
         infill: &infill,
     };
@@ -571,11 +600,20 @@ fn what_wiping_has_no_time_for_is_pulled_back_before() {
 #[test]
 fn layers_are_printed_where_the_first_object_has_them() {
     let layers = vec![vec![block(20)]; 3];
-    let (low, high) = (LayerHeights::even(0.2, 0.2, 2), LayerHeights::even(0.2, 0.2001, 3));
-    let solid = |heights| Solid { layers: &layers, heights, model_height: 1.0, has_lines_on_bed: true, copies: &[] };
+    let (low, high) = (LayerHeights::even(0.2, 0.2, 2), LayerHeights::even(0.2, 0.200_05, 3));
+    let solid = |heights| Solid {
+        layers: &layers,
+        heights,
+        model_height: 1.0,
+        has_lines_on_bed: true,
+        copies: &[],
+        supports: &[],
+    };
+
+    let tops_of = |solids: &[Solid]| plan_layers(solids).iter().map(|layer| layer.top).collect::<Vec<f64>>();
     let tops = [low.top(0), low.top(1), high.top(2)];
 
-    assert_eq!(layer_tops(&[solid(&low), solid(&high)]), tops);
-    assert_eq!(layer_tops(&[solid(&high), solid(&low)]), high.tops());
-    assert!(layer_tops(&[]).is_empty());
+    assert_eq!(tops_of(&[solid(&low), solid(&high)]), tops);
+    assert_eq!(tops_of(&[solid(&high), solid(&low)]), high.tops());
+    assert!(tops_of(&[]).is_empty());
 }

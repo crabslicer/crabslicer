@@ -5,10 +5,12 @@
 
 use std::f64::consts::PI;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crabslicer_clipper::{FillRule, Operation, clip};
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, path_length, simplify_path};
 use crabslicer_slicing::LayerHeights;
+use crabslicer_supports::PrintedSupport;
 use crabslicer_toolpaths::{
     Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_round_trip, order_with_least_travel, shorten,
 };
@@ -16,15 +18,17 @@ use crabslicer_toolpaths::{
 use crate::brim::{Brims, make_brims};
 use crate::cooling::{
     Cooler, INTERNAL_BRIDGE_END, INTERNAL_BRIDGE_START, LINE_END, OUTER_WALL, OVERHANG_END, OVERHANG_START, SET_SPEED,
-    WIPE,
+    SUPPORT_INTERFACE_END, SUPPORT_INTERFACE_START, WIPE,
 };
 use crate::format::general;
+use crate::layers::{PrintedLayer, count_support, plan_layers, skirt_heights};
 use crate::lines::{Line, Loop, Role};
 use crate::outline_tree::OutlineTree;
 use crate::overhangs::{Step, cut_at_overhangs};
-use crate::params::{BrimKind, Flavor, GcodeParams};
+use crate::params::{Cooling, Flavor, GcodeParams, SpeedShare};
 use crate::seams::{LayerInput, Seams};
 use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
+use crate::supports::{SupportFills, covered, stays_inside};
 use crate::writer::{EPSILON, Writer, additional_fan_command, exhaust_fan_command, fan_command};
 use crate::{GcodeError, for_each_layer};
 
@@ -33,6 +37,9 @@ use crate::{GcodeError, for_each_layer};
 pub struct Gcode {
     /// Heats up, gets the printer ready, and says which units are used.
     pub start: String,
+
+    /// One for each of [`crate::plan_layers`]. Layers that are only of supports come with the next one that has a model:
+    /// they are cooled together, as if they were one layer.
     pub layers: Vec<String>,
 
     /// Pulls the filament back, stops the fans, and leaves the printer as [`CustomGcode::end`] says.
@@ -47,7 +54,7 @@ pub struct CustomGcode {
     pub start: String,
     pub filament_start: String,
 
-    /// For each layer, before the head goes up to it. Layers that are not in a list have none.
+    /// For each of [`crate::plan_layers`], before the head goes up to it. Layers that are not in a list have none.
     pub before_layer: Vec<String>,
 
     /// For each layer, once the head is there: to take a picture, and then all else.
@@ -75,6 +82,9 @@ pub struct Solid<'a> {
 
     /// Where the origin of each copy is, counted from [`GcodeParams::position`].
     pub copies: &'a [Point],
+
+    /// From the lowest up. Their layers need not be those of the model.
+    pub supports: &'a [PrintedSupport],
 }
 
 impl Solid<'_> {
@@ -88,6 +98,35 @@ impl Solid<'_> {
 
             points.map(move |point| Point::new(point.x + x, point.y + y))
         })
+    }
+
+    /// The corners of the lines of supports that end no higher than `top`, in the same way.
+    pub fn support_corners(&self, top: f64, position: Point) -> impl Iterator<Item = Point> {
+        self.copies.iter().flat_map(move |copy| {
+            let (x, y) = (position.x + copy.x, position.y + copy.y);
+            let supports = self.supports.iter().filter(move |support| support.top <= top);
+            let parts = supports.flat_map(|support| &support.parts);
+            let pieces = parts.flat_map(|part| &part.lines).flat_map(|line| &line.pieces);
+
+            pieces.flat_map(|piece| &piece.path).map(move |point| Point::new(point.x + x, point.y + y))
+        })
+    }
+
+    /// What is taken for the supports on the bed, for all copies.
+    fn supports_on_bed(&self, more: f32, position: Point, scale: Scale) -> Result<Vec<Polygon>, GcodeError> {
+        let covered = covered(self.supports, more, scale)?;
+
+        let of_copy = |copy: &Point| {
+            let (x, y) = (position.x + copy.x, position.y + copy.y);
+
+            let moved = move |polygon: &Polygon| {
+                Polygon::new(polygon.points.iter().map(|point| Point::new(point.x + x, point.y + y)).collect())
+            };
+
+            covered.iter().map(moved).collect::<Vec<_>>()
+        };
+
+        Ok(self.copies.iter().flat_map(of_copy).collect())
     }
 }
 
@@ -119,6 +158,7 @@ struct Layer {
 struct Ready<'a> {
     solid: Solid<'a>,
     layers: Vec<Layer>,
+    supports: Vec<SupportFills>,
     seams: Seams,
 }
 
@@ -141,8 +181,8 @@ pub fn make_gcode(
         objects.iter().map(|object| Ready::new(object, print, params, is_cancelled)).collect::<Result<_, _>>()?;
 
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
-    let tops = layer_tops(&solids);
-    let count = tops.len();
+    let layers = plan_layers(&solids);
+    let skirt_heights = skirt_heights(&layers, params.skirt.height as usize, params.skirt.most_layer_height);
 
     let brim_flow = brim_flow(print, params)?;
     let brims = make_brims(&solids, &brim_flow, params, print.scale)?;
@@ -153,30 +193,23 @@ pub fn make_gcode(
 
     let mut printer = Printer::new(print.scale, params, custom);
     let start = printer.start();
-    let mut texts = Vec::with_capacity(count);
+    let mut texts = Vec::with_capacity(layers.len());
 
-    for number in 0..count {
+    for (number, layer) in layers.iter().enumerate() {
         if is_cancelled() {
             return Err(GcodeError::Cancelled);
         }
 
-        let skirt = if number < params.skirt.height as usize { &skirt[..] } else { &[] };
-        let range = [if number == 0 { 0.0 } else { tops[number - 1] }, tops[number]];
-        let brims = (number == 0).then_some((&brims, &brim_flow));
-        texts.push(printer.print_layer(number, range, &objects, (skirt, skirt_width), brims)?);
+        if layer.is_printed {
+            let brims = (number == 0).then_some((&brims, &brim_flow));
+            printer.print_layer((number, layer), &objects, (&skirt, skirt_width, skirt_heights[number]), brims)?;
+        }
+
+        let is_finished = layer.has_model() || number + 1 == layers.len();
+        texts.push(if is_finished { printer.finish_layer() } else { String::new() });
     }
 
     Ok(Gcode { start, layers: texts, end: printer.end() })
-}
-
-/// The top of each layer of a print, in millimetres.
-///
-/// Rounding makes layers of models of different heights end in slightly different places. They are printed where the
-/// first of those models has them.
-pub fn layer_tops(solids: &[Solid]) -> Vec<f64> {
-    let count = solids.iter().map(|solid| solid.heights.count()).max().unwrap_or(0);
-
-    (0..count).filter_map(|layer| solids.iter().find_map(|solid| solid.heights.tops().get(layer))).copied().collect()
 }
 
 /// In millimetres. All skirts are as wide as the lines of the first layer.
@@ -208,7 +241,7 @@ pub struct FirstLayer {
     /// printers measure their bed only there.
     pub outline: Vec<Point>,
 
-    /// Around the models and their brims, without the skirt.
+    /// Around the models and their brims, without the skirt. Supports count only where there is a brim.
     pub bounds: Option<Bounds>,
 }
 
@@ -224,21 +257,40 @@ pub fn measure_first_layer(
     let flow = Flow::new(skirt_width(print, params), print.first_layer_height as f32)?;
     let skirt = make_skirt(solids, brims.corners(), &flow, params, print.scale)?;
     let of_models = || solids.iter().flat_map(|solid| solid.corners(1, params.position));
-    let bounds = Bounds::of(of_models().chain(brims.corners()));
+    let mut of_supports = Vec::new();
+
+    if params.brim.is_wanted() {
+        for solid in solids {
+            of_supports.extend(solid.supports_on_bed(0.0, params.position, print.scale)?);
+        }
+    }
+
+    let of_supports = of_supports.into_iter().flat_map(|outline| outline.points);
+    let bounds = Bounds::of(of_models().chain(of_supports).chain(brims.corners()));
     let mut corners = skirt.outline;
 
-    if params.brim.kind != BrimKind::None {
+    if params.brim.is_wanted() {
         corners.extend(around_brims(solids, &brims, params, print.scale)?);
     }
 
     if corners.is_empty() {
         corners.extend(of_models());
+
+        for solid in solids {
+            let of_supports = solid.supports_on_bed(closes_gaps(print.scale), params.position, print.scale)?;
+            corners.extend(of_supports.into_iter().flat_map(|outline| outline.points));
+        }
     }
 
     Ok(FirstLayer { outline: convex_hull(corners).points, bounds })
 }
 
-/// The corners of the first layer of the models and of their brims.
+/// In units, how much wider lines of supports are taken to be, so that they become one with what they touch.
+fn closes_gaps(scale: Scale) -> f32 {
+    scale.scaled(EPSILON) as f32
+}
+
+/// The corners of the first layer of the models, of their supports and of their brims.
 fn around_brims(solids: &[Solid], brims: &Brims, params: &GcodeParams, scale: Scale) -> Result<Vec<Point>, GcodeError> {
     /// In millimetres.
     const TOLERANCE: f64 = 0.0125;
@@ -247,6 +299,8 @@ fn around_brims(solids: &[Solid], brims: &Brims, params: &GcodeParams, scale: Sc
         brims.areas.iter().flat_map(Region::polygons).map(|ring| ring.simplified(scale.scaled(TOLERANCE))).collect();
 
     for solid in solids {
+        outlines.extend(solid.supports_on_bed(closes_gaps(scale), params.position, scale)?);
+
         for copy in solid.copies {
             let (x, y) = (params.position.x + copy.x, params.position.y + copy.y);
 
@@ -277,6 +331,10 @@ impl<'a> Ready<'a> {
             return Err(GcodeError::LayersDiffer);
         }
 
+        if solid.supports.iter().any(|support| !support.top.is_finite() || !support.height.is_finite()) {
+            return Err(GcodeError::OutOfRange);
+        }
+
         let layer = |layer: usize| Ok(Layer::new(&walls[layer], &infill[layer], print.scale, params.resolution));
         let layers = for_each_layer(count, layer)?;
 
@@ -297,7 +355,11 @@ impl<'a> Ready<'a> {
 
         let seams = Seams::new(&input, print.scale, is_cancelled)?;
 
-        Ok(Self { solid, layers, seams })
+        let tolerance = print.scale.scaled(params.resolution);
+        let supports =
+            for_each_layer(solid.supports.len(), |layer| Ok(SupportFills::new(&solid.supports[layer], tolerance)))?;
+
+        Ok(Self { solid, layers, supports, seams })
     }
 
     /// What is printed in a layer, if anything.
@@ -440,7 +502,23 @@ struct Printer<'a> {
 
     /// The end of the line printed or travelled last.
     last: Option<Point>,
+
+    /// Which of the printed layers it is.
+    number: usize,
+
+    /// How many layers of its own are below what is printed, which are others for models than for their supports, and
+    /// whether it lies on the bed.
     layer: usize,
+    is_first: bool,
+
+    /// Whether what differs after the first layer has been told.
+    is_past_first: bool,
+
+    /// What is printed, but not cooled yet, and how many layers are below that for the cooling.
+    waiting: (String, usize),
+
+    /// What the supports cover that are being printed.
+    support_areas: Arc<[(Bounds, Region)]>,
 
     /// How high the nozzle is while it prints this layer, in millimetres.
     height: f64,
@@ -462,9 +540,11 @@ struct Printer<'a> {
     /// The outlines of the layer below, for each object that needs them in this layer.
     below: Vec<Option<(usize, OutlineTree)>>,
 
-    /// In which layer the fan was last told that something hangs over nothing, or over sparse lines, if it still does.
+    /// In which layer the fan was last told that something hangs over nothing, or over sparse lines, or that the model
+    /// will lie on it, if it still does.
     overhang_fan: Option<usize>,
     internal_bridge_fan: Option<usize>,
+    support_interface_fan: Option<usize>,
 }
 
 impl<'a> Printer<'a> {
@@ -479,7 +559,12 @@ impl<'a> Printer<'a> {
             cooler: Cooler::new(params),
             origin: Point::default(),
             last: None,
+            number: 0,
             layer: 0,
+            is_first: true,
+            is_past_first: false,
+            waiting: (String::new(), 0),
+            support_areas: Arc::new([]),
             height: 0.0,
             is_height_new: false,
             role: None,
@@ -492,6 +577,7 @@ impl<'a> Printer<'a> {
             below: Vec::new(),
             overhang_fan: None,
             internal_bridge_fan: None,
+            support_interface_fan: None,
         }
     }
 
@@ -550,7 +636,7 @@ impl<'a> Printer<'a> {
         let GcodeParams { temperatures, cooling, .. } = self.params;
         self.is_done = true;
 
-        if self.layer > 0 && self.params.survives_power_loss == Some(true) {
+        if self.is_past_first && self.params.survives_power_loss == Some(true) {
             self.writer.set_power_loss_recovery(false);
         }
 
@@ -581,48 +667,62 @@ impl<'a> Printer<'a> {
 
     fn print_layer(
         &mut self,
-        number: usize,
-        range: [f64; 2],
+        (number, layer): (usize, &PrintedLayer),
         objects: &[Ready],
-        (skirt, skirt_width): (&[Vec<Point>], f32),
+        (skirt, skirt_width, skirt_height): (&[Vec<Point>], f32, f64),
         brims: Option<(&Brims, &Flow)>,
-    ) -> Result<String, GcodeError> {
-        let [bottom, top] = range;
+    ) -> Result<(), GcodeError> {
+        let first = layer.first().unwrap_or_default();
+        let count = |index: usize| layer.of_solids[index].count(objects[index].solid.supports);
 
-        self.layer = number;
-        self.writer.is_first_layer = number == 0;
-        self.go_to_layer(top);
+        self.number = number;
+        (self.layer, self.is_first) = count(first);
+        self.waiting.1 = self.layer;
+        self.writer.is_first_layer = self.is_first;
+        self.go_to_layer(layer.top);
+        self.set_up_layer();
 
-        if number < 2 {
-            self.set_up_layer(number);
+        if skirt_height > 0.0 {
+            self.print_skirt(skirt, skirt_width, skirt_height)?;
         }
-
-        self.print_skirt(skirt, skirt_width, top - bottom)?;
 
         let position = self.params.position;
 
-        let here: Vec<_> = objects
+        let here: Vec<(usize, Vec<Island>, Option<&SupportFills>)> = objects
             .iter()
             .enumerate()
-            .filter_map(|(index, object)| Some((index, object, object.islands(number)?)))
+            .filter_map(|(index, object)| {
+                let own = layer.of_solids[index];
+                let islands = own.layer.and_then(|layer| object.islands(layer));
+                let support =
+                    own.support.map(|support| &object.supports[support]).filter(|support| support.has_lines());
+
+                (islands.is_some() || support.is_some()).then(|| (index, islands.unwrap_or_default(), support))
+            })
             .collect();
 
         let mut owners = Vec::new();
         let mut copies = Vec::new();
 
-        for (index, object, islands) in &here {
-            for (number_of_copy, copy) in object.solid.copies.iter().enumerate() {
+        for (index, islands, support) in &here {
+            let solid = &objects[*index].solid;
+            let layer = layer.of_solids[*index].layer.filter(|_| !islands.is_empty());
+            let regions = layer.map_or(&[][..], |layer| &solid.layers[layer]);
+
+            for (number_of_copy, copy) in solid.copies.iter().enumerate() {
                 let origin = Point::new(position.x + copy.x, position.y + copy.y);
-                owners.push((*index, *object, number_of_copy));
-                copies.push((&islands[..], &object.solid.layers[number][..], origin));
+                owners.push((*index, number_of_copy, *support));
+                copies.push((&islands[..], regions, origin));
             }
         }
 
+        let mut is_begun = vec![false; copies.len()];
         let mut is_brim_done = vec![false; brims.map_or(0, |(brims, _)| brims.loops.len())];
 
         for visit in plan_visits(&copies, self.scale) {
             let (islands, regions, origin) = copies[visit.copy];
-            let (index, object, copy) = owners[visit.copy];
+            let (index, copy, support) = owners[visit.copy];
+            let object = &objects[index];
 
             if let Some((brims, flow)) = brims
                 && let Some(brim) = brims.of_copies.get(index).and_then(|copies| copies[copy])
@@ -633,8 +733,17 @@ impl<'a> Printer<'a> {
 
             self.set_origin(origin);
 
+            if !std::mem::replace(&mut is_begun[visit.copy], true)
+                && let (Some(fills), Some(support)) = (support, layer.of_solids[index].support)
+            {
+                (self.layer, self.is_first) = count_support(support, object.solid.supports);
+                self.print_supports(fills);
+            }
+
+            (self.layer, self.is_first) = count(index);
+
             let order = if visit.islands.is_empty() { self.order_islands(islands, regions) } else { visit.islands };
-            let below = self.outlines_below(index, object);
+            let below = if order.is_empty() { None } else { self.outlines_below(index, object) };
 
             for island in order {
                 self.print_island(&islands[island], object, below.as_ref().map(|(_, below)| below));
@@ -645,9 +754,77 @@ impl<'a> Printer<'a> {
             }
         }
 
-        let text = std::mem::take(&mut self.writer.text);
+        self.waiting.0.push_str(&std::mem::take(&mut self.writer.text));
 
-        Ok(self.cooler.cool(&text, number))
+        Ok(())
+    }
+
+    /// Cools what was printed since the last time.
+    fn finish_layer(&mut self) -> String {
+        let text = std::mem::take(&mut self.waiting.0);
+
+        self.cooler.cool(&text, self.waiting.1)
+    }
+
+    /// In an order that needs little travel, as [`Printer::print_fills`] does.
+    fn print_supports(&mut self, fills: &SupportFills) {
+        // They come off anyway, so that more digits would only make the file larger.
+        self.writer.is_rough = true;
+        self.support_areas = fills.areas.clone();
+
+        let mut items: Vec<(&[Vec<Line>], bool)> = Vec::new();
+
+        for part in &fills.parts {
+            if part.keeps_order {
+                items.push((&part.lines, false));
+            } else {
+                items.extend(part.lines.iter().map(|line| (std::slice::from_ref(line), true)));
+            }
+        }
+
+        let start = |lines: &[Vec<Line>]| lines.first()?.first()?.points.first().copied();
+        let end = |lines: &[Vec<Line>]| lines.last()?.last()?.points.last().copied();
+        items.retain(|(lines, _)| start(lines).is_some() && end(lines).is_some());
+
+        let places: Vec<(Point, Point)> =
+            items.iter().filter_map(|(lines, _)| Some((start(lines)?, end(lines)?))).collect();
+
+        let order = order_with_least_travel(&places, self.place(), |index| items[index].1, self.scale);
+
+        for (index, is_reversed) in order {
+            for pieces in items[index].0 {
+                let speed = self.small_support_speed(pieces);
+
+                if is_reversed {
+                    let mut pieces = pieces.clone();
+                    pieces.reverse();
+                    pieces.iter_mut().for_each(|piece| piece.points.reverse());
+                    self.print_open_wall(&pieces, speed, None);
+                } else {
+                    self.print_open_wall(pieces, speed, None);
+                }
+            }
+        }
+
+        self.support_areas = Arc::new([]);
+        self.writer.is_rough = false;
+    }
+
+    /// That of a line of supports, if it is so short that it has its own.
+    fn small_support_speed(&self, pieces: &[Line]) -> Option<f64> {
+        let speeds = &self.params.speeds;
+        let length: f64 = pieces.iter().map(|piece| path_length(&piece.points)).sum();
+
+        if length > self.scale.scaled(speeds.small_support_radius) * 2.0 * PI {
+            return None;
+        }
+
+        let is_dense = pieces.first().is_some_and(|piece| piece.role == Role::SupportInterface);
+        let usual = if is_dense { speeds.support_interface } else { speeds.support };
+        let own = speeds.small_supports.of(usual);
+        let is_told = !matches!(speeds.small_supports, SpeedShare::Absolute(0.0) | SpeedShare::Percent(0.0));
+
+        Some(if is_told { own } else { usual * 0.5 }).filter(|&speed| speed > 0.0)
     }
 
     /// Taken out of `below`, where it is put back for the next copy.
@@ -676,7 +853,7 @@ impl<'a> Printer<'a> {
         }
 
         let rest = regions.len();
-        inside.extend((!is_empty(&islands[rest])).then_some(rest));
+        inside.extend(islands.get(rest).is_some_and(|rest| !is_empty(rest)).then_some(rest));
 
         inside
     }
@@ -688,7 +865,7 @@ impl<'a> Printer<'a> {
                 object.seams.open(self.layer, &mut ring);
                 self.print_loop(&ring, below);
             } else {
-                self.print_open_wall(&ring.lines, below);
+                self.print_open_wall(&ring.lines, None, below);
             }
         }
 
@@ -696,7 +873,7 @@ impl<'a> Printer<'a> {
     }
 
     fn go_to_layer(&mut self, top: f64) {
-        let height = if self.layer == 0 { top as f32 } else { top as f32 - self.last_top };
+        let height = if self.is_first { top as f32 } else { top as f32 - self.last_top };
         let _ = write!(self.writer.text, ";LAYER_CHANGE\n;Z:{}\n;HEIGHT:{}\n", general(top), general(height.into()));
         self.last_top = top as f32;
         self.line_height = height;
@@ -716,7 +893,7 @@ impl<'a> Printer<'a> {
     }
 
     fn add_custom(&mut self, layers: &[String]) {
-        if let Some(text) = layers.get(self.layer) {
+        if let Some(text) = layers.get(self.number) {
             self.writer.text.push_str(text);
             self.writer.text.push('\n');
             self.writer.forget_motion(text);
@@ -724,27 +901,32 @@ impl<'a> Printer<'a> {
     }
 
     /// What differs between the first layer and the others.
-    fn set_up_layer(&mut self, number: usize) {
+    fn set_up_layer(&mut self) {
         let GcodeParams { accelerations, jerks, temperatures, .. } = self.params;
+        let is_first = self.is_first;
 
-        if let (1, Some(is_on)) = (number, self.params.survives_power_loss) {
-            self.writer.set_power_loss_recovery(is_on);
+        if !is_first {
+            if std::mem::replace(&mut self.is_past_first, true) {
+                return;
+            }
+
+            if let Some(is_on) = self.params.survives_power_loss {
+                self.writer.set_power_loss_recovery(is_on);
+            }
         }
 
         if accelerations.usual > 0.0 && accelerations.first_layer > 0.0 {
-            let acceleration = if number == 0 { accelerations.first_layer } else { accelerations.usual };
+            let acceleration = if is_first { accelerations.first_layer } else { accelerations.usual };
             self.writer.set_print_acceleration(rounded(acceleration));
         }
 
         if jerks.usual > 0.0 && jerks.first_layer > 0.0 {
-            self.writer.set_jerk(if number == 0 { jerks.first_layer } else { jerks.usual });
+            self.writer.set_jerk(if is_first { jerks.first_layer } else { jerks.usual });
         }
 
-        if number == 0 {
+        if is_first {
             self.writer.set_junction_deviation(jerks.junction_deviation);
-        }
-
-        if number == 1 {
+        } else {
             if temperatures.nozzle > 0 && temperatures.nozzle != temperatures.first_layer_nozzle {
                 self.writer.nozzle_temperature(temperatures.nozzle, false);
             }
@@ -763,7 +945,7 @@ impl<'a> Printer<'a> {
         let flow = Flow::new(width, height as f32)?;
 
         for (number, points) in loops.iter().enumerate() {
-            let is_first = self.layer == 0 && number == 0;
+            let is_first = self.is_first && number == 0;
             let start = if is_first { start_at(points, self.params.skirt.start_angle) } else { self.place() };
             let lines = vec![Line::new(Role::Skirt, points.clone(), &flow)];
             let mut ring = Loop { lines, is_closed: true, is_hole: false, is_outermost: false };
@@ -791,7 +973,7 @@ impl<'a> Printer<'a> {
 
     /// The end of the last line. At first the head is taken to be at the corner of the bed.
     fn place(&self) -> Point {
-        self.last.unwrap_or_default()
+        self.last.unwrap_or(Point::new(-self.origin.x, -self.origin.y))
     }
 
     /// Coordinates count from here from now on.
@@ -829,10 +1011,10 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Prints a wall that does not end where it starts. The head wipes back along it.
-    fn print_open_wall(&mut self, lines: &[Line], below: Option<&OutlineTree>) {
+    /// Prints a wall that does not end where it starts, or a line of supports. The head wipes back along it.
+    fn print_open_wall(&mut self, lines: &[Line], speed: Option<f64>, below: Option<&OutlineTree>) {
         for line in lines {
-            self.print_line(line, None, below);
+            self.print_line(line, speed, below);
         }
 
         if self.params.retraction.wipes {
@@ -1018,10 +1200,12 @@ impl<'a> Printer<'a> {
                 Role::OverhangWall => volume *= others.overhang,
                 Role::Sparse => volume *= others.sparse,
                 Role::Solid => volume *= others.solid,
+                Role::Support => volume *= others.support,
+                Role::SupportInterface => volume *= others.support_interface,
                 _ => {}
             }
 
-            if self.layer == 0 && !matches!(line.role, Role::Skirt | Role::Brim) {
+            if self.is_first && !matches!(line.role, Role::Skirt | Role::Brim) {
                 volume *= others.first_layer;
             }
         }
@@ -1031,18 +1215,18 @@ impl<'a> Printer<'a> {
 
     /// Tells the cooling where the fan should blow harder.
     fn mark_fans(&mut self, role: Role, is_over_nothing: bool) {
-        if !self.params.cooling.knows_overhangs {
-            return;
-        }
-
-        let is_over_sparse = role == Role::InternalBridge;
+        let Cooling { knows_overhangs, support_interface_fan, .. } = self.params.cooling;
+        let is_over_nothing = knows_overhangs && is_over_nothing;
+        let is_over_sparse = knows_overhangs && role == Role::InternalBridge;
+        let is_below_model = support_interface_fan.is_some() && role == Role::SupportInterface;
 
         for (is_needed, fan, start, end) in [
             (is_over_nothing, &mut self.overhang_fan, OVERHANG_START, OVERHANG_END),
             (is_over_sparse, &mut self.internal_bridge_fan, INTERNAL_BRIDGE_START, INTERNAL_BRIDGE_END),
+            (is_below_model, &mut self.support_interface_fan, SUPPORT_INTERFACE_START, SUPPORT_INTERFACE_END),
         ] {
-            let marker = if is_needed && *fan != Some(self.layer) {
-                *fan = Some(self.layer);
+            let marker = if is_needed && *fan != Some(self.number) {
+                *fan = Some(self.number);
 
                 start
             } else if !is_needed && fan.take().is_some() {
@@ -1064,7 +1248,7 @@ impl<'a> Printer<'a> {
         }
 
         let special = match role {
-            _ if self.layer == 0 && all.first_layer > 0.0 => all.first_layer,
+            _ if self.is_first && all.first_layer > 0.0 => all.first_layer,
             _ if role.is_bridge() => all.bridge,
             Role::Sparse => all.sparse,
             Role::Solid => all.solid,
@@ -1085,11 +1269,11 @@ impl<'a> Printer<'a> {
         }
 
         let special = match role {
-            _ if self.layer == 0 && all.first_layer > 0.0 => all.first_layer,
+            _ if self.is_first && all.first_layer > 0.0 => all.first_layer,
             Role::OuterWall => all.outer_wall,
             Role::InnerWall => all.inner_wall,
             Role::Top if all.top > 0.0 => all.top,
-            Role::OverhangWall | Role::Skirt | Role::Brim => 0.0,
+            Role::OverhangWall | Role::Skirt | Role::Brim | Role::Support | Role::SupportInterface => 0.0,
             _ => all.infill,
         };
 
@@ -1114,17 +1298,20 @@ impl<'a> Printer<'a> {
             Role::Bottom => speeds.first_layer_infill,
             Role::Skirt => speeds.skirt,
             Role::Brim => speeds.first_layer,
+            Role::Support => speeds.support,
+            Role::SupportInterface => speeds.support_interface,
         });
 
         if speed == 0.0 {
             speed = max_volume / volume;
         }
 
-        if self.layer == 0 {
+        if self.is_first {
             if role != Role::Bottom {
                 speed = first;
             }
-        } else if speeds.slow_layers > 1 && self.layer < speeds.slow_layers as usize && first < speed {
+        } else if speeds.slow_layers > 1 && self.layer > 0 && self.layer < speeds.slow_layers as usize && first < speed
+        {
             let share = self.layer as f64 / f64::from(speeds.slow_layers);
             speed = speed.min((1.0 - share) * first + share * speed);
         }
@@ -1137,8 +1324,14 @@ impl<'a> Printer<'a> {
     }
 
     fn travel_to(&mut self, target: Point, role: Role) {
-        let length = path_length(&[self.place(), target]);
-        let is_long = length >= self.scale.scaled(self.params.retraction.least_travel);
+        let way = [self.place(), target];
+        let is_long = path_length(&way) >= self.scale.scaled(self.params.retraction.least_travel);
+
+        // Threads inside supports do no harm. It pulls back anyway where that cannot be told.
+        let is_long = is_long
+            && (matches!(self.role, Some(Role::OuterWall | Role::OverhangWall))
+                || role != Role::Support
+                || !stays_inside(&self.support_areas, way).unwrap_or(false));
 
         let (acceleration, jerk) = self.travel_motion(role, is_long);
         self.writer.set_motion(acceleration, jerk, true);
@@ -1161,7 +1354,7 @@ impl<'a> Printer<'a> {
 
         // Short travel is as gentle as the line it leads to.
         let (acceleration, jerk) = match role {
-            _ if self.layer == 0 => (accelerations.first_layer_travel.floor(), jerks.first_layer_travel),
+            _ if self.is_first => (accelerations.first_layer_travel.floor(), jerks.first_layer_travel),
             Role::OverhangWall if !is_long => (accelerations.bridge, jerks.outer_wall),
             Role::OuterWall if !is_long => (accelerations.outer_wall, jerks.outer_wall),
             _ => (accelerations.travel, jerks.travel),

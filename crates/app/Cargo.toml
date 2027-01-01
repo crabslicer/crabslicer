@@ -21,6 +21,7 @@ crabslicer-mesh.workspace = true
 crabslicer-profiles.workspace = true
 crabslicer-simulation.workspace = true
 crabslicer-slicing.workspace = true
+crabslicer-supports.workspace = true
 crabslicer-toolpaths.workspace = true
 crabslicer-view.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "persistence", "wayland", "wgpu", "x11"] }

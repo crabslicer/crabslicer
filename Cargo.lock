@@ -833,6 +833,7 @@ dependencies = [
  "crabslicer-profiles",
  "crabslicer-simulation",
  "crabslicer-slicing",
+ "crabslicer-supports",
  "crabslicer-toolpaths",
  "crabslicer-view",
  "eframe",
@@ -882,6 +883,7 @@ dependencies = [
  "crabslicer-geometry",
  "crabslicer-mesh",
  "crabslicer-slicing",
+ "crabslicer-supports",
  "crabslicer-toolpaths",
  "rayon",
 ]
@@ -906,6 +908,7 @@ dependencies = [
  "crabslicer-mesh",
  "crabslicer-simulation",
  "crabslicer-slicing",
+ "crabslicer-supports",
  "crabslicer-toolpaths",
  "regex-lite",
  "serde_json",

@@ -13,7 +13,7 @@ use crabslicer_mesh::TriangleMesh;
 use crabslicer_profiles::{Definition, Kind, LocalTime, Plan, Preset, Settings};
 use crabslicer_slicing::slice_regions;
 
-use crate::cases::{Case, Part, Stage};
+use crate::cases::{Case, Job, Part, Stage};
 use crate::gcode::MadePart;
 use crate::infill::Print;
 use crate::profiles::{escaped, read_brands};
@@ -39,7 +39,8 @@ pub struct Task {
     has_several: bool,
 }
 
-/// Prints on every printer, each with another process and filament that go with it. Every third one has several objects.
+/// Prints on every printer, each with another process and filament that go with it. Every third one has several objects, and every
+/// third one supports.
 pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
     let brands = read_brands(folder)?;
     let mut tasks = Vec::new();
@@ -64,11 +65,23 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
                 settings.set(key, &escape_if_list(key, &template))?;
             }
 
+            if number % 3 == 1 {
+                settings.set("enable_support", "1")?;
+                settings.set("support_style", ["default", "snug", "grid"][number / 3 % 3])?;
+                settings.set("support_on_build_plate_only", ["0", "0", "1", "0"][number / 3 % 4])?;
+                settings.set("enforce_support_layers", ["0", "0", "0", "0", "25"][number / 3 % 5])?;
+
+                // As it comes with the profile, or only where it is enforced.
+                if number / 3 % 10 == 9 {
+                    settings.set("support_type", "normal(manual)")?;
+                }
+            }
+
             tasks.push(Task {
                 name: format!("{} with {} and {}", printer.name, process.name, filament.name),
                 settings,
                 asks_for_places: number % 2 == 0,
-                has_several: number % 3 == 2,
+                has_several: number % 2 == 1 && number % 3 != 0,
             });
         }
     }
@@ -132,7 +145,7 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
 
     let made: Vec<MadePart> = parts
         .iter()
-        .map(|part| MadePart::new(&layers, heights_of(part), model_height(part), part, &print))
+        .map(|part| MadePart::new(&layers, heights_of(part), model_height(part), part, &print, plan.supports.as_ref()))
         .collect::<Result<_, _>>()?;
 
     let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
@@ -165,8 +178,9 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
     let Made { plan, mesh, heights, parts, custom, gcode: actual } = made;
 
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
-    let layers = heights.len();
-    let stage = Stage::Gcode(Box::new((print, plan.gcode, parts)));
+    let layers = custom.before_layer.len().max(custom.timelapse.len()).max(custom.after_layer.len());
+    // Its settings have the supports.
+    let stage = Stage::Gcode(Box::new(Job { print, gcode: plan.gcode, supports: None, parts }));
     let case = Case { name: "whole", mesh, stage, params: plan.regions, heights };
     let mut bytes = encode(&case);
     bytes.extend(settings_and_texts(&plan.settings, &custom, layers, task.asks_for_places).into_bytes());

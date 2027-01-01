@@ -5,9 +5,14 @@
 
 #include "libslic3r/ExPolygon.hpp"
 
-// Runs OrcaSlicer's own PrintObjectSupportMaterial on an object as make_filled_print() makes it. Prints the heading
-// before each layer of a support, and then a line for the layer itself: kind/top/bottom/height, with the numbers as the
-// bits of doubles. After that come its areas and what it holds up. Then the same for each layer that is printed:
-// printed/top/height, what it covers, and its lines.
+namespace Slic3r { class PrintObject; }
+
+// Runs OrcaSlicer's own PrintObjectSupportMaterial on an object as make_filled_print() makes it, once it has its fills.
+// Without a heading, it prints nothing.
+void make_supports(Slic3r::PrintObject &object, const char *heading);
+
+// The same, on its own. Prints the heading before each layer of a support, and then a line for the layer itself:
+// kind/top/bottom/height, with the numbers as the bits of doubles. After that come its areas and what it holds up. Then
+// the same for each layer that is printed: printed/top/height, what it covers, and its lines.
 void print_support_areas(const std::vector<Slic3r::ExPolygons> &layers, const std::vector<double> &numbers,
                          const char *heading);

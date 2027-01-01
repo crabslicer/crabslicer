@@ -13,7 +13,7 @@ struct Scene {
     /// the picture is 1.
     print: vec4<f32>,
     /// 0: backdrop, 2: bed, 3: grid, 6: model, 7: lines, 16: travel, 17: wipe, 18: nozzle, 20: scale, 23: marks.
-    colors: array<vec4<f32>, 26>,
+    colors: array<vec4<f32>, 28>,
 }
 
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -102,8 +102,8 @@ struct Ridge {
 fn line_color(shape: u32, top: f32) -> vec3<f32> {
     if scene.print.y > 0.0 {
         let value = f32(shape >> 26u) / 63.0 * 2.0;
-        let lower = mix(scene.colors[20].rgb, scene.colors[21].rgb, min(value, 1.0));
-        return mix(lower, scene.colors[22].rgb, max(value - 1.0, 0.0));
+        let lower = mix(scene.colors[22].rgb, scene.colors[23].rgb, min(value, 1.0));
+        return mix(lower, scene.colors[24].rgb, max(value - 1.0, 0.0));
     }
 
     let color = scene.colors[7u + ((shape >> 22u) & 0xfu)].rgb;

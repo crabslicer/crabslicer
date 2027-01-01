@@ -2,12 +2,18 @@
 
 //! G-code in the form in which the reference prints it, and its settings in the form in which it reads them.
 
+use std::collections::BTreeMap;
+
 use crabslicer_gcode::{
-    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Filament, Flavor, Gcode, GcodeParams, LiftKind, Object,
-    OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures, starts_with_lines,
+    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Filament, Flavor, FlowRatios, Gcode, GcodeParams,
+    LiftKind, Object, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures, starts_with_lines,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, find_surfaces};
+use crabslicer_supports::{
+    BrimRoom, InterfacePattern, Model, PrintedSupport, ShapeStyle, SupportParams, Threshold, draw_supports,
+    find_support_areas,
+};
 use crabslicer_toolpaths::{
     Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
     WallSequence, find_fill_areas, make_infill, make_walls,
@@ -15,6 +21,7 @@ use crabslicer_toolpaths::{
 
 use crate::cases::Part;
 use crate::infill::{Print, infill_numbers};
+use crate::supports::{support_lines, supports_for};
 use crate::{Failure, Layers};
 
 /// A part with its lines.
@@ -25,6 +32,7 @@ pub struct MadePart<'a> {
     copies: &'a [Point],
     walls: Vec<LayerWalls>,
     infill: Vec<Vec<Infill>>,
+    supports: Vec<PrintedSupport>,
 }
 
 impl<'a> MadePart<'a> {
@@ -35,6 +43,7 @@ impl<'a> MadePart<'a> {
         model_height: Option<f64>,
         part: &'a Part,
         print: &Print,
+        supports: Option<&SupportParams>,
     ) -> Result<Self, Failure> {
         let layers = &layers[part.layers.clone()];
         let never = || false;
@@ -43,11 +52,19 @@ impl<'a> MadePart<'a> {
         let areas = find_fill_areas(layers, &heights, &surfaces, &walls, &print.infill, &never)?;
         let infill = make_infill(&areas, &heights, &print.infill, &never)?;
 
+        let model =
+            Model { heights: &heights, layers, surfaces: &surfaces, walls: &walls, areas: &areas, fills: &infill };
+
+        let supports = match supports {
+            Some(params) => draw_supports(&model, find_support_areas(&model, params, &never)?, params, &never)?,
+            None => Vec::new(),
+        };
+
         // Models are of single precision.
         let last = heights.tops().last().map_or(0.0, |&top| f64::from(top as f32));
         let model_height = model_height.unwrap_or(last);
 
-        Ok(Self { layers, heights, model_height, copies: &part.copies, walls, infill })
+        Ok(Self { layers, heights, model_height, copies: &part.copies, walls, infill, supports })
     }
 
     pub fn object(&self) -> Object<'_> {
@@ -57,6 +74,7 @@ impl<'a> MadePart<'a> {
             model_height: self.model_height,
             has_lines_on_bed: starts_with_lines(&self.walls, &self.infill),
             copies: self.copies,
+            supports: &self.supports,
         };
 
         Object { solid, walls: &self.walls, infill: &self.infill }
@@ -72,6 +90,50 @@ pub fn part_lines(parts: &[Part]) -> String {
     };
 
     parts.iter().map(line).collect()
+}
+
+/// The settings of supports as the reference reads them, over its numbers.
+pub fn lines_with_supports(params: &GcodeParams, supports: &SupportParams) -> String {
+    let GcodeParams { speeds, cooling, flow, .. } = params;
+
+    let small = match speeds.small_supports {
+        SpeedShare::Absolute(speed) => speed.to_string(),
+        SpeedShare::Percent(percent) => format!("{percent}%"),
+    };
+
+    let mut settings = vec![
+        ("print_flow_ratio", flow.all.to_string()),
+        ("support_speed", speeds.support.to_string()),
+        ("support_interface_speed", speeds.support_interface.to_string()),
+        ("small_support_perimeter_speed", small),
+        ("small_support_perimeter_threshold", speeds.small_support_radius.to_string()),
+        ("support_material_interface_fan_speed", cooling.support_interface_fan.map_or(-1, i64::from).to_string()),
+    ];
+
+    if let Some(others) = flow.others {
+        settings.push(("set_other_flow_ratios", "1".to_owned()));
+
+        settings.extend(
+            [
+                ("outer_wall_flow_ratio", others.outer_wall),
+                ("inner_wall_flow_ratio", others.inner_wall),
+                ("overhang_flow_ratio", others.overhang),
+                ("sparse_infill_flow_ratio", others.sparse),
+                ("internal_solid_infill_flow_ratio", others.solid),
+                ("support_flow_ratio", others.support),
+                ("support_interface_flow_ratio", others.support_interface),
+                ("first_layer_flow_ratio", others.first_layer),
+            ]
+            .map(|(name, ratio)| (name, ratio.to_string())),
+        );
+    }
+
+    // The numbers have the brim.
+    let of_supports = support_lines(supports);
+    let of_supports = of_supports.lines().filter(|line| !line.starts_with("setting\tbrim_")).map(str::to_owned);
+    let others = settings.iter().map(|(name, value)| format!("setting\t{name}\t{value}"));
+
+    of_supports.chain(others).map(|line| line + "\n").collect()
 }
 
 /// Each line of a part, in place of the regions of other stages.
@@ -154,8 +216,8 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
     });
 
     numbers.extend(speeds.overhangs.into_iter().flat_map(|speed| match speed {
-        OverhangSpeed::Absolute(speed) => [speed, 0.0],
-        OverhangSpeed::Percent(percent) => [percent, 1.0],
+        SpeedShare::Absolute(speed) => [speed, 0.0],
+        SpeedShare::Percent(percent) => [percent, 1.0],
     }));
 
     numbers.push(params.bed.len() as f64);
@@ -271,12 +333,8 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
     let corners = corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000));
     let little_room = GcodeParams { bed: corners.to_vec(), ..modern.clone() };
 
-    let overhang_speeds = [
-        OverhangSpeed::Percent(80.0),
-        OverhangSpeed::Absolute(50.0),
-        OverhangSpeed::Absolute(0.0),
-        OverhangSpeed::Percent(15.0),
-    ];
+    let overhang_speeds =
+        [SpeedShare::Percent(80.0), SpeedShare::Absolute(50.0), SpeedShare::Absolute(0.0), SpeedShare::Percent(15.0)];
 
     let with_retraction = |params: &GcodeParams, retraction| GcodeParams { retraction, ..params.clone() };
     let with_cooling = |params: &GcodeParams, cooling| GcodeParams { cooling, ..params.clone() };
@@ -377,7 +435,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
             print(uneven),
             with_skirt(
                 &on_bed,
-                Skirt { loops: 3, distance: 5.5, height: 4, start_angle: 20.0, least_filament: 60.0, width: None },
+                Skirt { loops: 3, distance: 5.5, height: 4, start_angle: 20.0, least_filament: 60.0, ..plain.skirt },
             ),
         ),
         ("gcode, no skirt", print(usual), with_skirt(&plain, Skirt { loops: 0, ..plain.skirt })),
@@ -501,4 +559,135 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
             },
         ),
     ]
+}
+
+/// Settings that between them reach every part of the export that supports have a say in.
+pub fn printed_with_supports(
+    variable_width: Option<VariableWidth>,
+) -> Vec<(&'static str, Print, GcodeParams, SupportParams)> {
+    let by_name: BTreeMap<_, _> =
+        printed(variable_width).into_iter().map(|(name, print, params)| (name, (print, params))).collect();
+
+    // What the reference has where the supports have a width of their own.
+    let line_width = 0.44;
+    let all = Threshold::Angle(80.0);
+
+    let based_on = |name: &str| {
+        let (print, mut params) = by_name[name].clone();
+        params.skirt.width = Some(line_width);
+
+        let has_brim = params.brim.kind != BrimKind::None;
+
+        let (is_outside, is_inside) = match params.brim.kind {
+            BrimKind::Outside => (true, false),
+            BrimKind::Inside => (false, true),
+            BrimKind::Both => (true, true),
+            _ => (false, false),
+        };
+
+        let supports = SupportParams {
+            threshold: all,
+            brim: has_brim.then_some(BrimRoom { is_outside, is_inside, gap: params.brim.gap }),
+            ..supports_for(&print, line_width, 0.38)
+        };
+
+        // What comes after them in the order of OrcaSlicer's settings.
+        params.skirt.most_layer_height = supports.most_height.max(supports.layer_height);
+
+        (print, params, supports)
+    };
+
+    let mut cases = Vec::new();
+
+    let mut add = |name, (print, params, supports): (Print, GcodeParams, SupportParams)| {
+        cases.push((name, print, params, supports));
+    };
+
+    add("gcode, supports", based_on("gcode"));
+
+    let (print, mut params, supports) = based_on("gcode, modern, turned");
+    params.speeds = Speeds { support: 150.0, support_interface: 70.0, ..params.speeds };
+    params.cooling = Cooling { support_interface_fan: Some(90), fan_min: 20.0, ..params.cooling };
+    add("gcode, supports, fast", (print, params, SupportParams { angle: 30.0, ..supports }));
+
+    let (print, mut params, supports) = based_on("gcode, modern");
+    params.skirt = Skirt { loops: 2, height: 10_000, most_layer_height: 0.2, ..params.skirt };
+    let thin = SupportParams { most_height: 0.15, least_height: 0.05, has_wall: true, ..supports };
+    add("gcode, supports, high skirt", (print, params, thin));
+
+    let (print, mut params, supports) = based_on("gcode, straight lift");
+    params.skirt = Skirt { loops: 1, height: 6, ..params.skirt };
+    params.speeds = Speeds {
+        small_supports: SpeedShare::Absolute(20.0),
+        small_support_radius: 4.5,
+        support: 90.0,
+        support_interface: 45.0,
+        ..params.speeds
+    };
+
+    let concentric = InterfacePattern::Concentric;
+
+    add(
+        "gcode, supports, small ones slower",
+        (print, params, SupportParams { interface_pattern: concentric, style: ShapeStyle::Snug, ..supports }),
+    );
+
+    let (print, mut params, supports) = based_on("gcode, brim on both sides");
+    params.speeds = Speeds { small_supports: SpeedShare::Percent(30.0), small_support_radius: 2.0, ..params.speeds };
+    add("gcode, supports, brim", (print, params, SupportParams { first_layer_expansion: 0.0, ..supports }));
+
+    let (print, params, supports) = based_on("gcode, brim");
+    add("gcode, supports on the bed, brim", (print, params, SupportParams { is_on_bed_only: true, ..supports }));
+
+    let (print, params, supports) = based_on("gcode, brim ears");
+    add("gcode, supports, brim ears", (print, params, SupportParams { is_crossed: true, ..supports }));
+
+    let (print, mut params, supports) = based_on("gcode, brim without a skirt");
+    params.is_precise = true;
+    add("gcode, supports, precise", (print, params, SupportParams { style: ShapeStyle::Snug, ..supports }));
+
+    let (print, mut params, supports) = based_on("gcode, sloped lift");
+    params.cooling = Cooling {
+        least_layer_time: 60.0,
+        fan_layer_time: 300.0,
+        support_interface_fan: Some(0),
+        first_layer_fan: Some(35),
+        keeps_outer_wall_speed: true,
+        ..params.cooling
+    };
+
+    add("gcode, supports, cooled", (print, params, supports));
+
+    let (print, mut params, supports) = based_on("gcode, on the bed");
+    params.flow = FlowRatios {
+        all: 1.02,
+        others: Some(OtherFlowRatios {
+            outer_wall: 0.97,
+            inner_wall: 1.01,
+            overhang: 0.9,
+            sparse: 1.1,
+            solid: 0.95,
+            support: 0.8,
+            support_interface: 1.2,
+            first_layer: 1.05,
+        }),
+        ..params.flow
+    };
+
+    params.filament.max_volume = 4.0;
+    params.cooling.support_interface_fan = Some(100);
+    let of_model = SupportParams { has_own_heights: false, ..supports };
+    add("gcode, supports, other amounts", (print, params, of_model));
+
+    let (mut print, params, supports) = based_on("gcode, modern");
+    print.surfaces.is_fully_supported = true;
+    let touching = SupportParams { top_gap: 0.0, bottom_interface_layers: 1, top_interface_layers: 2, ..supports };
+    add("gcode, supports, touching", (print, params, touching));
+
+    let (print, mut params, supports) = based_on("gcode");
+    params.skirt.loops = 0;
+    let few = SupportParams { finds_overhangs: false, enforced_layers: 30, line_gap: 0.5, ..supports };
+    add("gcode, supports, enforced", (print, params, few));
+
+    cases
 }

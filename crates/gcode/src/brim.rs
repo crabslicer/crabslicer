@@ -14,6 +14,7 @@ use crabslicer_toolpaths::{Flow, order_outside_in};
 
 use crate::export::{Solid, center_of_mass};
 use crate::params::{AutoBrim, Brim, BrimEars, BrimKind, GcodeParams};
+use crate::supports::covered;
 
 /// How far sides and round corners may be off, in millimetres.
 const TOLERANCE: f64 = 0.0125;
@@ -58,7 +59,7 @@ struct Around {
 pub fn make_brims(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Scale) -> Result<Brims, ClipError> {
     let brim = &params.brim;
 
-    if brim.kind == BrimKind::None {
+    if !brim.is_wanted() {
         return Ok(Brims::default());
     }
 
@@ -70,7 +71,9 @@ pub fn make_brims(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Sc
     let mut islands = Vec::new();
 
     for (number, solid) in solids.iter().enumerate() {
-        let around = maker.around(solid)?;
+        let mut around = maker.around(solid)?;
+        let below = covered(solid.supports, 0.0, scale)?;
+        around.free.extend(below.into_iter().map(|outline| Region::new(outline, Vec::new())));
 
         for copy in solid.copies {
             let origin = Point::new(params.position.x + copy.x, params.position.y + copy.y);
@@ -619,8 +622,14 @@ mod tests {
         let params = GcodeParams { brim, ..GcodeParams::usual(0.4) };
         let flow = Flow::new(spacing + 0.2 * (1.0 - PI as f32 / 4.0), 0.2).unwrap();
 
-        let solid =
-            Solid { layers: &layers, heights: &heights, model_height: height, has_lines_on_bed: true, copies: &copies };
+        let solid = Solid {
+            layers: &layers,
+            heights: &heights,
+            model_height: height,
+            has_lines_on_bed: true,
+            copies: &copies,
+            supports: &[],
+        };
 
         make_brims(&[solid], &flow, &params, Scale::default()).unwrap()
     }

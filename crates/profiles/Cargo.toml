@@ -12,6 +12,7 @@ crabslicer-geometry.workspace = true
 crabslicer-mesh.workspace = true
 crabslicer-simulation.workspace = true
 crabslicer-slicing.workspace = true
+crabslicer-supports.workspace = true
 crabslicer-toolpaths.workspace = true
 regex-lite = "0.1"
 serde_json = "1"

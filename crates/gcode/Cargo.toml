@@ -8,12 +8,13 @@ license.workspace = true
 
 [features]
 default = ["parallel"]
-parallel = ["dep:rayon", "crabslicer-toolpaths/parallel"]
+parallel = ["dep:rayon", "crabslicer-supports/parallel", "crabslicer-toolpaths/parallel"]
 
 [dependencies]
 crabslicer-clipper.workspace = true
 crabslicer-geometry.workspace = true
 crabslicer-slicing.workspace = true
+crabslicer-supports.workspace = true
 crabslicer-toolpaths.workspace = true
 rayon = { version = "1.12", optional = true }
 

@@ -20,6 +20,10 @@ pub enum Role {
     InternalBridge,
     Skirt,
     Brim,
+    Support,
+
+    /// Next to the model.
+    SupportInterface,
 }
 
 impl Role {
@@ -45,6 +49,8 @@ impl Role {
             Role::InternalBridge => "Internal Bridge",
             Role::Skirt => "Skirt",
             Role::Brim => "Brim",
+            Role::Support => "Support",
+            Role::SupportInterface => "Support interface",
         }
     }
 }

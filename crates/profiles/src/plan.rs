@@ -6,8 +6,8 @@
 
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams,
-    Jerks, LiftKind, MachineLimits, OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures,
-    layer_tops, measure_first_layer,
+    Jerks, LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures,
+    measure_first_layer, plan_layers,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
@@ -16,6 +16,7 @@ use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, LayerHeights, RegionParams, SliceParams, SlicingMode, SurfaceParams,
     TopExpansion,
 };
+use crabslicer_supports::{BrimRoom, InterfacePattern, ShapeStyle, SupportParams, Threshold};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
     VariableWidth, WallDirection, WallParams, WallSequence,
@@ -42,6 +43,9 @@ pub struct Plan {
     pub surfaces: SurfaceParams,
     pub walls: WallParams,
     pub infill: InfillParams,
+
+    /// `None` prints the models without.
+    pub supports: Option<SupportParams>,
 
     /// With the origin of the models in the middle of the bed.
     pub gcode: GcodeParams,
@@ -83,10 +87,12 @@ impl Plan {
         let infill = settings.infill()?;
         let walls = settings.walls(&infill).map_err(toolpaths)?;
         infill.check().map_err(toolpaths)?;
+        let supports = settings.supports(&infill, &walls).map_err(toolpaths)?;
 
         Ok(Self {
             regions: settings.regions(),
             surfaces: settings.surfaces(&infill, &walls),
+            supports,
             gcode: settings.gcode()?,
             walls,
             infill,
@@ -130,16 +136,23 @@ impl Plan {
         let Bounds { min, max } = first_layer.bounds.unwrap_or_default();
         let ([left, front], [right, back]) = (on_bed(min), on_bed(max));
 
+        let highest = self.infill.first_layer_height + LAYER_TOLERANCE;
+
         let area = |solid: &Solid| {
-            let first = solid.layers.first().into_iter().flatten();
+            let on_bed = solid.supports.iter().take(1).filter(|support| support.top < highest);
+            let first = solid.layers.iter().take(1).flatten().chain(on_bed.flat_map(|support| &support.areas));
 
             first.map(Region::area).sum::<f64>() * solid.copies.len() as f64
         };
 
+        let layers = plan_layers(solids);
+        let empty = layers.iter().enumerate().filter(|(_, layer)| !layer.is_printed);
+
         Ok(PrintFacts {
             name: name.to_owned(),
             count: solids.iter().map(|solid| solid.copies.len()).sum(),
-            layer_tops: layer_tops(solids),
+            layer_tops: layers.iter().map(|layer| layer.top).collect(),
+            empty_layers: empty.map(|(number, _)| number).collect(),
             height: solids.iter().filter_map(|solid| solid.heights.tops().last().copied()).fold(0.0, f64::max),
             first_layer_outline: first_layer.outline.into_iter().map(on_bed).collect(),
             center: [(left + right) / 2.0, (front + back) / 2.0],
@@ -165,6 +178,7 @@ impl Plan {
         }
 
         let of_layers = solids.iter().flat_map(|solid| solid.corners(usize::MAX, self.gcode.position));
+        let of_supports = solids.iter().flat_map(|solid| solid.support_corners(f64::MAX, self.gcode.position));
         let of_first = facts.first_layer_outline.iter();
         let of_first = of_first.map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64));
 
@@ -174,7 +188,7 @@ impl Plan {
             sides.into_iter().flat_map(move |x| sides.map(|y| Point::new(point.x + x, point.y + y)))
         };
 
-        for point in of_layers.chain(of_first) {
+        for point in of_layers.chain(of_supports).chain(of_first) {
             if !around(point).any(|point| bed.contains(point)) {
                 return Err(ProfileError::new("printable_area", "the print does not fit on the bed"));
             }
@@ -206,8 +220,6 @@ impl Plan {
             filled.map_err(|error| ProfileError::new(key, error.to_string()))
         };
 
-        let last = facts.layer_count() as i32 - 1;
-
         // Before the first layer they count from minus one.
         let at = |layer: i32, height: f64| -> [(&'static str, Variable); 4] {
             [
@@ -224,8 +236,16 @@ impl Plan {
             ..CustomGcode::default()
         };
 
+        let mut last = (-1, 0.0);
+
         for (layer, &top) in facts.layer_tops.iter().enumerate() {
-            let [number, height, highest, extruder] = at(layer as i32, top);
+            let is_empty = facts.empty_layers.contains(&layer);
+
+            if !is_empty {
+                last = (last.0 + 1, top);
+            }
+
+            let [number, height, highest, extruder] = at(last.0, top);
 
             for (key, texts, values) in [
                 (
@@ -237,12 +257,12 @@ impl Plan {
                 ("layer_change_gcode", &mut custom.after_layer, vec![number, height, (MOST_USED, extruder.1)]),
             ] {
                 if !self.settings.text(key).is_empty() {
-                    texts.push(fill(key, &values)?);
+                    texts.push(if is_empty { String::new() } else { fill(key, &values)? });
                 }
             }
         }
 
-        let values = at(last, facts.layer_tops.last().copied().unwrap_or(0.0));
+        let values = at(last.0, last.1);
         custom.filament_end = fill("filament_end_gcode", &values)?;
         custom.end = fill("machine_end_gcode", &values)?;
 
@@ -255,6 +275,9 @@ fn corners_in_units(corners: &[[f64; 2]]) -> Vec<Point> {
 
     corners.iter().map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64)).collect()
 }
+
+/// In millimetres. Layers that end closer to each other than this are the same.
+const LAYER_TOLERANCE: f64 = 1e-4;
 
 const MOST_USED: &str = "most_used_physical_extruder_id";
 
@@ -404,7 +427,10 @@ impl Settings {
             inner_wall_width: infill.widths.inner_wall as f32,
             first_layer_width: infill.widths.first_layer.map(|width| width as f32),
             walls: infill.walls,
-            is_fully_supported: false,
+            is_fully_supported: self.has_supports()
+                && self.choice("support_type") == "normal(auto)"
+                && self.number("support_top_z_distance", 0) == 0.0
+                && !self.is("bridge_no_support"),
             has_second_bridge_layer: self.choice("enable_extra_bridge_layer") == "external_bridge_only",
             vase_bottom_layers: None,
             top_expansion: self.expansion().map(|distance| TopExpansion {
@@ -489,6 +515,108 @@ impl Settings {
         })
     }
 
+    pub(crate) fn has_supports(&self) -> bool {
+        self.is("enable_support") || self.count_of("enforce_support_layers") > 0
+    }
+
+    /// The most that a layer may be high, as far as the printer tells.
+    fn most_height(&self) -> f64 {
+        match self.number("max_layer_height", 0) {
+            0.0 => 0.75 * self.number("nozzle_diameter", 0),
+            height => height,
+        }
+    }
+
+    fn supports(&self, infill: &InfillParams, walls: &WallParams) -> Result<Option<SupportParams>, ToolpathError> {
+        if !self.has_supports() {
+            return Ok(None);
+        }
+
+        let number = |key: &str| self.number(key, 0);
+        let of_nozzle = |key: &str| self.amount_of(key, self.nozzle().into());
+        let line = |width: f64, height: f64| Flow::new(width as f32, height as f32);
+        let width = self.width(Line::Top("support_line_width"));
+        let first_layer = "initial_layer_line_width";
+        let first_layer_width = if number(first_layer) > 0.0 { of_nozzle(first_layer) } else { width };
+        let top_layers = self.count_of("support_interface_top_layers");
+        let bottom_layers = number("support_interface_bottom_layers");
+        let least_height = number("min_layer_height");
+
+        Ok(Some(SupportParams {
+            scale: infill.scale,
+            style: match self.choice("support_style") {
+                "snug" => ShapeStyle::Snug,
+                _ => ShapeStyle::Grid,
+            },
+            line_gap: number("support_base_pattern_spacing"),
+            angle: number("support_angle"),
+            flow: line(width, infill.layer_height)?,
+            first_layer_flow: line(first_layer_width, infill.first_layer_height)?,
+            is_crossed: self.choice("support_base_pattern") == "rectilinear-grid",
+            has_wall: self.count_of("tree_support_wall_count") > 0,
+            first_layer_density: number("raft_first_layer_density"),
+            first_layer_expansion: number("raft_first_layer_expansion"),
+            first_layer_gap: number("support_object_first_layer_gap"),
+            brim: self.brim_room(),
+            finds_overhangs: self.choice("support_type") == "normal(auto)",
+            threshold: match number("support_threshold_angle") {
+                angle if angle > 0.0 => Threshold::Angle(angle),
+                _ => Threshold::Overlap(self.length("support_threshold_overlap")),
+            },
+            enforced_layers: self.count_of("enforce_support_layers") as usize,
+            is_on_bed_only: self.is("support_on_build_plate_only"),
+            leaves_out_bridges: self.is("bridge_no_support"),
+            leaves_out_small: self.is("support_remove_small_overhang"),
+            expansion: number("support_expansion"),
+            top_gap: number("support_top_z_distance"),
+            bottom_gap: number("support_bottom_z_distance"),
+            side_gap: number("support_object_xy_distance"),
+            top_interface_layers: top_layers,
+            // Less than none is as many as at the top.
+            bottom_interface_layers: if bottom_layers < 0.0 { top_layers } else { bottom_layers as u32 },
+            interface_pattern: match self.choice("support_interface_pattern") {
+                "rectilinear" => InterfacePattern::Rectilinear,
+                "rectilinear_interlaced" => InterfacePattern::Interlaced,
+                "grid" => InterfacePattern::Grid,
+                "concentric" => InterfacePattern::Concentric,
+                _ => InterfacePattern::Auto,
+            },
+            top_interface_gap: number("support_interface_spacing"),
+            bottom_interface_gap: number("support_bottom_interface_spacing"),
+            has_own_heights: self.is("independent_support_layer_height"),
+            least_height,
+            most_height: self.most_height().max(if least_height == 0.0 { 0.07 } else { least_height.max(0.01) }),
+            layer_height: infill.layer_height,
+            nozzle_diameter: number("nozzle_diameter"),
+            line_width: of_nozzle("line_width"),
+            outer_wall: walls.flows.outer,
+            inner_wall: walls.flows.inner,
+            bridges: infill.bridges,
+            has_thick_bridges: infill.has_thick_bridges,
+            has_overhang_walls: walls.finds_overhangs,
+        }))
+    }
+
+    /// What the supports leave free for the brim.
+    fn brim_room(&self) -> Option<BrimRoom> {
+        let kind = self.choice("brim_type");
+        let has_brim = kind == "auto_brim" || kind != "no_brim" && self.number("brim_width", 0) > 0.0;
+
+        has_brim.then(|| BrimRoom {
+            is_outside: matches!(kind, "outer_only" | "outer_and_inner" | "leading_edge_only"),
+            is_inside: matches!(kind, "inner_only" | "outer_and_inner"),
+            gap: self.number("brim_object_gap", 0),
+        })
+    }
+
+    /// A speed that may be a share of another one.
+    fn speed(&self, key: &str) -> SpeedShare {
+        match self.item(key, 0) {
+            Some(Item::Percent(percent)) => SpeedShare::Percent(*percent),
+            _ => SpeedShare::Absolute(self.number(key, 0)),
+        }
+    }
+
     fn flavor(&self) -> Result<Flavor, ProfileError> {
         let key = "gcode_flavor";
 
@@ -545,6 +673,7 @@ impl Settings {
                 loops: self.count_of("skirt_loops"),
                 distance: number("skirt_distance"),
                 height: self.count_of("skirt_height"),
+                most_layer_height: self.most_height().max(number("layer_height")),
                 start_angle: number("skirt_start_angle"),
                 least_filament: number("min_skirt_length"),
                 width: (line_width > 0.0).then(|| self.amount_of("line_width", least.into())),
@@ -658,6 +787,8 @@ impl Settings {
             sparse: number("sparse_infill_speed"),
             solid: number("internal_solid_infill_speed"),
             top: number("top_surface_speed"),
+            support: number("support_speed"),
+            support_interface: number("support_interface_speed"),
             first_layer: number("initial_layer_speed"),
             first_layer_infill: number("initial_layer_infill_speed"),
             travel: number("travel_speed"),
@@ -666,13 +797,11 @@ impl Settings {
             skirt: number("skirt_speed"),
             small_walls: self.amount("small_perimeter_speed"),
             small_wall_radius: number("small_perimeter_threshold"),
+            small_supports: self.speed("small_support_perimeter_speed"),
+            small_support_radius: number("small_support_perimeter_threshold"),
             slow_layers: self.count_of("slow_down_layers"),
-            overhangs: ["overhang_1_4_speed", "overhang_2_4_speed", "overhang_3_4_speed", "overhang_4_4_speed"].map(
-                |key| match self.item(key, 0) {
-                    Some(Item::Percent(percent)) => OverhangSpeed::Percent(*percent),
-                    _ => OverhangSpeed::Absolute(number(key)),
-                },
-            ),
+            overhangs: ["overhang_1_4_speed", "overhang_2_4_speed", "overhang_3_4_speed", "overhang_4_4_speed"]
+                .map(|key| self.speed(key)),
         }
     }
 
@@ -780,6 +909,8 @@ impl Settings {
                 overhang: number("overhang_flow_ratio"),
                 sparse: number("sparse_infill_flow_ratio"),
                 solid: number("internal_solid_infill_flow_ratio"),
+                support: number("support_flow_ratio"),
+                support_interface: number("support_interface_flow_ratio"),
                 first_layer: number("first_layer_flow_ratio"),
             }),
         }
@@ -817,19 +948,18 @@ impl Settings {
         let number = |key: &str| self.number(key, 0);
         let filters_air = self.is("support_air_filtration") && self.is("activate_air_filtration");
         let exhaust = |is_on: &str, speed: &str| (filters_air && self.is(is_on)).then(|| self.count_of(speed));
-        let internal_bridge_fan = number("internal_bridge_fan_speed");
+        let if_set = |key: &str| Some(number(key)).filter(|speed| *speed >= 0.0).map(|speed| speed as u32);
 
         Cooling {
             fan_min: number("fan_min_speed"),
             fan_max: number("fan_max_speed"),
             layers_without_fan: self.count_of("close_fan_the_first_x_layers"),
-            first_layer_fan: Some(number("initial_layer_fan_speed"))
-                .filter(|speed| *speed >= 0.0)
-                .map(|speed| speed as u32),
+            first_layer_fan: if_set("initial_layer_fan_speed"),
             full_fan_layer: self.count_of("full_fan_speed_layer"),
             fan_layer_time: number("fan_cooling_layer_time"),
             overhang_fan: self.count_of("overhang_fan_speed"),
-            internal_bridge_fan: (internal_bridge_fan >= 0.0).then_some(internal_bridge_fan as u32),
+            internal_bridge_fan: if_set("internal_bridge_fan_speed"),
+            support_interface_fan: if_set("support_material_interface_fan_speed"),
             slows_down: self.is("slow_down_for_layer_cooling"),
             least_layer_time: number("slow_down_layer_time"),
             least_speed: number("slow_down_min_speed"),

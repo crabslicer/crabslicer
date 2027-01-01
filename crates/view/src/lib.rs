@@ -27,11 +27,11 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const SAMPLES: u32 = 4;
 
 /// How many colors there are in a [`Palette`], and the first of some of them. The shader has the same numbers.
-const COLORS: usize = 26;
-const TRAVEL_COLOR: u32 = 16;
-const WIPE_COLOR: u32 = 17;
-const NOZZLE_COLOR: u32 = 18;
-const MARK_COLOR: u32 = 23;
+const COLORS: usize = 28;
+const TRAVEL_COLOR: u32 = 18;
+const WIPE_COLOR: u32 = 19;
+const NOZZLE_COLOR: u32 = 20;
+const MARK_COLOR: u32 = 25;
 
 /// Buffers are split so that none is larger than this. A browser may allow no more than 256 MiB.
 const LARGEST_BUFFER: usize = 128 << 20;
