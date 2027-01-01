@@ -35,16 +35,16 @@
           <a href="download/">Get the desktop app</a>
         </div>
 
-        <!-- The pictures are of the app, with the sample that it starts with. -->
+        <!-- The pictures are of the app, with site/crab.obj sliced for the printer that it starts with. -->
         <figure class="print" id="print">
-          <img src="images/layer-092.jpg" width="1776" height="1030" alt="A model in CrabSlicer, printed halfway, with the time and filament of each type of line">
+          <img src="images/layer-082.jpg" width="1776" height="1030" alt="A crab in CrabSlicer, printed halfway, with the time and filament of each type of line">
           <figcaption hidden>
             <label for="layer">Drag through the print</label>
-            <input id="layer" type="range" min="0" max="10" value="4">
-            <output for="layer">Layer 92 of 190</output>
+            <input id="layer" type="range" min="0" max="10" value="5">
+            <output for="layer">Layer 82 of 144</output>
           </figcaption>
         </figure>
-        <p class="small">A real slice from the app: 30,653 lines in 0.3 seconds.</p>
+        <p class="small">A real slice from the app: 133,586 lines in 0.8 seconds.</p>
       </section>
 
       <section class="dark" id="proof">
@@ -189,7 +189,7 @@ let gcode = make_gcode(
 
     <script>
       // Each picture, by the layer that it is printed to. They are fetched when the pointer or the keyboard comes near.
-      const layers = [27, 43, 59, 76, 92, 108, 125, 141, 157, 174, 190];
+      const layers = [21, 33, 45, 57, 70, 82, 95, 107, 119, 132, 144];
       const address = (layer) => `images/layer-${String(layer).padStart(3, '0')}.jpg`;
 
       const print = document.getElementById('print');
@@ -206,7 +206,7 @@ let gcode = make_gcode(
       const show = () => {
         const layer = layers[slider.value];
         picture.src = address(layer);
-        label.value = `Layer ${layer} of 190`;
+        label.value = `Layer ${layer} of 144`;
         slider.setAttribute('aria-valuetext', label.value);
       };
 

@@ -49,7 +49,7 @@ li + li { margin-top: 8px; }
 
 /* The print to drag through */
 .print { margin: 56px 0 14px; overflow: hidden; border-radius: 14px; background: #262b35; color: #e6e9ef; }
-.print img { width: 100%; height: clamp(340px, 54vw, 668px); object-fit: cover; object-position: 30% 50%; }
+.print img { width: 100%; height: clamp(340px, 54vw, 668px); object-fit: cover; object-position: 35% 50%; }
 .print figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 16px 24px; border-top: 1px solid #404857; }
 .print figcaption[hidden] { display: none; }
 .print input { flex: 1 1 260px; min-width: 0; height: 44px; margin: 0; accent-color: #f0693b; }
