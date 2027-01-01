@@ -10,6 +10,7 @@ use crabslicer_gcode::{
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
+use crabslicer_simulation::{FirmwareRetraction, Printer};
 use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
@@ -92,6 +93,11 @@ impl Plan {
 
             (layer == 0 || middle < height).then_some(middle as f32)
         })
+    }
+
+    /// What it takes to follow the G-code, and to tell how long the print takes.
+    pub fn printer(&self) -> Printer {
+        self.settings.printer(self.gcode.flavor)
     }
 
     /// `transform` puts the model on the bed.
@@ -568,6 +574,25 @@ impl Settings {
             retracting: number("machine_max_acceleration_retracting"),
             travel: number("machine_max_acceleration_travel"),
             junction_deviation: number("machine_max_junction_deviation"),
+        }
+    }
+
+    fn printer(&self, flavor: Flavor) -> Printer {
+        let number = |key: &str| self.number(key, 0);
+
+        Printer {
+            flavor,
+            limits: self.limits(),
+            least_speeds: [number("machine_min_extruding_rate"), number("machine_min_travel_rate")],
+            filament_diameter: number("filament_diameter"),
+            load_time: number("machine_load_filament_time"),
+            retraction: FirmwareRetraction {
+                length: number("retraction_length"),
+                speed: number("retraction_speed"),
+                return_extra: number("retract_restart_extra"),
+                return_speed: number("deretraction_speed"),
+            },
+            height_offset: number("z_offset"),
         }
     }
 

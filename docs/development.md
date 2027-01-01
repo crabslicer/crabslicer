@@ -49,6 +49,7 @@ cargo run --release -p crabslicer-conformance -- compare reference/build/slice_m
 cargo run --release -p crabslicer-conformance --features system-math -- clip reference/build/clip 400
 cargo run --release -p crabslicer-conformance -- profiles reference/build/profiles reference/src/resources/profiles
 cargo run --release -p crabslicer-conformance --features system-math -- whole reference/build/slice_mesh reference/src/resources/profiles tests/data/bridge.obj
+cargo run --release -p crabslicer-conformance --features system-math -- times reference/build/times reference/src/resources/profiles tests/data/bridge.obj 3000
 ```
 
 The script fetches OrcaSlicer 2.4.2 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
@@ -63,6 +64,8 @@ the libraries are; only macOS has been tried so far.
 - **`profiles`** reads every profile, and fills in the G-code of each printer.
 - **`whole`** makes a print of the model with every printer, each with a quality and a filament that go with it, and
   compares all of the G-code. `ONLY=Voron` takes only the printers with that in their name, and `EVERY=10` every tenth.
+- **`times`** follows that G-code for every printer, and then as many random ones as asked for, and compares every move
+  with its speed and its time. `ONLY="random 7"` is that one alone.
 
 The original is built with small changes, so that exact ties, and rounding on ARM, come out the same way every time.
 [porting.md](porting.md) explains those.

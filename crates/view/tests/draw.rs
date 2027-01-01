@@ -3,7 +3,7 @@
 //! Draws on the computer's own graphics card. Where there is none, as on most build servers, nothing is tested.
 
 use crabslicer_view::glam::{Vec2, Vec3};
-use crabslicer_view::{Camera, LineKind, Lines, Palette, Picture, Shown, Standing, View};
+use crabslicer_view::{Camera, LineKind, Lines, Moment, Palette, Picture, Print, Shown, Standing, Stroke, View};
 
 const SIZE: [u32; 2] = [256, 256];
 
@@ -11,7 +11,12 @@ const PALETTE: Palette = Palette {
     backdrop: [[0.0, 0.0, 1.0]; 2],
     bed: [0.0, 0.0, 1.0],
     grid: [[0.0, 0.0, 1.0]; 3],
+    model: [0.0, 1.0, 0.0],
     lines: [[1.0, 0.0, 0.0]; LineKind::ALL.len()],
+    speeds: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+    travel: [1.0, 1.0, 0.0],
+    retraction: [1.0, 1.0, 1.0],
+    nozzle: [[0.0, 1.0, 1.0]; 2],
 };
 
 fn graphics() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -110,6 +115,56 @@ fn shows_the_model_or_its_lines() {
     let [_, green, blue] = color(&mut view, shadow(1.0));
     assert!(green > 0 && green < 60 && blue > 180);
     assert_eq!(color(&mut view, shadow(6.0)), [0, 0, 255]);
+}
+
+#[test]
+fn shows_a_print_up_to_a_moment() {
+    let Some((device, queue)) = graphics() else {
+        eprintln!("no graphics card: nothing was tested");
+        return;
+    };
+    let mut view = View::new(&device, [100.0, 100.0]);
+    let mut print = Print::default();
+    // A slow line far away, and then a fast one over the middle.
+    let stroke = |y, speed| Stroke {
+        from: [-20.0, y],
+        to: [20.0, y],
+        top: 5.0,
+        width: 4.0,
+        height: 0.2,
+        kind: LineKind::Sparse,
+        speed,
+    };
+    print.lines.add(stroke(40.0, 0.0));
+    print.lines.add(stroke(0.0, 1.0));
+    print.add_retraction([0.0, 0.0, 5.0]);
+    view.set_print(&device, Some(&print));
+
+    let mut color = |moment| {
+        assert!(view.draw(&device, &queue, &picture(Shown::Print { moment, shadow_above: None })));
+        middle(&device, &queue, &view)
+    };
+    let usual = Moment { dot: 9.0, ..Moment::default() };
+    let is_red = |[red, green, blue]: [u8; 3]| red > 80 && green == 0 && blue == 0;
+
+    assert_eq!(color(Moment { lines: 1, ..usual }), [0, 0, 255]);
+    assert!(is_red(color(Moment { lines: 2, ..usual })));
+    assert!(is_red(color(Moment { lines: 2, colors_speed: true, ..usual })));
+
+    // Only as far as the nozzle.
+    let line = |to| Some(Stroke { to, ..stroke(0.0, 0.0) });
+    assert_eq!(color(Moment { lines: 1, line: line([-10.0, 0.0]), ..usual }), [0, 0, 255]);
+    assert!(is_red(color(Moment { lines: 1, line: line([10.0, 0.0]), ..usual })));
+    let [red, green, _] = color(Moment { lines: 1, line: line([10.0, 0.0]), colors_speed: true, ..usual });
+    assert!(red < 10 && green > 80, "slow");
+
+    // With more of the model's green.
+    let [red, green, _] = color(Moment { lines: 2, pale_below: Some(6.0), ..usual });
+    assert!(red > 20 && green > red);
+
+    assert_eq!(color(Moment { lines: 2, retractions: [0, 1], ..usual }), [255; 3]);
+    let [red, green, blue] = color(Moment { lines: 2, nozzle: Some(Vec3::new(0.0, 0.0, 5.0)), ..usual });
+    assert!(red == 0 && green > 40 && green == blue);
 }
 
 #[test]

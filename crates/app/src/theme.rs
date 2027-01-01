@@ -4,8 +4,8 @@
 
 use crabslicer_view::{Color, LineKind, Palette};
 use eframe::egui::{
-    Align2, Color32, Context, CornerRadius, FontId, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextStyle,
-    Theme, ThemePreference, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, epaint::CubicBezierShape, pos2, vec2,
+    Align2, Color32, Context, CornerRadius, FontId, Mesh, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind,
+    TextStyle, Theme, ThemePreference, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, epaint::CubicBezierShape, pos2, vec2,
 };
 
 pub struct Look {
@@ -27,6 +27,7 @@ pub struct Look {
     pub bed: Color32,
     pub grid: [Color32; 3],
     pub model: Color32,
+    pub travel: Color32,
 }
 
 const DARK: Look = Look {
@@ -51,6 +52,7 @@ const DARK: Look = Look {
         Color32::from_rgb(0x6d, 0x78, 0x8c),
     ],
     model: Color32::from_rgb(0xa8, 0xb6, 0xcd),
+    travel: Color32::from_rgb(0x6c, 0xb6, 0xff),
 };
 
 const LIGHT: Look = Look {
@@ -75,6 +77,7 @@ const LIGHT: Look = Look {
         Color32::from_rgb(0x7f, 0x8b, 0x9e),
     ],
     model: Color32::from_rgb(0x92, 0xa6, 0xc4),
+    travel: Color32::from_rgb(0x1f, 0x6f, 0xb5),
 };
 
 /// Of the lines, by their kind.
@@ -87,19 +90,17 @@ const LINES: [Color32; LineKind::ALL.len()] = [
     Color32::from_rgb(0xf0, 0x69, 0x3b),
     Color32::from_rgb(0x3f, 0xa9, 0xbe),
     Color32::from_rgb(0xa4, 0x81, 0xdc),
+    Color32::from_rgb(0x8d, 0x95, 0xa3),
 ];
+
+/// From slow to fast.
+pub const SPEEDS: [Color32; 3] =
+    [Color32::from_rgb(0x3a, 0x7a, 0xbe), Color32::from_rgb(0xd6, 0xc4, 0x78), Color32::from_rgb(0xe8, 0x56, 0x2c)];
+
+const NOZZLE: [Color32; 2] = [Color32::from_rgb(0xd8, 0xa2, 0x3a), Color32::from_rgb(0x9a, 0xa3, 0xb2)];
 
 pub fn line_color(kind: LineKind) -> Color32 {
     LINES[kind as usize]
-}
-
-/// From slow, 0, to fast, 1.
-pub fn speed_color(speed: f32) -> Color32 {
-    let slow = Color32::from_rgb(0x3a, 0x7a, 0xbe);
-    let middle = Color32::from_rgb(0xd6, 0xc4, 0x78);
-    let fast = Color32::from_rgb(0xe8, 0x56, 0x2c);
-
-    if speed < 0.5 { slow.lerp_to_gamma(middle, speed * 2.0) } else { middle.lerp_to_gamma(fast, speed * 2.0 - 1.0) }
 }
 
 impl Look {
@@ -110,12 +111,17 @@ impl Look {
         }
     }
 
-    pub fn palette(&self, lines: [Color32; LineKind::ALL.len()]) -> Palette {
+    pub fn palette(&self) -> Palette {
         Palette {
             backdrop: self.backdrop.map(screen),
             bed: screen(self.bed),
             grid: self.grid.map(screen),
-            lines: lines.map(screen),
+            model: screen(self.model),
+            lines: LINES.map(screen),
+            speeds: SPEEDS.map(screen),
+            travel: screen(self.travel),
+            retraction: screen(self.error),
+            nozzle: NOZZLE.map(screen),
         }
     }
 
@@ -248,6 +254,20 @@ pub fn main_button(ui: &mut Ui, look: &Look, text: &str) -> Response {
 
 /// Lines from point to point, in a square of 24 by 24.
 pub type Icon = &'static [&'static [[f32; 2]]];
+
+/// The colors of slow to fast lines, from left to right.
+pub fn speed_scale(ui: &Ui, rect: Rect) {
+    let mut mesh = Mesh::default();
+
+    for (index, color) in SPEEDS.into_iter().enumerate() {
+        let x = rect.left() + rect.width() * index as f32 / 2.0;
+        mesh.colored_vertex(pos2(x, rect.top()), color);
+        mesh.colored_vertex(pos2(x, rect.bottom()), color);
+    }
+
+    mesh.indices = vec![0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5];
+    ui.painter().add(mesh);
+}
 
 /// A button with an icon above its name. One that is not enabled says why when pointed at.
 pub fn tool(ui: &mut Ui, look: &Look, icon: Icon, name: &str, is_chosen: bool, is_enabled: bool) -> Response {

@@ -15,10 +15,12 @@ pub enum LineKind {
     Top,
     Bottom,
     Bridge,
+    /// The skirt, and what the printer does of its own before and after the print.
+    Other,
 }
 
 impl LineKind {
-    pub const ALL: [LineKind; 8] = [
+    pub const ALL: [LineKind; 9] = [
         LineKind::OuterWall,
         LineKind::InnerWall,
         LineKind::Overhang,
@@ -27,6 +29,7 @@ impl LineKind {
         LineKind::Top,
         LineKind::Bottom,
         LineKind::Bridge,
+        LineKind::Other,
     ];
 }
 
@@ -37,8 +40,37 @@ pub(crate) struct Line {
     /// x and y of the start, then of the end.
     ends: [f32; 4],
     top: f32,
-    /// From the lowest bit up: 12 bits of width and 12 of height, both in micrometres, and 8 for the color.
+    /// From the lowest bit up: 11 bits of width and 11 of height, both in steps of 2 micrometres, 4 for the kind, and 6
+    /// for the speed.
     shape: u32,
+}
+
+/// One straight line of a print, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stroke {
+    pub from: [f32; 2],
+    pub to: [f32; 2],
+    /// The height of its upper side.
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub kind: LineKind,
+    /// From slow, 0, to fast, 1.
+    pub speed: f32,
+}
+
+impl From<Stroke> for Line {
+    fn from(stroke: Stroke) -> Self {
+        let steps = |length: f32| (length * 500.0).round().clamp(1.0, 2047.0) as u32;
+        let speed = (stroke.speed * 63.0).round().clamp(0.0, 63.0) as u32;
+        let ([x, y], [to_x, to_y]) = (stroke.from, stroke.to);
+
+        Self {
+            ends: [x, y, to_x, to_y],
+            top: stroke.top,
+            shape: steps(stroke.width) | steps(stroke.height) << 11 | (stroke.kind as u32) << 22 | speed << 26,
+        }
+    }
 }
 
 /// The lines of a print, from the lowest layer up. In millimetres.
@@ -59,19 +91,21 @@ impl Lines {
         height: f32,
         kind: LineKind,
     ) {
-        let micrometres = |length: f32| (length * 1000.0).round().clamp(1.0, 4095.0) as u32;
-        let color = crate::FIRST_LINE_COLOR + kind as u32;
-        let shape = micrometres(width) | micrometres(height) << 12 | color << 24;
         let mut points = points.into_iter();
         let Some(mut from) = points.next() else { return };
 
         for to in points {
             if from != to {
-                self.lines.push(Line { ends: [from[0], from[1], to[0], to[1]], top, shape });
+                self.add(Stroke { from, to, top, width, height, kind, speed: 0.0 });
             }
 
             from = to;
         }
+    }
+
+    /// Adds one line to the layer that is not ended yet.
+    pub fn add(&mut self, stroke: Stroke) {
+        self.lines.push(stroke.into());
     }
 
     pub fn end_layer(&mut self) {
@@ -128,9 +162,9 @@ mod tests {
         lines.add_path([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 2.0]], 0.4, 0.45, 0.2, LineKind::Sparse);
 
         assert_eq!(lines.lines.iter().map(|line| line.ends).collect::<Vec<_>>(), [[0., 0., 1., 0.], [1., 0., 1., 2.]]);
-        assert_eq!(lines.lines[0].shape & 0xfff, 450);
-        assert_eq!(lines.lines[0].shape >> 12 & 0xfff, 200);
-        assert_eq!(lines.lines[0].shape >> 24, crate::FIRST_LINE_COLOR + 3);
+        assert_eq!(lines.lines[0].shape & 0x7ff, 225);
+        assert_eq!(lines.lines[0].shape >> 11 & 0x7ff, 100);
+        assert_eq!(lines.lines[0].shape >> 22, 3);
         assert_eq!(size_of::<Line>(), 24);
     }
 

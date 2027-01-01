@@ -14,10 +14,12 @@ name = "crabslicer"
 path = "src/main.rs"
 
 [dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
 crabslicer-gcode.workspace = true
 crabslicer-geometry.workspace = true
 crabslicer-mesh.workspace = true
 crabslicer-profiles.workspace = true
+crabslicer-simulation.workspace = true
 crabslicer-slicing.workspace = true
 crabslicer-toolpaths.workspace = true
 crabslicer-view.workspace = true

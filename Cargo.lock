@@ -665,11 +665,13 @@ dependencies = [
 name = "crabslicer-app"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "chrono",
  "crabslicer-gcode",
  "crabslicer-geometry",
  "crabslicer-mesh",
  "crabslicer-profiles",
+ "crabslicer-simulation",
  "crabslicer-slicing",
  "crabslicer-toolpaths",
  "crabslicer-view",
@@ -700,6 +702,7 @@ dependencies = [
  "crabslicer-geometry",
  "crabslicer-mesh",
  "crabslicer-profiles",
+ "crabslicer-simulation",
  "crabslicer-slicing",
  "crabslicer-toolpaths",
 ]
@@ -734,10 +737,19 @@ dependencies = [
  "crabslicer-gcode",
  "crabslicer-geometry",
  "crabslicer-mesh",
+ "crabslicer-simulation",
  "crabslicer-slicing",
  "crabslicer-toolpaths",
  "regex-lite",
  "serde_json",
+]
+
+[[package]]
+name = "crabslicer-simulation"
+version = "0.0.0"
+dependencies = [
+ "crabslicer-gcode",
+ "crabslicer-geometry",
 ]
 
 [[package]]

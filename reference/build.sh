@@ -41,7 +41,7 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # counts on another header for <sstream>.
 FLAGS+=(-include no_step.hpp -include sstream)
 
-FILES=(slice_mesh.cpp clip.cpp profiles.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
+FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
 for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper Surface \
     SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
     BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
@@ -166,9 +166,9 @@ done
 for pid in ${PIDS[@]+"${PIDS[@]}"}; do wait "$pid"; done
 
 case "$(uname)" in Darwin) STRIP=-Wl,-dead_strip ;; *) STRIP=-Wl,--gc-sections ;; esac
-for program in slice_mesh clip profiles; do
-    # The first three objects are the programs themselves.
-    clang++ "build/$program.o" "${OBJECTS[@]:3}" build/semver.o "$STRIP" -L"$DEPS/lib" -ltbb -ltbbmalloc -lboost_log -lboost_thread \
+for program in slice_mesh clip profiles times; do
+    # The first four objects are the programs themselves.
+    clang++ "build/$program.o" "${OBJECTS[@]:4}" build/semver.o "$STRIP" -L"$DEPS/lib" -ltbb -ltbbmalloc -lboost_log -lboost_thread \
         -lboost_filesystem -o "build/$program"
     echo "built reference/build/$program"
 done

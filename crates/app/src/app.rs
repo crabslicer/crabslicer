@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use crabslicer_gcode::Speeds;
 use crabslicer_profiles::{Brand, Settings};
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
-use crabslicer_view::{Camera, LineKind, Picture, Shown, Standing, View};
+use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, FontId, Key, KeyboardShortcut, Layout, Modifiers,
     PointerButton, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui, UiBuilder,
@@ -20,6 +21,7 @@ use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
 use crate::place::{self, Placement};
 use crate::plate::{Hit, Plate};
+use crate::playback::{At, Extras, Group, Playback, Text, clock};
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
@@ -119,6 +121,48 @@ const SPEED: Icon = &[
     &[[12.0, 14.0], [16.0, 9.0]],
 ];
 
+const SIMULATION: Icon = &[
+    &[
+        [21.0, 12.0],
+        [19.8, 16.5],
+        [16.5, 19.8],
+        [12.0, 21.0],
+        [7.5, 19.8],
+        [4.2, 16.5],
+        [3.0, 12.0],
+        [4.2, 7.5],
+        [7.5, 4.2],
+        [12.0, 3.0],
+        [16.5, 4.2],
+        [19.8, 7.5],
+        [21.0, 12.0],
+    ],
+    &[[10.0, 8.0], [16.0, 12.0], [10.0, 16.0], [10.0, 8.0]],
+];
+const TRAVEL: Icon = &[
+    &[[4.0, 19.0], [7.0, 16.0]],
+    &[[9.5, 13.5], [12.5, 10.5]],
+    &[[15.0, 8.0], [20.0, 3.0]],
+    &[[14.0, 3.0], [20.0, 3.0], [20.0, 9.0]],
+];
+const RETRACTION: Icon =
+    &[&[[12.0, 21.0], [12.0, 8.0]], &[[7.0, 13.0], [12.0, 8.0], [17.0, 13.0]], &[[5.0, 4.0], [19.0, 4.0]]];
+const NOZZLE: Icon = &[
+    &[
+        [6.0, 3.0],
+        [18.0, 3.0],
+        [18.0, 10.0],
+        [14.0, 16.0],
+        [14.0, 19.0],
+        [10.0, 19.0],
+        [10.0, 16.0],
+        [6.0, 10.0],
+        [6.0, 3.0],
+    ],
+    &[[6.0, 10.0], [18.0, 10.0]],
+    &[[12.0, 21.0], [12.0, 23.0]],
+];
+
 const FIRST: theme::Solid =
     &[&[[4.0, 5.0], [7.0, 5.0], [7.0, 19.0], [4.0, 19.0]], &[[20.0, 5.0], [20.0, 19.0], [9.0, 12.0]]];
 const BACK: theme::Solid =
@@ -130,6 +174,15 @@ const NEXT: theme::Solid =
     &[&[[6.0, 7.0], [9.0, 7.0], [9.0, 17.0], [6.0, 17.0]], &[[11.0, 7.0], [18.0, 12.0], [11.0, 17.0]]];
 const LAST: theme::Solid =
     &[&[[4.0, 5.0], [15.0, 12.0], [4.0, 19.0]], &[[17.0, 5.0], [20.0, 5.0], [20.0, 19.0], [17.0, 19.0]]];
+
+/// Times as fast as the printer.
+const RATES: [u32; 4] = [1, 5, 20, 100];
+
+/// How high what is told about a move is, without its G-code.
+const MOVE_HEIGHT: f32 = 184.0;
+
+/// Of the name, the buttons and the text beside a slider of the footer.
+const ROW: [f32; 3] = [50.0, 166.0, 176.0];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -177,18 +230,23 @@ struct Wanted {
 
 struct Running {
     wanted: Wanted,
-    speeds: [f64; LineKind::ALL.len()],
+    speeds: Speeds,
     since: Instant,
     task: Task,
 }
 
 struct Finished {
     wanted: Wanted,
-    speeds: [f64; LineKind::ALL.len()],
+    speeds: Speeds,
     layer_tops: Vec<f32>,
     lines: usize,
     gcode: String,
     took: Duration,
+    playback: Playback,
+    /// Of the G-code, once it is shown.
+    text: Option<Text>,
+    /// Whether the view has the lines of the playback.
+    is_drawn: bool,
 }
 
 pub struct App {
@@ -226,11 +284,19 @@ pub struct App {
     layer: usize,
     /// When the layer shown last changed.
     playing: Option<Instant>,
+    /// Whether the G-code is shown move by move. Then the layer is that of the moment.
+    simulates: bool,
+    at: At,
+    /// Up to when the moves have been played.
+    simulating: Option<Instant>,
+    rate: u32,
+    extras: Extras,
     colors_speed: bool,
     shows_shadow: bool,
     shows_about: bool,
-    /// Whether the box over the 3D view shows only its title.
+    /// Whether the box over the 3D view shows only its title, and the same for the move below it.
     is_folded: bool,
+    is_move_folded: bool,
 }
 
 impl App {
@@ -287,10 +353,16 @@ impl App {
             list: None,
             layer: 0,
             playing: None,
+            simulates: false,
+            at: At::default(),
+            simulating: None,
+            rate: 20,
+            extras: Extras { travels: true, retractions: false, nozzle: true },
             colors_speed: false,
             shows_shadow: true,
             shows_about: false,
             is_folded: false,
+            is_move_folded: false,
         })
     }
 
@@ -402,7 +474,7 @@ impl App {
     }
 
     /// Shortcuts for the models. Also ends a step that can be undone.
-    fn use_keyboard(&mut self, context: &egui::Context) {
+    fn use_model_keys(&mut self, context: &egui::Context) {
         // Keys belong to a text that is being written.
         if context.text_edit_focused() {
             return;
@@ -442,7 +514,7 @@ impl App {
                 self.error = None;
                 self.running = Some(Running {
                     wanted: self.wanted(),
-                    speeds: speeds(&plan.gcode.speeds),
+                    speeds: plan.gcode.speeds,
                     since: Instant::now(),
                     task: Task::start(context, model, &plan),
                 });
@@ -554,7 +626,7 @@ impl App {
                 let layers = sliced.lines.layer_count();
                 let showed_all = self.finished.as_ref().is_none_or(|finished| self.layer >= finished.layer_tops.len());
 
-                self.layer = if showed_all { layers } else { self.layer.min(layers) };
+                let layer = if showed_all { layers } else { self.layer.min(layers) };
                 self.finished = Some(Finished {
                     wanted: running.wanted,
                     speeds: running.speeds,
@@ -562,7 +634,13 @@ impl App {
                     lines: sliced.lines.len(),
                     gcode: sliced.gcode,
                     took: running.since.elapsed(),
+                    playback: sliced.playback,
+                    text: None,
+                    is_drawn: false,
                 });
+                self.view.set_print(&self.graphics.device, None);
+                self.show_layer(layer);
+                self.playing = None;
                 self.view.set_lines(&self.graphics.device, sliced.lines);
                 self.mode = Mode::Preview;
             }
@@ -570,34 +648,149 @@ impl App {
         }
     }
 
-    fn play(&mut self, context: &egui::Context) {
-        const STEP: Duration = Duration::from_millis(50);
-        let (Some(last), Some(finished)) = (self.playing, &self.finished) else { return };
+    /// All of it, and nothing above.
+    fn show_layer(&mut self, layer: usize) {
+        self.layer = layer;
+        self.simulating = None;
 
-        if self.layer >= finished.layer_tops.len() || self.mode != Mode::Preview {
+        if let (Some(finished), Some(index)) = (&self.finished, layer.checked_sub(1)) {
+            self.at = At { done: finished.playback.layer(index).end, into: 0.0 };
+        }
+    }
+
+    /// To just after so many moves of the print.
+    fn show_moves(&mut self, done: usize) {
+        let most = self.finished.as_ref().map_or(0, |finished| finished.playback.steps().len());
+        self.at = At { done: done.min(most), into: 0.0 };
+        self.playing = None;
+        self.simulating = None;
+    }
+
+    fn step_back(&mut self) {
+        // What has begun is undone first.
+        self.show_moves(if self.at.into > 0.0 { self.at.done } else { self.at.done.saturating_sub(1) });
+    }
+
+    fn simulate(&mut self, is_on: bool) {
+        self.simulates = is_on;
+        self.playing = None;
+        // Without the simulation, a layer is always whole.
+        self.show_layer(self.layer.max(1));
+    }
+
+    fn play_or_pause(&mut self) {
+        let Some(finished) = &self.finished else { return };
+
+        if self.simulating.take().is_none() {
             self.playing = None;
-        } else if last.elapsed() >= STEP {
-            self.layer += 1;
+            self.simulating = Some(Instant::now());
+
+            if self.at.done >= finished.playback.steps().len() {
+                self.at = At::default();
+            }
+        }
+    }
+
+    fn play_or_pause_layers(&mut self) {
+        let Some(finished) = &self.finished else { return };
+        let layers = finished.layer_tops.len();
+
+        if self.playing.take().is_none() {
+            self.show_layer(if self.layer >= layers { 1 } else { self.layer });
             self.playing = Some(Instant::now());
         }
-
-        context.request_repaint_after(STEP);
     }
 
-    fn speeds(&self) -> [f64; LineKind::ALL.len()] {
-        self.finished.as_ref().map_or([0.0; _], |finished| finished.speeds)
-    }
-
-    fn line_colors(&self) -> [Color32; LineKind::ALL.len()] {
-        if !self.colors_speed {
-            return LineKind::ALL.map(theme::line_color);
+    /// Space plays, and the arrows go from move to move, unless something else has the keyboard.
+    fn use_playback_keys(&mut self, context: &egui::Context) {
+        if self.mode != Mode::Preview || self.finished.is_none() || context.memory(|memory| memory.focused().is_some())
+        {
+            return;
         }
 
-        let speeds = self.speeds();
-        let least = speeds.into_iter().fold(f64::MAX, f64::min);
-        let most = speeds.into_iter().fold(f64::MIN, f64::max);
+        let pressed = |key| context.input(|input| input.key_pressed(key));
 
-        speeds.map(|speed| theme::speed_color(((speed - least) / (most - least).max(1e-9)) as f32))
+        match (pressed(Key::Space), self.simulates) {
+            (true, true) => self.play_or_pause(),
+            (true, false) => self.play_or_pause_layers(),
+            _ => {}
+        }
+
+        if self.simulates && pressed(Key::ArrowLeft) {
+            self.step_back();
+        }
+
+        if self.simulates && pressed(Key::ArrowRight) {
+            self.show_moves(self.at.done + 1);
+        }
+    }
+
+    fn play(&mut self, context: &egui::Context) {
+        const STEP: Duration = Duration::from_millis(50);
+        /// A page that was hidden goes on from where it was.
+        const LONGEST: f64 = 0.25;
+
+        if self.mode != Mode::Preview {
+            (self.playing, self.simulating) = (None, None);
+        }
+
+        let Some(finished) = &self.finished else { return };
+
+        if let Some(last) = self.simulating {
+            let seconds = last.elapsed().as_secs_f64().min(LONGEST) * f64::from(self.rate);
+            self.at = finished.playback.later(self.at, seconds);
+            self.simulating = (self.at.done < finished.playback.steps().len()).then(Instant::now);
+            context.request_repaint();
+        }
+
+        if let Some(last) = self.playing {
+            if self.layer >= finished.layer_tops.len() {
+                self.playing = None;
+            } else if last.elapsed() >= STEP {
+                self.show_layer(self.layer + 1);
+                self.playing = Some(Instant::now());
+            }
+
+            context.request_repaint_after(STEP);
+        }
+
+        if let (true, Some(finished)) = (self.simulates, &self.finished) {
+            self.layer = finished.playback.layer_at(self.at) + 1;
+        }
+    }
+
+    /// What the view shows, which may have to get the lines of the G-code first.
+    fn shown(&mut self, pixels_per_point: f32) -> Shown {
+        let (Mode::Preview, Some(finished)) = (self.mode, &mut self.finished) else { return Shown::Models };
+        let top = |layer: usize| layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last]);
+        // Of models that have been moved since, the rest does not go with the lines.
+        let shadow_above = (self.shows_shadow
+            && self.layer < finished.layer_tops.len()
+            && finished.wanted.plate == self.plate.contents())
+        .then(|| top(self.layer));
+
+        if !self.simulates && !self.colors_speed {
+            return Shown::Lines { layers: self.layer, shadow_above };
+        }
+
+        if !finished.is_drawn {
+            self.view.set_print(&self.graphics.device, Some(&finished.playback.print()));
+            finished.is_drawn = true;
+        }
+
+        let extras =
+            if self.simulates { self.extras } else { Extras { travels: false, retractions: false, nozzle: false } };
+        let pale_below = (top(self.layer) + top(self.layer.saturating_sub(1))) / 2.0;
+
+        Shown::Print {
+            moment: Moment {
+                dot: 7.0 * pixels_per_point,
+                pale_below: (self.simulates && !self.colors_speed).then_some(pale_below),
+                colors_speed: self.colors_speed,
+                ..finished.playback.moment(self.at, extras)
+            },
+            shadow_above,
+        }
     }
 
     /// For each model, its color and place. What is wrong shows, and what is selected stands out.
@@ -625,22 +818,12 @@ impl App {
         let largest = self.graphics.device.limits().max_texture_dimension_2d as f32;
         let size = (rect.size() * ui.pixels_per_point()).round();
         let shift = (free.center() - rect.center()) / rect.size() * 2.0;
-        let shown = match (self.mode, &self.finished) {
-            (Mode::Preview, Some(finished)) => Shown::Lines {
-                layers: self.layer,
-                // Of models that have been moved since, the rest does not go with the lines.
-                shadow_above: (self.shows_shadow
-                    && self.layer < finished.layer_tops.len()
-                    && finished.wanted.plate == self.plate.contents())
-                .then(|| self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last])),
-            },
-            _ => Shown::Models,
-        };
+        let shown = self.shown(ui.pixels_per_point());
         let mut picture = Picture {
             size: [size.x.clamp(1.0, largest) as u32, size.y.clamp(1.0, largest) as u32],
             camera: self.camera,
             shift: Flat::new(shift.x, -shift.y),
-            palette: look.palette(self.line_colors()),
+            palette: look.palette(),
             shown,
             models: self.standing(look),
         };
@@ -979,6 +1162,25 @@ impl App {
                             self.shows_shadow ^= true;
                         }
                     });
+                    group(ui, "G-code", &mut |ui| {
+                        let simulation = theme::tool(ui, look, SIMULATION, "Simulation", self.simulates, true);
+
+                        if simulation.on_hover_text("Play the G-code move by move").clicked() {
+                            self.simulate(!self.simulates);
+                        }
+
+                        if self.simulates {
+                            for (icon, name, is_shown) in [
+                                (TRAVEL, "Travel", &mut self.extras.travels),
+                                (RETRACTION, "Retractions", &mut self.extras.retractions),
+                                (NOZZLE, "Nozzle", &mut self.extras.nozzle),
+                            ] {
+                                if theme::tool(ui, look, icon, name, *is_shown, true).clicked() {
+                                    *is_shown ^= true;
+                                }
+                            }
+                        }
+                    });
                 }
             });
         });
@@ -1135,7 +1337,7 @@ impl App {
                 _ => format!("{count} objects"),
             };
 
-            if show_title(ui, look, &title, &mut self.is_folded) {
+            if show_title(ui, look, None, &title, &mut self.is_folded) {
                 return;
             }
 
@@ -1261,55 +1463,187 @@ impl App {
         ui.add_space(2.0);
     }
 
-    fn show_legend(&mut self, ui: &mut Ui, look: &Look, corner: egui::Pos2) {
-        let Some(finished) = &self.finished else { return };
-        let (took, lines) = (finished.took.as_secs_f32(), finished.lines);
-        let rect =
-            Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, if self.is_folded { FOLDED } else { 312.0 }));
-        let names = [
-            "Outer wall",
-            "Inner wall",
-            "Overhang wall",
-            "Sparse infill",
-            "Internal solid infill",
-            "Top surface",
-            "Bottom surface",
-            "Bridge",
+    /// Gives where it ends, which is at `lowest` or above. What there is no room for can be scrolled to.
+    fn show_legend(&mut self, ui: &mut Ui, look: &Look, corner: egui::Pos2, lowest: f32) -> f32 {
+        let Some(finished) = &self.finished else { return corner.y };
+        let extras = self.extras;
+        let rows = [
+            (self.simulates && extras.travels, look.travel, "Travel"),
+            (self.simulates && extras.retractions, look.error, "Retraction"),
         ];
+        let rows: Vec<_> = rows.into_iter().filter(|row| row.0).collect();
+        let height = if self.colors_speed { 176.0 } else { 330.0 } + 24.0 * rows.len() as f32;
+        let height = if self.is_folded { FOLDED } else { height };
+        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, height.min(lowest - corner.y)));
+        let speeds = &finished.speeds;
+        let kinds = [
+            (LineKind::OuterWall, "Outer wall", speeds.outer_wall),
+            (LineKind::InnerWall, "Inner wall", speeds.inner_wall),
+            (LineKind::Overhang, "Overhang wall", speeds.outer_wall),
+            (LineKind::Sparse, "Sparse infill", speeds.sparse),
+            (LineKind::Solid, "Internal solid infill", speeds.solid),
+            (LineKind::Top, "Top surface", speeds.top),
+            (LineKind::Bottom, "Bottom surface", speeds.solid),
+            (LineKind::Bridge, "Bridge", speeds.bridge),
+        ];
+        let show = |ui: &mut Ui, color, size: egui::Vec2, name: &str, speed: Option<f64>| {
+            ui.horizontal(|ui| {
+                let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                ui.painter().rect_filled(Rect::from_center_size(swatch.center(), size), 4.0, color);
+                ui.label(name);
 
-        theme::panel(ui, look, "legend", rect, vec2(14.0, 10.0), |ui| {
-            let title = if self.colors_speed { "Speeds, as set" } else { "Line types" };
-
-            if show_title(ui, look, title, &mut self.is_folded) {
-                return;
-            }
-
-            ui.spacing_mut().interact_size.y = 18.0;
-
-            for ((name, color), speed) in names.into_iter().zip(self.line_colors()).zip(self.speeds()) {
-                ui.horizontal(|ui| {
-                    let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                    ui.painter().rect_filled(swatch, 4.0, color);
-                    ui.label(name);
+                if let Some(speed) = speed {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(format!("{speed:.0} mm/s")).color(look.dim));
                     });
+                }
+            });
+        };
+
+        theme::panel(ui, look, "legend", rect, vec2(14.0, 10.0), |ui| {
+            let title = if self.colors_speed { "Speeds in the G-code" } else { "Line types" };
+
+            if show_title(ui, look, None, title, &mut self.is_folded) {
+                return;
+            }
+
+            ScrollArea::vertical().show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+
+                if self.colors_speed {
+                    let (scale, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
+                    theme::speed_scale(ui, scale);
+                    let fastest = finished.playback.fastest;
+
+                    ui.columns(3, |columns| {
+                        let label = |text: String| RichText::new(text).color(look.dim);
+                        columns[0].label(label("0".into()));
+                        columns[1].vertical_centered(|ui| ui.label(label(format!("{:.0}", fastest / 2.0))));
+                        columns[2].with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            ui.label(label(format!("{fastest:.0} mm/s")));
+                        });
+                    });
+                } else {
+                    for (kind, name, speed) in kinds {
+                        show(ui, theme::line_color(kind), vec2(14.0, 14.0), name, Some(speed));
+                    }
+                }
+
+                for (_, color, name) in rows {
+                    let is_travel = name == "Travel";
+                    let size = if is_travel { vec2(14.0, 3.0) } else { vec2(8.0, 8.0) };
+                    show(ui, color, size, name, is_travel.then_some(speeds.travel));
+                }
+
+                ui.separator();
+                let took = finished.took.as_secs_f32();
+                let count = thousands(finished.lines);
+
+                for text in [
+                    format!("Print time {}, without heating up", clock(finished.playback.time())),
+                    format!("{count} lines, sliced in {took:.1} s"),
+                    "Not tried on a printer yet. Look through the G-code first.".into(),
+                ] {
+                    ui.label(RichText::new(text).color(look.dim).small());
+                }
+            });
+        });
+
+        rect.bottom()
+    }
+
+    /// The move that the printer is on, and its place in the G-code.
+    fn show_move(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
+        /// Below the G-code.
+        const MARGIN: f32 = 10.0;
+        const LINE: f32 = 17.0;
+        let Some(finished) = &mut self.finished else { return };
+        let playback = &finished.playback;
+        let step = playback.step(self.at);
+        let layer = playback.layer(playback.layer_at(self.at));
+        let [x, y, z] = playback.printer_place(playback.nozzle(self.at));
+        let number = self.at.done + usize::from(self.at.into > 0.0);
+        let (size, flow) = match step.line_size() {
+            Some(([width, height], flow)) => (format!("{width:.2} × {height:.2} mm"), format!("{flow:.1} mm³/s")),
+            None => ("None".into(), "None".into()),
+        };
+        let color = match step.group() {
+            Group::Line(kind) => theme::line_color(kind),
+            Group::Travel => look.travel,
+            Group::Retraction => look.error,
+            Group::Still => look.dim,
+        };
+        // As many lines as there is room for.
+        let count = ((rect.height() - MOVE_HEIGHT - MARGIN) / LINE).floor().clamp(0.0, 6.0);
+        let height = if count > 0.0 { MOVE_HEIGHT + MARGIN + count * LINE } else { MOVE_HEIGHT.min(rect.height()) };
+        let height = if self.is_move_folded { FOLDED } else { height };
+        let rect = Rect::from_min_size(rect.min, vec2(rect.width(), height));
+
+        if height < 40.0 {
+            return;
+        }
+
+        theme::panel(ui, look, "move", rect, vec2(14.0, 10.0), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().interact_size.y = 18.0;
+
+            if show_title(ui, look, Some(color), step.name(), &mut self.is_move_folded) {
+                return;
+            }
+
+            for (name, value) in [
+                ("Speed", format!("{:.0} mm/s", step.speed)),
+                ("Flow", flow),
+                ("Line", size),
+                ("Fan", format!("{} %", step.fan)),
+                ("X, Y, Z", format!("{x:.1}, {y:.1}, {z:.1}")),
+                ("Move", format!("{} of {}", thousands(number.saturating_sub(layer.start)), thousands(layer.len()))),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(name).color(look.dim));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(value));
                 });
             }
 
+            if count == 0.0 {
+                return;
+            }
+
             ui.separator();
-            let count = thousands(lines);
-            ui.label(RichText::new(format!("{count} lines, sliced in {took:.1} s")).color(look.dim).small());
-            ui.label(
-                RichText::new("Not tried on a printer yet. Look through the G-code first.").color(look.dim).small(),
-            );
+            let text = finished.text.get_or_insert_with(|| Text::new(&finished.gcode));
+            let current = (step.line as usize).saturating_sub(1);
+            let first = current.saturating_sub((count as usize / 2).min(2));
+            let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), count * LINE), Sense::hover());
+
+            for (index, line) in text.lines(&finished.gcode, first).take(count as usize).enumerate() {
+                let corner = place.min + vec2(-6.0, index as f32 * LINE);
+                let row = Rect::from_min_size(corner, vec2(place.width() + 12.0, LINE));
+                let is_current = step.line > 0 && first + index == current;
+
+                if is_current {
+                    ui.painter().rect_filled(row, 4.0, look.chosen);
+                }
+
+                let color = if is_current { look.ink } else { look.dim };
+                let painter = ui.painter().with_clip_rect(row.shrink2(vec2(6.0, 0.0)));
+                painter.text(
+                    row.left_center() + vec2(6.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    line,
+                    FontId::monospace(11.0),
+                    color,
+                );
+            }
         });
     }
 
     fn show_cameras(&mut self, ui: &mut Ui, look: &Look, free: Rect) {
         use std::f32::consts::FRAC_PI_2;
         let size = vec2(244.0, 38.0);
-        let rect = Rect::from_center_size(pos2(free.center().x, free.bottom() - size.y / 2.0), size);
+        // Beside the move, where that reaches as far down.
+        let most = free.right() - if self.mode == Mode::Preview && self.simulates { 236.0 + GAP } else { 0.0 };
+        let middle = free.center().x.min(most - size.x / 2.0);
+        let rect = Rect::from_center_size(pos2(middle, free.bottom() - size.y / 2.0), size);
 
         theme::panel(ui, look, "cameras", rect, vec2(5.0, 5.0), |ui| {
             ui.horizontal(|ui| {
@@ -1354,7 +1688,17 @@ impl App {
                 if let (Mode::Preview, Some(finished), true) = (self.mode, &self.finished, is_quiet) {
                     let layers = finished.layer_tops.len();
                     let top = self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last]);
-                    self.show_layers(ui, look, layers, top);
+
+                    if !self.simulates {
+                        self.show_layers(ui, look, layers, top);
+                        return;
+                    }
+
+                    let whole = ui.available_rect_before_wrap();
+                    let (upper, lower) = whole.split_top_bottom_at_fraction(0.5);
+                    let row = |rect| UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center));
+                    ui.scope_builder(row(upper), |ui| self.show_layers(ui, look, layers, top));
+                    ui.scope_builder(row(lower), |ui| self.show_playback(ui, look));
                     return;
                 }
 
@@ -1384,58 +1728,90 @@ impl App {
 
     /// From right to left.
     fn show_layers(&mut self, ui: &mut Ui, look: &Look, layers: usize, top: f32) {
-        ui.add_sized([170.0, 28.0], egui::Label::new(format!("Layer {} of {layers} ({top:.2} mm)", self.layer)));
+        let text = format!("Layer {} of {layers} ({top:.2} mm)", self.layer);
+        ui.add_sized([ROW[2], 28.0], egui::Label::new(text));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.heading("Layers");
-            let before = self.layer;
-            let step = |ui: &mut Ui, shape: theme::Solid, name: &str| {
-                let button = ui.add_sized([30.0, 30.0], egui::Button::new(""));
-                button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-                theme::draw_solid(ui, shape, button.rect.center(), 16.0, look.ink);
-                button.on_hover_text(name).clicked()
-            };
-
             ui.spacing_mut().item_spacing.x = 4.0;
+            row_name(ui, "Layers");
 
-            if step(ui, FIRST, "First layer") {
-                self.layer = 1;
+            if step_button(ui, look, FIRST, "First layer") {
+                self.playing = None;
+                self.show_layer(1);
             }
 
-            if step(ui, BACK, "Previous layer") {
-                self.layer = self.layer.saturating_sub(1).max(1);
+            if step_button(ui, look, BACK, "Previous layer") {
+                self.playing = None;
+                self.show_layer(self.layer.saturating_sub(1).max(1));
             }
 
-            let has_stopped = self.playing.is_none();
+            let (shape, name) = if self.playing.is_none() { (PLAY, "Play (space)") } else { (PAUSE, "Pause (space)") };
 
-            if step(ui, if has_stopped { PLAY } else { PAUSE }, if has_stopped { "Play" } else { "Pause" }) {
-                self.playing = has_stopped.then(Instant::now);
+            // The simulation plays the moves instead.
+            if !self.simulates && step_button(ui, look, shape, name) {
+                self.play_or_pause_layers();
+            }
 
-                if has_stopped && self.layer >= layers {
-                    self.layer = 1;
+            if step_button(ui, look, NEXT, "Next layer") {
+                self.playing = None;
+                self.show_layer((self.layer + 1).min(layers));
+            }
+
+            if step_button(ui, look, LAST, "Last layer") {
+                self.playing = None;
+                self.show_layer(layers);
+            }
+
+            if self.simulates {
+                // So that both sliders begin at the same place.
+                ui.add_space(34.0);
+            }
+
+            if let Some(layer) = row_slider(ui, look, self.layer, layers, "Layer") {
+                self.playing = None;
+                self.show_layer(layer);
+            }
+        });
+    }
+
+    /// From right to left, and as wide as the layers above it.
+    fn show_playback(&mut self, ui: &mut Ui, look: &Look) {
+        let Some(finished) = &self.finished else { return };
+        let playback = &finished.playback;
+        let layer = playback.layer(playback.layer_at(self.at));
+        let time = format!("{} of {}", clock(playback.time_at(self.at)), clock(playback.time()));
+        ui.add_sized([ROW[2], 28.0], egui::Label::new(time)).on_hover_text("Without heating up");
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            row_name(ui, "Moves");
+
+            if step_button(ui, look, BACK, "Previous move (left arrow)") {
+                self.step_back();
+            }
+
+            let (shape, name) =
+                if self.simulating.is_none() { (PLAY, "Play (space)") } else { (PAUSE, "Pause (space)") };
+
+            if step_button(ui, look, shape, name) {
+                self.play_or_pause();
+            }
+
+            if step_button(ui, look, NEXT, "Next move (right arrow)") {
+                self.show_moves(self.at.done + 1);
+            }
+
+            let width = ROW[1] - 3.0 * 34.0;
+            let rates = ComboBox::from_id_salt("rate").width(width).selected_text(format!("{}×", self.rate));
+            let shown = rates.show_ui(ui, |ui| {
+                for rate in RATES {
+                    ui.selectable_value(&mut self.rate, rate, format!("{rate}×"));
                 }
-            } else if self.layer != before {
-                self.playing = None;
-            }
+            });
+            shown.response.on_hover_text("Times as fast as the printer");
 
-            if step(ui, NEXT, "Next layer") {
-                self.layer = (self.layer + 1).min(layers);
-                self.playing = None;
-            }
+            let number = (self.at.done + usize::from(self.at.into > 0.0)).saturating_sub(layer.start).max(1);
 
-            if step(ui, LAST, "Last layer") {
-                self.layer = layers;
-                self.playing = None;
-            }
-
-            ui.add_space(8.0);
-            ui.spacing_mut().slider_width = ui.available_width() - 12.0;
-            ui.visuals_mut().selection.bg_fill = look.accent;
-            let slider = ui.add(Slider::new(&mut self.layer, 1..=layers).show_value(false));
-            slider.widget_info(|| egui::WidgetInfo::slider(true, self.layer as f64, "Layer"));
-            theme::focus_ring(ui, look, &slider);
-
-            if slider.changed() {
-                self.playing = None;
+            if let Some(number) = row_slider(ui, look, number, layer.len().max(1), "Move in this layer") {
+                self.show_moves((layer.start + number).min(layer.end));
             }
         });
     }
@@ -1480,6 +1856,7 @@ impl eframe::App for App {
         let context = ui.ctx().clone();
         let look = Look::of(context.theme());
         self.receive(&context);
+        self.use_playback_keys(&context);
         self.play(&context);
 
         // An error is read once.
@@ -1492,13 +1869,15 @@ impl eframe::App for App {
         let below = Rect::from_min_max(pos2(whole.left(), bar.bottom()), whole.max);
         let inside = below.shrink(GAP);
         let modes = Rect::from_min_size(inside.min, vec2(SIDE, 92.0));
-        let footer = Rect::from_min_max(pos2(inside.left(), inside.bottom() - 60.0), inside.max);
+        // Two rows, for the layers and for the moves.
+        let footer = if self.mode == Mode::Preview && self.simulates { 96.0 } else { 60.0 };
+        let footer = Rect::from_min_max(pos2(inside.left(), inside.bottom() - footer), inside.max);
         let free = Rect::from_min_max(
             pos2(modes.right() + GAP, modes.bottom() + GAP),
             pos2(inside.right(), footer.top() - GAP),
         );
 
-        self.use_keyboard(&context);
+        self.use_model_keys(&context);
         self.show_view(ui, look, below, free);
         self.show_bar(ui, look, bar);
         self.show_modes(ui, look, modes);
@@ -1512,7 +1891,15 @@ impl eframe::App for App {
 
         match self.mode {
             Mode::Prepare => self.show_object(ui, look, free),
-            Mode::Preview => self.show_legend(ui, look, free.right_top()),
+            Mode::Preview => {
+                let lowest = free.bottom() - if self.simulates { MOVE_HEIGHT + GAP } else { 0.0 };
+                let bottom = self.show_legend(ui, look, free.right_top(), lowest);
+
+                if self.simulates {
+                    let corner = pos2(free.right() - 236.0, bottom + GAP);
+                    self.show_move(ui, look, Rect::from_min_max(corner, free.max));
+                }
+            }
         }
 
         self.show_cameras(ui, look, free);
@@ -1537,20 +1924,34 @@ fn pressed_keys(events: &[egui::Event]) -> Vec<(Key, Modifiers)> {
     keys.collect()
 }
 
-/// In the order of the kinds of lines.
-fn speeds(speeds: &crabslicer_gcode::Speeds) -> [f64; LineKind::ALL.len()] {
-    LineKind::ALL.map(|kind| match kind {
-        LineKind::OuterWall | LineKind::Overhang => speeds.outer_wall,
-        LineKind::InnerWall => speeds.inner_wall,
-        LineKind::Sparse => speeds.sparse,
-        LineKind::Solid | LineKind::Bottom => speeds.solid,
-        LineKind::Top => speeds.top,
-        LineKind::Bridge => speeds.bridge,
-    })
+/// What a row of the footer is for.
+fn row_name(ui: &mut Ui, name: &str) {
+    let (place, _) = ui.allocate_exact_size(vec2(ROW[0], 28.0), Sense::hover());
+    let (font, color) = (TextStyle::Heading.resolve(ui.style()), ui.visuals().text_color());
+    ui.painter().text(place.left_center(), Align2::LEFT_CENTER, name, font, color);
+}
+
+fn step_button(ui: &mut Ui, look: &Look, shape: theme::Solid, name: &str) -> bool {
+    let button = ui.add_sized([30.0, 30.0], egui::Button::new(""));
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    theme::draw_solid(ui, shape, button.rect.center(), 16.0, look.ink);
+    button.on_hover_text(name).clicked()
+}
+
+/// From one to `most`, in the rest of the row. Gives where it was moved to.
+fn row_slider(ui: &mut Ui, look: &Look, value: usize, most: usize, name: &str) -> Option<usize> {
+    let mut value = value;
+    ui.add_space(8.0);
+    ui.spacing_mut().slider_width = ui.available_width() - 12.0;
+    ui.visuals_mut().selection.bg_fill = look.accent;
+    let slider = ui.add(Slider::new(&mut value, 1..=most).show_value(false));
+    slider.widget_info(|| egui::WidgetInfo::slider(true, value as f64, name));
+    theme::focus_ring(ui, look, &slider);
+    slider.changed().then_some(value)
 }
 
 /// The title of a box that can be folded. Gives whether it is, as nothing else fits then.
-fn show_title(ui: &mut Ui, look: &Look, title: &str, is_folded: &mut bool) -> bool {
+fn show_title(ui: &mut Ui, look: &Look, color: Option<Color32>, title: &str, is_folded: &mut bool) -> bool {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let (icon, name) = if *is_folded { (UNFOLD, "Show more") } else { (FOLD, "Show less") };
@@ -1563,6 +1964,11 @@ fn show_title(ui: &mut Ui, look: &Look, title: &str, is_folded: &mut bool) -> bo
             }
 
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if let Some(color) = color {
+                    let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    ui.painter().rect_filled(swatch, 4.0, color);
+                }
+
                 ui.add(egui::Label::new(RichText::new(title).heading()).truncate());
             });
         });

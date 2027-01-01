@@ -8,6 +8,7 @@ use crabslicer_gcode::make_gcode;
 use crabslicer_geometry::{Point, Scale};
 use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
+use crabslicer_simulation::simulate;
 use crabslicer_slicing::{find_surfaces, slice_regions};
 use crabslicer_toolpaths::{FillKind, WallKind, find_fill_areas, make_infill, make_walls};
 use crabslicer_view::glam::Vec3;
@@ -15,6 +16,7 @@ use crabslicer_view::{LineKind, Lines};
 
 use crate::choice::in_words;
 use crate::place::Placement;
+use crate::playback::Playback;
 
 /// More than any printer makes of one model.
 const MAX_LAYERS: f64 = 10_000.0;
@@ -97,6 +99,7 @@ pub struct Sliced {
     /// How high the upper side of each layer is, in millimetres.
     pub layer_tops: Vec<f32>,
     pub gcode: String,
+    pub playback: Playback,
 }
 
 /// Everything the printer needs to print the model where it is on the bed, and the lines to show. `time` is now.
@@ -171,7 +174,16 @@ pub fn slice(
         lines.end_layer();
     }
 
-    Ok(Sliced { lines, layer_tops, gcode })
+    let simulation = simulate(&gcode, &plan.printer(), is_cancelled).map_err(|error| words(&error))?;
+    let playback = Playback::new(&simulation, layer_tops.len(), middle_of_bed(plan));
+
+    Ok(Sliced { lines, layer_tops, gcode, playback })
+}
+
+/// As the printer counts, in millimetres.
+pub fn middle_of_bed(plan: &Plan) -> [f32; 2] {
+    let (low, high) = plan.settings.bed();
+    [0, 1].map(|axis| (high[axis] + low[axis]) as f32 / 2.0)
 }
 
 fn places(points: &[Point], scale: Scale) -> impl Iterator<Item = [f32; 2]> {
@@ -215,6 +227,21 @@ mod tests {
 
         assert_eq!((sliced.lines.layer_count(), sliced.layer_tops.len()), (100, 100));
         assert_eq!(sliced.gcode.lines().filter(|line| *line == ";LAYER_CHANGE").count(), 100);
+        // What is played back is what is drawn, where it is drawn.
+        let (playback, print) = (&sliced.playback, sliced.playback.print());
+        assert_eq!(playback.layer_ends().len(), 100);
+        // The G-code leaves out points that are almost on a straight line.
+        let (drawn, played) = (sliced.lines.len(), print.lines.len());
+        assert!(played <= drawn + 20 && played > drawn * 9 / 10, "{played} of {drawn}");
+
+        for (layer, top) in sliced.layer_tops.iter().enumerate() {
+            let steps = &playback.steps()[playback.layer(layer)];
+            let walls: Vec<_> = steps.iter().filter(|step| step.name() == "Outer wall").collect();
+            assert!(!walls.is_empty() && walls.iter().all(|step| (step.to[2] - top).abs() < 0.001));
+            assert!(walls.iter().all(|step| step.to[0].abs() < 10.0 && step.to[1].abs() < 10.0));
+        }
+
+        assert!((300.0..3600.0).contains(&playback.time()), "{}", playback.time());
         assert!(sliced.gcode.contains("M104 S0") && sliced.gcode.contains("M140 S0"));
         assert!(sliced.gcode.contains("; for Marlin, 220 × 220 mm, 0.20 mm Standard, Generic PLA\n"));
     }

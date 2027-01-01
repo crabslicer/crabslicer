@@ -46,7 +46,7 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 ## Quickstart
 
 [Open the app](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, choose your printer, slice, scroll through
-the layers, and save the G-code.
+the layers or play the print move by move, and save the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
@@ -97,6 +97,7 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-slicing`](crates/slicing)** | Cuts a mesh into contours and solid regions, and finds tops, bottoms and bridges. |
 | **[`crabslicer-toolpaths`](crates/toolpaths)** | Lays the walls and the infill of each layer. |
 | **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
+| **[`crabslicer-simulation`](crates/simulation)** | Follows G-code as a printer would, and tells how long each move takes. |
 | **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |
 | **[`crabslicer-view`](crates/view)** | Draws the bed, the model and the sliced lines with wgpu. |
 | **[`crabslicer-app`](crates/app)** | The app, for the desktop and the browser. |
@@ -114,6 +115,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
 - [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
 - [x] OrcaSlicer's profiles, for Marlin, Klipper, RepRapFirmware and Repetier, [but not Bambu Lab's](docs/porting.md#stages)
+- [x] The print time of G-code, [as OrcaSlicer estimates it](docs/porting.md#stages)
 - [x] An app for the desktop and the browser, [in egui and wgpu](docs/app.md)
 - [ ] The first cube from a real printer
 - [x] Several models on the bed, [sliced as one](docs/app.md#placing-the-models)
@@ -123,7 +125,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Supports, brims, seams anywhere but at the back
 - [ ] OrcaSlicer's project files, and profiles of your own
 - [ ] Multi-material
-- [ ] MCP server and slicing service
+- [ ] MCP server and slicing service, [as planned here](docs/service.md)
 
 Resin printing, CAD tools and Bambu Lab's closed networking plugin are not planned for now.
 

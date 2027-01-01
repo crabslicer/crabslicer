@@ -8,6 +8,7 @@ mod files;
 mod job;
 mod place;
 mod plate;
+mod playback;
 mod settings;
 mod task;
 mod theme;

@@ -90,6 +90,7 @@ pub use web::set_worker;
 mod web {
     use std::rc::Rc;
 
+    use bytemuck::Zeroable;
     use crabslicer_mesh::TriangleMesh;
     use crabslicer_profiles::Settings;
     use crabslicer_view::Lines;
@@ -98,6 +99,8 @@ mod web {
     use web_sys::{Event, MessageEvent, WorkerOptions, WorkerType};
 
     use super::*;
+    use crate::job::middle_of_bed;
+    use crate::playback::{Playback, Step};
 
     /// The address of worker.js.
     static SCRIPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -125,7 +128,8 @@ mod web {
 
             let answer = Rc::new(answer);
             let failed = answer.clone();
-            let on_message = Closure::new(move |event: MessageEvent| answer(read(&event.data())));
+            let middle = middle_of_bed(plan);
+            let on_message = Closure::new(move |event: MessageEvent| answer(read(&event.data(), middle)));
             let on_error = Closure::new(move |_: Event| {
                 failed(Err("the engine did not start, or ran out of memory".into()));
             });
@@ -182,13 +186,15 @@ mod web {
                 Uint32Array::from(sliced.lines.layer_ends()).into(),
                 Float32Array::from(&sliced.layer_tops[..]).into(),
                 Uint8Array::from(sliced.gcode.as_bytes()).into(),
+                Uint8Array::from(bytemuck::cast_slice(sliced.playback.steps())).into(),
+                Uint32Array::from(sliced.playback.layer_ends()).into(),
             ])
             .into(),
             Err(error) => error.into(),
         }
     }
 
-    fn read(answer: &JsValue) -> Result<Sliced, String> {
+    fn read(answer: &JsValue, middle: [f32; 2]) -> Result<Sliced, String> {
         if let Some(error) = answer.as_string() {
             return Err(error);
         }
@@ -200,6 +206,10 @@ mod web {
         let layer_tops = parts.get(2).unchecked_into::<Float32Array>().to_vec();
         let gcode = String::from_utf8(bytes(3).to_vec()).map_err(|error| error.to_string())?;
 
-        Ok(Sliced { lines, layer_tops, gcode })
+        let mut steps = vec![Step::zeroed(); bytes(4).length() as usize / size_of::<Step>()];
+        bytes(4).copy_to(bytemuck::cast_slice_mut(&mut steps));
+        let step_ends = parts.get(5).unchecked_into::<Uint32Array>().to_vec();
+
+        Ok(Sliced { lines, layer_tops, gcode, playback: Playback::from_steps(steps, step_ends, middle) })
     }
 }

@@ -20,7 +20,7 @@ pub enum Flavor {
 
 impl Flavor {
     /// Whether travel has an acceleration of its own, which stays while lines are printed.
-    pub(crate) fn has_travel_acceleration(self) -> bool {
+    pub fn has_travel_acceleration(self) -> bool {
         matches!(self, Flavor::Marlin | Flavor::RepRapFirmware | Flavor::Repetier)
     }
 }

@@ -7,6 +7,7 @@
 //!     crabslicer-conformance clip <reference program> <rounds>
 //!     crabslicer-conformance profiles <reference program> <folder of profiles>
 //!     crabslicer-conformance whole <reference program> <folder of profiles> <model>
+//!     crabslicer-conformance times <reference program> <folder of profiles> <model> <rounds>
 //!
 //! With `ONLY=infill` in the environment, only the cases with that in their names are compared. With
 //! `DUMP=folder`, both sides of the first layer that differs are written there.
@@ -16,6 +17,7 @@ mod clip;
 mod gcode;
 mod infill;
 mod profiles;
+mod times;
 mod walls;
 mod whole;
 
@@ -51,9 +53,13 @@ fn main() -> ExitCode {
         ["whole", reference, folder, model] => {
             whole::compare(Path::new(reference), Path::new(folder), Path::new(model))
         }
+        ["times", reference, folder, model, rounds] => {
+            times::compare(Path::new(reference), Path::new(folder), Path::new(model), rounds)
+        }
         ["clip", reference, rounds] => clip::compare(Path::new(reference), rounds),
         _ => Err("usage: crabslicer-conformance compare <reference program> <model>... | print <model>... | \
-                  clip <reference program> <rounds> | profiles <reference program> <folder> | whole <reference program> <folder> <model>"
+                  clip <reference program> <rounds> | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
+                  times <reference program> <folder> <model> <rounds>"
             .into()),
     };
 
