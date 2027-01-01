@@ -118,17 +118,17 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] OrcaSlicer's profiles, for Marlin, Klipper, RepRapFirmware and Repetier, [but not Bambu Lab's](docs/porting.md#stages)
 - [x] The print time of G-code, [as OrcaSlicer estimates it](docs/porting.md#stages)
 - [x] An app for the desktop and the browser, [in egui and wgpu](docs/app.md)
-- [ ] [The first cube from a real printer](https://github.com/crabslicer/crabslicer/issues/1)
+- [ ] The first cube from a real printer ([#1](https://github.com/crabslicer/crabslicer/issues/1))
 - [x] [Several models on the bed](docs/app.md#placing-the-models), in the same order as OrcaSlicer prints them
-- [ ] [Several models one after the other](https://github.com/crabslicer/crabslicer/issues/2), each from bottom to top
-- [ ] [Lines in thin walls and gaps](https://github.com/crabslicer/crabslicer/issues/3), [Arachne walls](https://github.com/crabslicer/crabslicer/issues/4)
-- [ ] [The other infill patterns](https://github.com/crabslicer/crabslicer/issues/5)
-- [ ] [Supports](https://github.com/crabslicer/crabslicer/issues/6), [brims](https://github.com/crabslicer/crabslicer/issues/7), [seams anywhere but at the back](https://github.com/crabslicer/crabslicer/issues/8)
-- [ ] [OrcaSlicer's project files](https://github.com/crabslicer/crabslicer/issues/9), and [profiles of your own](https://github.com/crabslicer/crabslicer/issues/10)
-- [ ] Other files: [STEP](https://github.com/crabslicer/crabslicer/issues/15), [SVG](https://github.com/crabslicer/crabslicer/issues/16), [AMF and Draco](https://github.com/crabslicer/crabslicer/issues/17), [PLY, USD and Alembic](https://github.com/crabslicer/crabslicer/issues/18)
-- [ ] [Multi-material](https://github.com/crabslicer/crabslicer/issues/11)
-- [ ] [MCP server](https://github.com/crabslicer/crabslicer/issues/13) and [slicing service](https://github.com/crabslicer/crabslicer/issues/14), [as planned here](docs/service.md), on [one crate for the whole job](https://github.com/crabslicer/crabslicer/issues/12)
-- [ ] [Ready-made downloads of the desktop app](https://github.com/crabslicer/crabslicer/issues/19), and [crates on crates.io](https://github.com/crabslicer/crabslicer/issues/20)
+- [ ] Several models one after the other ([#2](https://github.com/crabslicer/crabslicer/issues/2)), each from bottom to top
+- [ ] Lines in thin walls and gaps ([#3](https://github.com/crabslicer/crabslicer/issues/3)), Arachne walls ([#4](https://github.com/crabslicer/crabslicer/issues/4))
+- [ ] The other infill patterns ([#5](https://github.com/crabslicer/crabslicer/issues/5))
+- [ ] Supports ([#6](https://github.com/crabslicer/crabslicer/issues/6)), brims ([#7](https://github.com/crabslicer/crabslicer/issues/7)), seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
+- [ ] OrcaSlicer's project files ([#9](https://github.com/crabslicer/crabslicer/issues/9)), and profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
+- [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))
+- [ ] Multi-material ([#11](https://github.com/crabslicer/crabslicer/issues/11))
+- [ ] MCP server ([#13](https://github.com/crabslicer/crabslicer/issues/13)) and slicing service ([#14](https://github.com/crabslicer/crabslicer/issues/14)), [as planned here](docs/service.md), on one crate for the whole job ([#12](https://github.com/crabslicer/crabslicer/issues/12))
+- [ ] Ready-made downloads of the desktop app ([#19](https://github.com/crabslicer/crabslicer/issues/19)), and crates on crates.io ([#20](https://github.com/crabslicer/crabslicer/issues/20))
 
 Resin printing, CAD tools and Bambu Lab's closed networking plugin are not planned for now.
 
