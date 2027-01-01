@@ -132,6 +132,7 @@ pub fn start_at(points: &[Point], angle: f64) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crabslicer_slicing::LayerHeights;
 
     fn points(places: &[(i64, i64)]) -> Vec<Point> {
         places.iter().map(|&(x, y)| Point::new(x, y)).collect()
@@ -151,15 +152,21 @@ mod tests {
         let millimetres = |point: &Point| Point::new(point.x * 1_000_000, point.y * 1_000_000);
         let square = Region::new(Polygon::new(square.points.iter().map(millimetres).collect()), Vec::new());
         let layers = [vec![square]];
+        let heights = LayerHeights::even(0.2, 0.2, 1);
         let flow = Flow::new(0.45, 0.2).unwrap();
         let mut params = GcodeParams::usual(0.4);
         let mut count = |loops, least_filament| {
             params.skirt.loops = loops;
             params.skirt.least_filament = least_filament;
-            make_skirt(&[Solid { layers: &layers, copies: &[Point::default()] }], &flow, &params, scale)
-                .unwrap()
-                .loops
-                .len()
+            make_skirt(
+                &[Solid { layers: &layers, heights: &heights, copies: &[Point::default()] }],
+                &flow,
+                &params,
+                scale,
+            )
+            .unwrap()
+            .loops
+            .len()
         };
 
         assert_eq!([count(0, 100.0), count(1, 0.0), count(3, 0.0)], [0, 1, 3]);

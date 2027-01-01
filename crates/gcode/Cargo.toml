@@ -13,9 +13,9 @@ parallel = ["dep:rayon", "crabslicer-toolpaths/parallel"]
 [dependencies]
 crabslicer-clipper.workspace = true
 crabslicer-geometry.workspace = true
+crabslicer-slicing.workspace = true
 crabslicer-toolpaths.workspace = true
 rayon = { version = "1.12", optional = true }
 
 [dev-dependencies]
 crabslicer-mesh.workspace = true
-crabslicer-slicing.workspace = true

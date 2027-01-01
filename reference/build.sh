@@ -45,7 +45,7 @@ FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp inf
 for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils ClipperZUtils Surface \
     SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
     BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
-    PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder PlaceholderParser \
+    PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder Slicing PlaceholderParser \
     GCode/AdaptivePAProcessor GCode/AdaptivePAInterpolator GCode/PchipInterpolatorHelper GCode/GCodeProcessor GCode/ToolOrdering GCodeReader GCode/SeamContour GCode/PreciseSeam LocalesUtils \
     MultiNozzleUtils IMEXHelpers GCode/WipePathHelpers GCode/MachineKinematics GCode/OrderingStrategies Fill/FillCornerSmoothing \
     BeltTransform GCode/MachineFrameTransform GCode/ElegooGCodeProcessorHelper InstanceLock PresetCacheFormat FilamentMixer Fill/AdaptiveInfillField GCode/ExclusionVolumePathCheck \

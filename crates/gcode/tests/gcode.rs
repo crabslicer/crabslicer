@@ -3,9 +3,9 @@
 //! OrcaSlicer's tests of its export (test_printgcode.cpp, test_gcode.cpp, test_skirt_brim.cpp, test_cooling.cpp and
 //! test_wipe.cpp), as far as they are about what the port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
-use crabslicer_gcode::{CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, make_gcode};
+use crabslicer_gcode::{CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, layer_tops, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
-use crabslicer_slicing::{SurfaceParams, find_surfaces};
+use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
 use crabslicer_toolpaths::{InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
 
 const MM: i64 = 1_000_000;
@@ -14,6 +14,10 @@ fn block(size: i64) -> Region {
     let corners = [(0, 0), (size, 0), (size, size), (0, size)];
 
     Region::new(Polygon::new(corners.map(|(x, y)| Point::new(x * MM, y * MM)).to_vec()), Vec::new())
+}
+
+fn heights_of(layers: &[Vec<Region>]) -> LayerHeights {
+    LayerHeights::even(0.2, 0.2, layers.len())
 }
 
 fn try_print(
@@ -25,10 +29,11 @@ fn try_print(
     let walls = WallParams::usual(print.nozzle_diameter, print.layer_height as f32).unwrap();
     let surfaces = find_surfaces(layers, &SurfaceParams::default(), &|| false).unwrap();
     let walls = make_walls(layers, &walls, &|| false).unwrap();
-    let areas = find_fill_areas(layers, &surfaces, &walls, print, &|| false).unwrap();
-    let infill = make_infill(&areas, print, &|| false).unwrap();
+    let heights = LayerHeights::even(print.first_layer_height, print.layer_height, layers.len());
+    let areas = find_fill_areas(layers, &heights, &surfaces, &walls, print, &|| false).unwrap();
+    let infill = make_infill(&areas, &heights, print, &|| false).unwrap();
 
-    let solid = Solid { layers, copies: &[Point::default()] };
+    let solid = Solid { layers, heights: &heights, copies: &[Point::default()] };
 
     make_gcode(
         &[Object { solid, walls: &walls, infill: &infill }],
@@ -230,8 +235,9 @@ fn stops_when_cancelled_or_given_other_layers() {
     let params = GcodeParams::usual(0.4);
 
     assert_eq!(try_print(&layers, &print, &params, &|| true), Err(GcodeError::Cancelled));
+    let heights = heights_of(&layers);
     let custom = CustomGcode::default();
-    let solid = Solid { layers: &layers, copies: &[Point::default()] };
+    let solid = Solid { layers: &layers, heights: &heights, copies: &[Point::default()] };
     let object = Object { solid, walls: &[], infill: &[] };
     assert_eq!(make_gcode(&[object], &print, &params, &custom, &|| false), Err(GcodeError::LayersDiffer));
 }
@@ -243,15 +249,21 @@ fn finishes_each_copy_before_the_next() {
     let lines = |layers: &[Vec<Region>]| {
         let walls = make_walls(layers, &WallParams::usual(0.4, 0.2).unwrap(), &|| false).unwrap();
         let surfaces = find_surfaces(layers, &SurfaceParams::default(), &|| false).unwrap();
-        let areas = find_fill_areas(layers, &surfaces, &walls, &print, &|| false).unwrap();
-        (walls, make_infill(&areas, &print, &|| false).unwrap())
+        let heights = heights_of(layers);
+        let areas = find_fill_areas(layers, &heights, &surfaces, &walls, &print, &|| false).unwrap();
+        let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
+        (walls, infill, heights)
     };
     let (of_high, of_low) = (lines(&high), lines(&low));
     let at = |x: i64| Point::new(x * MM, 0);
     let (two, one) = ([at(0), at(100)], [at(50)]);
     let objects = [
-        Object { solid: Solid { layers: &high, copies: &two }, walls: &of_high.0, infill: &of_high.1 },
-        Object { solid: Solid { layers: &low, copies: &one }, walls: &of_low.0, infill: &of_low.1 },
+        Object {
+            solid: Solid { layers: &high, heights: &of_high.2, copies: &two },
+            walls: &of_high.0,
+            infill: &of_high.1,
+        },
+        Object { solid: Solid { layers: &low, heights: &of_low.2, copies: &one }, walls: &of_low.0, infill: &of_low.1 },
     ];
     let gcode = make_gcode(&objects, &print, &params, &CustomGcode::default(), &|| false).unwrap();
     assert_eq!(gcode.layers.len(), 10);
@@ -305,10 +317,12 @@ fn islands_of_all_copies_are_one_tour() {
     let layers = vec![vec![moved(0), moved(100)]; 3];
     let walls = make_walls(&layers, &WallParams::usual(0.4, 0.2).unwrap(), &|| false).unwrap();
     let surfaces = find_surfaces(&layers, &SurfaceParams::default(), &|| false).unwrap();
-    let areas = find_fill_areas(&layers, &surfaces, &walls, &print, &|| false).unwrap();
-    let infill = make_infill(&areas, &print, &|| false).unwrap();
+    let heights = heights_of(&layers);
+    let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print, &|| false).unwrap();
+    let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
     let copies = [Point::default(), Point::new(50 * MM, 0)];
-    let object = Object { solid: Solid { layers: &layers, copies: &copies }, walls: &walls, infill: &infill };
+    let object =
+        Object { solid: Solid { layers: &layers, heights: &heights, copies: &copies }, walls: &walls, infill: &infill };
     let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
 
     for layer in &gcode.layers[1..] {
@@ -390,4 +404,16 @@ fn what_wiping_has_no_time_for_is_pulled_back_before() {
         assert!((during + expected).abs() < 5e-5, "{speed}: {during}, not {expected}");
         assert!((before + 0.8 - expected).abs() < 5e-5, "{speed}: {before}");
     }
+}
+
+#[test]
+fn layers_are_printed_where_the_first_object_has_them() {
+    let layers = vec![vec![block(20)]; 3];
+    let (low, high) = (LayerHeights::even(0.2, 0.2, 2), LayerHeights::even(0.2, 0.2001, 3));
+    let solid = |heights| Solid { layers: &layers, heights, copies: &[] };
+    let tops = [low.top(0), low.top(1), high.top(2)];
+
+    assert_eq!(layer_tops(&[solid(&low), solid(&high)]), tops);
+    assert_eq!(layer_tops(&[solid(&high), solid(&low)]), high.tops());
+    assert!(layer_tops(&[]).is_empty());
 }

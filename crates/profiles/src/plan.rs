@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ported from OrcaSlicer 2.5.5: PrintRegion.cpp (flow), LayerRegion.cpp (bridging_flow), Flow.cpp,
-// GCodeWriter.cpp (apply_print_config), Slicing.cpp (generate_object_layers), GCode.cpp
+// GCodeWriter.cpp (apply_print_config), Slicing.cpp (min_layer_height_from_nozzle), GCode.cpp
 
 //! From the settings of a profile to what each step of slicing wants to know.
 
 use crabslicer_gcode::{
     Accelerations, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits,
-    OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures, first_layer_outline,
+    OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures, first_layer_outline, layer_tops,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
 use crabslicer_simulation::{FilamentChanger, FirmwareRetraction, Printer};
 use crabslicer_slicing::{
-    ExpansionDirection, ExpansionLines, RegionParams, SliceParams, SlicingMode, SurfaceParams, TopExpansion,
+    ExpansionDirection, ExpansionLines, LayerHeights, RegionParams, SliceParams, SlicingMode, SurfaceParams,
+    TopExpansion,
 };
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
@@ -88,18 +89,14 @@ impl Plan {
         })
     }
 
-    /// Where a model of this height is cut, in millimetres: in the middle of each layer.
-    pub fn layer_middles(&self, height: f64) -> impl Iterator<Item = f32> {
-        let InfillParams { first_layer_height, layer_height, .. } = self.infill;
-        let mut top = 0.0;
+    /// The layers of a model of this height, in millimetres.
+    pub fn layer_heights(&self, model: f64) -> LayerHeights {
+        let least = match self.settings.number("min_layer_height", 0) {
+            0.0 => 0.07,
+            least => least.max(0.01),
+        };
 
-        (0..).map_while(move |layer| {
-            let own = if layer == 0 { first_layer_height } else { layer_height };
-            let middle = top + 0.5 * own;
-            top += own;
-
-            (layer == 0 || middle < height).then_some(middle as f32)
-        })
+        LayerHeights::new(self.infill.first_layer_height, self.infill.layer_height, least, model)
     }
 
     /// What it takes to follow the G-code, and to tell how long the print takes.
@@ -127,7 +124,6 @@ impl Plan {
         let Bounds { min, max } = Bounds::of(first).unwrap_or_default();
         let ([left, front], [right, back]) = (on_bed(min), on_bed(max));
         let position = on_bed(self.gcode.position);
-        let layer_count = solids.iter().map(|solid| solid.layers.len()).max().unwrap_or(0);
         let area = |solid: &Solid| {
             let first = solid.layers.first().into_iter().flatten();
             first.map(Region::area).sum::<f64>() * solid.copies.len() as f64
@@ -136,8 +132,8 @@ impl Plan {
         Ok(PrintFacts {
             name: name.to_owned(),
             count: solids.iter().map(|solid| solid.copies.len()).sum(),
-            layer_count,
-            height: layer_count.checked_sub(1).map_or(0.0, |last| self.infill.top_of(last)),
+            layer_tops: layer_tops(solids),
+            height: solids.iter().filter_map(|solid| solid.heights.tops().last().copied()).fold(0.0, f64::max),
             first_layer_outline: outline.into_iter().map(on_bed).collect(),
             center: [(left + right) / 2.0 + position[0], (front + back) / 2.0 + position[1]],
             first_layer_area: solids.iter().map(area).sum::<f64>() * mm * mm,
@@ -190,7 +186,7 @@ impl Plan {
             filled.map_err(|error| ProfileError::new(key, error.to_string()))
         };
 
-        let last = facts.layer_count as i32 - 1;
+        let last = facts.layer_count() as i32 - 1;
         // Before the first layer they count from minus one.
         let at = |layer: i32, height: f64| -> [(&'static str, Variable); 4] {
             [
@@ -206,8 +202,7 @@ impl Plan {
             ..CustomGcode::default()
         };
 
-        for layer in 0..facts.layer_count {
-            let top = self.infill.top_of(layer);
+        for (layer, &top) in facts.layer_tops.iter().enumerate() {
             let [number, height, highest, extruder] = at(layer as i32, top);
 
             for (key, texts, values) in [
@@ -225,7 +220,7 @@ impl Plan {
             }
         }
 
-        let values = at(last, facts.height);
+        let values = at(last, facts.layer_tops.last().copied().unwrap_or(0.0));
         custom.filament_end = fill("filament_end_gcode", &values)?;
         custom.end = fill("machine_end_gcode", &values)?;
 

@@ -248,7 +248,7 @@ impl Seams {
             let step = minus(candidate.position, candidates[index - 1].position);
             let bend = candidates.get(index + 1).map_or(0.0, |next| {
                 let [a, b] = [step, minus(next.position, candidate.position)].map(normalized);
-                math::acosf(a[0] * b[0] + (a[1] * b[1] + a[2] * b[2])).abs()
+                math::acosf(dot(a, b)).abs()
             });
 
             // A row that goes to and fro gets a stiffer line.
@@ -668,8 +668,13 @@ fn minus(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn length_squared([x, y, z]: [f32; 3]) -> f32 {
-    x * x + (y * y + z * z)
+/// Adds from left to right, as Eigen 5 does. Whether a straight row counts as bent can hang on the last digit.
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn length_squared(vector: [f32; 3]) -> f32 {
+    dot(vector, vector)
 }
 
 fn normalized(vector: [f32; 3]) -> [f32; 3] {
@@ -711,6 +716,14 @@ mod tests {
     use super::*;
 
     type Corners<'a> = &'a [(f64, f64)];
+
+    #[test]
+    fn a_straight_row_has_no_bend() {
+        // Two steps of a row of seams, from a part with layers of 1.75 mm.
+        let step = normalized([0.336_669_92, -0.111_240_39, 1.75]);
+
+        assert_eq!(dot(step, step), 1.0);
+    }
 
     const SQUARE: Corners = &[(2.0, 2.0), (18.0, 2.0), (18.0, 18.0), (2.0, 18.0)];
 

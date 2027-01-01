@@ -15,8 +15,10 @@ struct FilledPrint
 };
 
 // An object with one region whose walls are made and whose areas to fill are known. Only the members that those steps
-// use are there. The numbers are as below.
-FilledPrint make_filled_print(const std::vector<Slic3r::ExPolygons> &layers, const std::vector<double> &numbers);
+// use are there. The numbers are as below. The heights are the bottom and the top of each layer, for at least as many
+// layers, or nothing when the numbers say it all.
+FilledPrint make_filled_print(const std::vector<Slic3r::ExPolygons> &layers, const std::vector<double> &numbers,
+                              const std::vector<double> &heights = {});
 
 // Runs OrcaSlicer's own classes on the layers of an object with one region: the wall generator, then all of
 // PrintObject::prepare_infill(), and for fills Layer::make_fills(). Prints for each layer the heading and the areas to

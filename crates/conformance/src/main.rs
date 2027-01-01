@@ -31,10 +31,10 @@ use crabslicer_gcode::{CustomGcode, Object, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
 use crabslicer_slicing::{
-    ExpansionDirection, ExpansionLines, SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces, slice_mesh,
-    slice_regions,
+    ExpansionDirection, ExpansionLines, LayerHeights, SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces,
+    slice_mesh, slice_regions,
 };
-use crabslicer_toolpaths::{find_fill_areas, make_infill, make_walls};
+use crabslicer_toolpaths::{InfillParams, find_fill_areas, make_infill, make_walls};
 
 use cases::{Case, Stage};
 use gcode::{MadePart, gcode_numbers, named_gcode, part_lines};
@@ -90,6 +90,11 @@ fn read_model(path: &Path) -> Result<TriangleMesh, Failure> {
     Ok(if is_obj { read_obj(&String::from_utf8_lossy(&bytes))? } else { read_stl(&bytes)? })
 }
 
+/// However the model is cut, the lines are for layers of these heights.
+fn even_heights(params: &InfillParams, count: usize) -> LayerHeights {
+    LayerHeights::even(params.first_layer_height, params.layer_height, count)
+}
+
 fn run_port(case: &Case) -> Result<Layers, Failure> {
     if matches!(case.stage, Stage::Contours) {
         let layers = slice_mesh(&case.mesh, &case.heights, &case.params.slice, &|| false)?;
@@ -107,11 +112,12 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
         }
         Stage::Walls(params) => Ok(make_walls(&layers, params, &|| false)?.into_iter().map(named_walls).collect()),
         Stage::Areas(print) | Stage::Fills(print) => {
+            let heights = even_heights(&print.infill, layers.len());
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
-            let areas = find_fill_areas(&layers, &surfaces, &walls, &print.infill, &|| false)?;
+            let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print.infill, &|| false)?;
             let fills = if matches!(case.stage, Stage::Fills(_)) {
-                make_infill(&areas, &print.infill, &|| false)?
+                make_infill(&areas, &heights, &print.infill, &|| false)?
             } else {
                 vec![Vec::new(); areas.len()]
             };
@@ -123,8 +129,10 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
         }
         Stage::Gcode(settings) => {
             let (print, params, parts) = &**settings;
-            let parts: Vec<MadePart> =
-                parts.iter().map(|part| MadePart::new(&layers, part, print)).collect::<Result<_, _>>()?;
+            let parts: Vec<MadePart> = parts
+                .iter()
+                .map(|part| MadePart::new(&layers, even_heights(&print.infill, part.layers.len()), part, print))
+                .collect::<Result<_, _>>()?;
             let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();
 
             Ok(named_gcode(make_gcode(&objects, &print.infill, params, &CustomGcode::default(), &|| false)?))

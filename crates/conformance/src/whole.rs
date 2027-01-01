@@ -115,13 +115,18 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let mut mesh = mesh.clone();
     mesh.vertices.iter_mut().for_each(|vertex| vertex[2] -= low);
 
-    let heights: Vec<f32> = plan.layer_middles((high - low).into()).collect();
+    let heights = plan.layer_heights((high - low).into());
     let never = || false;
-    let layers = slice_regions(&mesh, &heights, &plan.regions, &never)?;
+    let layers = slice_regions(&mesh, &heights.middles(), &plan.regions, &never)?;
     let parts = if task.has_several { Part::several(layers.len()) } else { Part::whole(layers.len()) };
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
+    // Those that are not as high are as if the model ended on top of their last layer.
+    let heights_of = |part: &Part| match part.layers.len() {
+        count if count == layers.len() => heights.clone(),
+        count => plan.layer_heights(heights.top(count - 1)),
+    };
     let made: Vec<MadePart> =
-        parts.iter().map(|part| MadePart::new(&layers, part, &print)).collect::<Result<_, _>>()?;
+        parts.iter().map(|part| MadePart::new(&layers, heights_of(part), part, &print)).collect::<Result<_, _>>()?;
     let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
 
@@ -134,7 +139,7 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let custom = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom };
     let gcode = make_gcode(&objects, &plan.infill, &plan.gcode, &custom, &never)?;
 
-    Ok(Ok(Made { plan, mesh, heights, parts, custom, gcode }))
+    Ok(Ok(Made { plan, mesh, heights: heights.middles(), parts, custom, gcode }))
 }
 
 fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) -> Result<Outcome, Failure> {

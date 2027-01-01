@@ -19,6 +19,8 @@
 #include "settings.hpp"
 #include "walls.hpp"
 
+#include <cfloat>
+
 using namespace Slic3r;
 
 // Defined where the reference does not go: brims, supports, painted seams, wipe towers, pictures of the print, and
@@ -265,12 +267,49 @@ static std::vector<Part> read_parts(const std::vector<ExPolygons> &layers)
     return parts;
 }
 
-void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers, const char *heading)
+// The bottom and the top of each layer, as PrintObject::slice() makes them without ranges of other heights.
+static std::vector<coordf_t> layers_of(double model_height)
+{
+    PrintConfig       print;
+    PrintObjectConfig object;
+    apply_job_settings(print);
+    apply_job_settings(object);
+    SlicingParameters slicing = SlicingParameters::create_from_config(print, object, model_height, { 0 }, Vec3d::Ones());
+    return generate_object_layers(slicing, layer_height_profile_from_ranges(slicing, {}), object.precise_z_height.value);
+}
+
+static void fail(const char *what, size_t layer, double actual, double expected)
+{
+    fprintf(stderr, "%s %zu is %.17g, not %.17g\n", what, layer, actual, expected);
+    exit(3);
+}
+
+std::vector<double> layers_of_model(const std::vector<float> &middles, double model_height)
+{
+    if (job_text.settings.empty())
+        return {};
+    std::vector<coordf_t> layers = layers_of(model_height);
+    if (layers.size() != 2 * middles.size())
+        fail("the number of layers of model", 0, double(middles.size()), double(layers.size() / 2));
+    for (size_t i = 0; i < middles.size(); ++ i)
+        if (float middle = float(0.5 * (layers[2 * i] + layers[2 * i + 1])); middles[i] != middle)
+            fail("the middle of layer", i, middles[i], middle);
+    return layers;
+}
+
+void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double> &heights,
+                 const std::vector<double> &numbers, const char *heading)
 {
     Print *all = nullptr;
     size_t layer_count = 0;
     for (const Part &part : read_parts(layers)) {
-        FilledPrint  filled = make_filled_print(part.layers, numbers);
+        // Those that are not as high are as if the model ended on top of their last layer.
+        std::vector<double> own = heights;
+        if (size_t count = part.layers.size(); 2 * count < heights.size())
+            own = layers_of(heights[2 * count - 1]);
+        if (!own.empty() && own.size() != 2 * part.layers.size())
+            fail("the number of layers of object", all ? all->m_objects.size() : 0, double(part.layers.size()), double(own.size() / 2));
+        FilledPrint  filled = make_filled_print(part.layers, numbers, own);
         PrintObject &object = *filled.object;
         PrintRegion &region = *object.m_shared_regions->all_regions.front();
         if (!all)
@@ -367,14 +406,15 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     for (size_t i = 0; i < layer_count; ++ i) {
         // As GCode::collect_layers_to_print() does, with nothing for an object that is not as high.
         std::vector<GCode::LayerToPrint> to_print(print.m_objects.size());
-        double                           print_z = 0.;
+        double                           lowest = DBL_MAX, highest = 0.;
         for (size_t object = 0; object < to_print.size(); ++ object)
             if (i < print.m_objects[object]->m_layers.size()) {
                 to_print[object].object_layer    = print.m_objects[object]->m_layers[i];
                 to_print[object].original_object = print.m_objects[object];
-                print_z = to_print[object].object_layer->print_z;
+                lowest  = std::min(lowest, to_print[object].object_layer->print_z);
+                highest = std::max(highest, to_print[object].object_layer->print_z);
             }
-        LayerTools tools(print_z);
+        LayerTools tools(0.5 * (lowest + highest));
         tools.extruders  = { 0 };
         tools.has_object = true;
         tools.has_skirt  = true;

@@ -7,6 +7,7 @@ use std::cmp::Ordering;
 
 use crabslicer_clipper::{ClipError, Corner, offset_polygons_to_regions};
 use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_slicing::LayerHeights;
 
 use super::close_ends::join_close_ends;
 use super::patterns::{Filled, Filling};
@@ -139,7 +140,12 @@ impl Style {
             .then_with(|| kind(self).cmp(&kind(other)))
     }
 
-    fn fill(&self, region: &Region, layer: usize, params: &InfillParams) -> Result<Filled, ToolpathError> {
+    fn fill(
+        &self,
+        region: &Region,
+        (layer, top): (usize, f64),
+        params: &InfillParams,
+    ) -> Result<Filled, ToolpathError> {
         let bridge_density = match self.kind {
             FillKind::Bridge => Some(params.bridge_density),
             FillKind::InternalBridge => Some(params.internal_bridge_density),
@@ -157,7 +163,7 @@ impl Style {
             longest_anchor: self.longest_anchor,
             is_adjusted: bridge_density.is_none(),
             layer,
-            z: params.top_of(layer),
+            z: top,
         };
 
         filling.fill(region)
@@ -204,12 +210,12 @@ fn group_areas(areas: &[FillArea], layer: usize, params: &InfillParams) -> Resul
     Ok(groups)
 }
 
-fn fill_layer(areas: &[FillArea], layer: usize, params: &InfillParams) -> Result<Vec<Infill>, ToolpathError> {
+fn fill_layer(areas: &[FillArea], place: (usize, f64), params: &InfillParams) -> Result<Vec<Infill>, ToolpathError> {
     let mut infill = Vec::new();
 
-    for Group { style, regions } in group_areas(areas, layer, params)? {
+    for Group { style, regions } in group_areas(areas, place.0, params)? {
         for region in regions {
-            let Filled { mut paths, spacing } = style.fill(&region, layer, params)?;
+            let Filled { mut paths, spacing } = style.fill(&region, place, params)?;
 
             if paths.is_empty() {
                 continue;
@@ -236,15 +242,15 @@ fn fill_layer(areas: &[FillArea], layer: usize, params: &InfillParams) -> Result
 /// The sparse lines of a layer only, for bridges to rest on.
 pub(super) fn sparse_lines(
     areas: &[FillArea],
-    layer: usize,
+    place: (usize, f64),
     params: &InfillParams,
 ) -> Result<Vec<Vec<Point>>, ToolpathError> {
     let mut lines = Vec::new();
 
-    for Group { style, regions } in group_areas(areas, layer, params)? {
+    for Group { style, regions } in group_areas(areas, place.0, params)? {
         if style.kind == FillKind::Sparse {
             for region in regions {
-                lines.append(&mut style.fill(&region, layer, params)?.paths);
+                lines.append(&mut style.fill(&region, place, params)?.paths);
             }
         }
     }
@@ -257,18 +263,23 @@ pub(super) fn sparse_lines(
 /// `is_cancelled` is asked now and then, possibly from several threads.
 pub fn make_infill(
     areas: &[Vec<FillArea>],
+    heights: &LayerHeights,
     params: &InfillParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Vec<Infill>>, ToolpathError> {
     params.check()?;
     check_places(areas)?;
 
+    if heights.count() != areas.len() {
+        return Err(ToolpathError::LayersDiffer);
+    }
+
     for_each_layer(areas.len(), |layer| {
         if is_cancelled() {
             return Err(ToolpathError::Cancelled);
         }
 
-        fill_layer(&areas[layer], layer, params)
+        fill_layer(&areas[layer], (layer, heights.top(layer)), params)
     })
 }
 

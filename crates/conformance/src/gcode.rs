@@ -7,7 +7,7 @@ use crabslicer_gcode::{
     Solid, Speeds, Temperatures,
 };
 use crabslicer_geometry::{Point, Region};
-use crabslicer_slicing::find_surfaces;
+use crabslicer_slicing::{LayerHeights, find_surfaces};
 use crabslicer_toolpaths::{
     Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
     WallSequence, find_fill_areas, make_infill, make_walls,
@@ -19,25 +19,34 @@ use crate::{Failure, Layers};
 
 /// A part with its lines.
 pub struct MadePart<'a> {
-    solid: Solid<'a>,
+    layers: &'a [Vec<Region>],
+    heights: LayerHeights,
+    copies: &'a [Point],
     walls: Vec<LayerWalls>,
     infill: Vec<Vec<Infill>>,
 }
 
 impl<'a> MadePart<'a> {
-    pub fn new(layers: &'a [Vec<Region>], part: &'a Part, print: &Print) -> Result<Self, Failure> {
-        let solid = Solid { layers: &layers[part.layers.clone()], copies: &part.copies };
+    pub fn new(
+        layers: &'a [Vec<Region>],
+        heights: LayerHeights,
+        part: &'a Part,
+        print: &Print,
+    ) -> Result<Self, Failure> {
+        let layers = &layers[part.layers.clone()];
         let never = || false;
-        let surfaces = find_surfaces(solid.layers, &print.surfaces, &never)?;
-        let walls = make_walls(solid.layers, &print.walls, &never)?;
-        let areas = find_fill_areas(solid.layers, &surfaces, &walls, &print.infill, &never)?;
-        let infill = make_infill(&areas, &print.infill, &never)?;
+        let surfaces = find_surfaces(layers, &print.surfaces, &never)?;
+        let walls = make_walls(layers, &print.walls, &never)?;
+        let areas = find_fill_areas(layers, &heights, &surfaces, &walls, &print.infill, &never)?;
+        let infill = make_infill(&areas, &heights, &print.infill, &never)?;
 
-        Ok(Self { solid, walls, infill })
+        Ok(Self { layers, heights, copies: &part.copies, walls, infill })
     }
 
     pub fn object(&self) -> Object<'_> {
-        Object { solid: self.solid, walls: &self.walls, infill: &self.infill }
+        let solid = Solid { layers: self.layers, heights: &self.heights, copies: self.copies };
+
+        Object { solid, walls: &self.walls, infill: &self.infill }
     }
 }
 

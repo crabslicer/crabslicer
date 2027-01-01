@@ -6,7 +6,9 @@
 
 use crabslicer_clipper::{FillRule, Operation, clip_to_regions, cut_paths};
 use crabslicer_geometry::{Point, Polygon, Region, path_length};
-use crabslicer_slicing::{ExpansionDirection, ExpansionLines, SurfaceParams, TopExpansion, find_surfaces};
+use crabslicer_slicing::{
+    ExpansionDirection, ExpansionLines, LayerHeights, SurfaceParams, TopExpansion, find_surfaces,
+};
 use crabslicer_toolpaths::{
     FillKind, Flow, InfillParams, LayerWalls, Length, VariableWidth, WallKind, WallParams, find_fill_areas, make_walls,
 };
@@ -106,7 +108,8 @@ fn ledge(layers: &[Vec<Region>], walls: WallParams, distance: f64, direction: Ex
 
     let surfaces = find_surfaces(layers, &surfaces, &|| false).unwrap();
     let mut walls = make_walls(layers, &walls, &|| false).unwrap();
-    let mut areas = find_fill_areas(layers, &surfaces, &walls, &infill, &|| false).unwrap();
+    let heights = LayerHeights::even(0.2, 0.2, layers.len());
+    let mut areas = find_fill_areas(layers, &heights, &surfaces, &walls, &infill, &|| false).unwrap();
     let tops = areas.swap_remove(LEDGE).into_iter().filter(|area| area.kind == FillKind::Top);
 
     Printed { walls: walls.swap_remove(LEDGE), top: tops.map(|area| area.region).collect() }

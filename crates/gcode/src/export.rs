@@ -7,6 +7,7 @@ use std::f64::consts::PI;
 use std::fmt::Write;
 
 use crabslicer_geometry::{Bounds, Point, Region, Scale, path_length, simplify_path};
+use crabslicer_slicing::LayerHeights;
 use crabslicer_toolpaths::{
     Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_round_trip, order_with_least_travel,
 };
@@ -57,6 +58,7 @@ pub struct CustomGcode {
 pub struct Solid<'a> {
     /// The solid regions of each layer, from the lowest up.
     pub layers: &'a [Vec<Region>],
+    pub heights: &'a LayerHeights,
     /// Where the origin of each copy is, counted from [`GcodeParams::position`].
     pub copies: &'a [Point],
 }
@@ -123,13 +125,14 @@ pub fn make_gcode(
     let objects: Vec<Ready> =
         objects.iter().map(|object| Ready::new(object, print, params, is_cancelled)).collect::<Result<_, _>>()?;
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
-    let count = objects.iter().map(|object| object.layers.len()).max().unwrap_or(0);
+    let tops = layer_tops(&solids);
+    let count = tops.len();
 
     let skirt_width = skirt_width(print, params);
     let skirt_flow = Flow::new(skirt_width, print.first_layer_height as f32)?;
     let SkirtLines { loops: skirt, .. } = make_skirt(&solids, &skirt_flow, params, print.scale)?;
 
-    let mut printer = Printer::new(print, params, custom);
+    let mut printer = Printer::new(print.scale, params, custom);
     let start = printer.start();
     let mut texts = Vec::with_capacity(count);
 
@@ -139,10 +142,21 @@ pub fn make_gcode(
         }
 
         let skirt = if number < params.skirt.height as usize { &skirt[..] } else { &[] };
-        texts.push(printer.print_layer(number, &objects, skirt, skirt_width)?);
+        let range = [if number == 0 { 0.0 } else { tops[number - 1] }, tops[number]];
+        texts.push(printer.print_layer(number, range, &objects, skirt, skirt_width)?);
     }
 
     Ok(Gcode { start, layers: texts, end: printer.end() })
+}
+
+/// The top of each layer of a print, in millimetres.
+///
+/// Rounding makes layers of models of different heights end in slightly different places. They are printed where the
+/// first of those models has them.
+pub fn layer_tops(solids: &[Solid]) -> Vec<f64> {
+    let count = solids.iter().map(|solid| solid.heights.count()).max().unwrap_or(0);
+
+    (0..count).filter_map(|layer| solids.iter().find_map(|solid| solid.heights.tops().get(layer))).copied().collect()
 }
 
 /// In millimetres. All skirts are as wide as the lines of the first layer.
@@ -182,7 +196,7 @@ impl<'a> Ready<'a> {
         let &Object { solid, walls, infill } = object;
         let count = solid.layers.len();
 
-        if count != walls.len() || count != infill.len() {
+        if [walls.len(), infill.len(), solid.heights.count()] != [count; 3] {
             return Err(GcodeError::LayersDiffer);
         }
 
@@ -192,8 +206,11 @@ impl<'a> Ready<'a> {
             .map(|layer| LayerInput {
                 islands: &layers[layer].islands,
                 regions: &solid.layers[layer],
-                middle: print.top_of(layer) - 0.5 * print.height_of(layer),
-                height: print.height_of(layer),
+                middle: solid.heights.middle(layer),
+                height: {
+                    let [bottom, top] = solid.heights.range(layer);
+                    top - bottom
+                },
                 width: print.outer_wall_width(layer) as f32,
                 nozzle_diameter: print.nozzle_diameter,
             })
@@ -325,7 +342,6 @@ impl Layer {
 }
 
 struct Printer<'a> {
-    print: &'a InfillParams,
     params: &'a GcodeParams,
     custom: &'a CustomGcode,
     scale: Scale,
@@ -357,15 +373,14 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    fn new(print: &'a InfillParams, params: &'a GcodeParams, custom: &'a CustomGcode) -> Self {
+    fn new(scale: Scale, params: &'a GcodeParams, custom: &'a CustomGcode) -> Self {
         let filament = &params.filament;
 
         Self {
-            print,
             params,
             custom,
-            scale: print.scale,
-            writer: Writer::new(params, print.scale),
+            scale,
+            writer: Writer::new(params, scale),
             cooler: Cooler::new(params),
             origin: Point::default(),
             last: None,
@@ -472,11 +487,12 @@ impl<'a> Printer<'a> {
     fn print_layer(
         &mut self,
         number: usize,
+        range: [f64; 2],
         objects: &[Ready],
         skirt: &[Vec<Point>],
         skirt_width: f32,
     ) -> Result<String, GcodeError> {
-        let top = self.print.top_of(number);
+        let [bottom, top] = range;
 
         self.layer = number;
         self.writer.is_first_layer = number == 0;
@@ -486,8 +502,7 @@ impl<'a> Printer<'a> {
             self.set_up_layer(number);
         }
 
-        self.set_origin(Point::default());
-        self.print_skirt(skirt, skirt_width)?;
+        self.print_skirt(skirt, skirt_width, top - bottom)?;
 
         let position = self.params.position;
         let here: Vec<_> = objects
@@ -632,16 +647,13 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn print_skirt(&mut self, loops: &[Vec<Point>], width: f32) -> Result<(), GcodeError> {
+    fn print_skirt(&mut self, loops: &[Vec<Point>], width: f32, height: f64) -> Result<(), GcodeError> {
         if loops.is_empty() {
             return Ok(());
         }
 
-        let height = if self.layer == 0 {
-            self.print.top_of(0)
-        } else {
-            self.print.top_of(self.layer) - self.print.top_of(self.layer - 1)
-        };
+        // Without a skirt the origin stays at the last copy, which decides how a wipe from there is rounded.
+        self.set_origin(Point::default());
         let flow = Flow::new(width, height as f32)?;
 
         for (number, points) in loops.iter().enumerate() {

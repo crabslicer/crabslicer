@@ -118,7 +118,10 @@ int main(int argc, char **argv)
     }
 
     if (header[4] == 6) {
-        print_gcode(layers, settings, "=== part ===\n");
+        double top = 0.;
+        for (size_t i = 2; i < vertices.size(); i += 3)
+            top = std::max(top, double(vertices[i]));
+        print_gcode(layers, layers_of_model(heights, top), settings, "=== part ===\n");
         return 0;
     }
 

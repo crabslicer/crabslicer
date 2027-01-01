@@ -7,6 +7,7 @@
 mod closest;
 mod facet;
 mod flat;
+mod heights;
 mod loops;
 mod regions;
 mod surfaces;
@@ -19,6 +20,7 @@ use crabslicer_mesh::{Transform, TriangleMesh, face_edge_ids};
 
 use facet::Segment;
 
+pub use heights::LayerHeights;
 pub use regions::{RegionParams, slice_regions};
 pub use surfaces::{
     ExpansionDirection, ExpansionLines, Surface, SurfaceKind, SurfaceParams, TopExpansion, find_surfaces,

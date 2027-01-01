@@ -11,7 +11,7 @@ use crabslicer_clipper::{
     offset_polygons_to_regions, offset_to_regions, offset_twice, trim_to_bounds, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, math};
-use crabslicer_slicing::{Surface, SurfaceKind};
+use crabslicer_slicing::{LayerHeights, Surface, SurfaceKind};
 
 use crate::bridges::bridge_direction;
 use crate::expansion::{Grown, Growth, Seed, find_seeds, grow_seeds, grow_seeds_to_regions, unite_with_grown};
@@ -178,6 +178,7 @@ pub(crate) fn add_shells(
     areas: &mut Vec<FillArea>,
     exposed: &[Exposed],
     layers: &[Vec<Region>],
+    heights: &LayerHeights,
     params: &InfillParams,
 ) -> Result<(), ClipError> {
     let corner = Corner::default();
@@ -195,7 +196,7 @@ pub(crate) fn add_shells(
     if params.top_layers > 0 {
         let is_near = |other: usize| {
             other < layer + params.top_layers as usize
-                || params.top_of(other) - params.top_of(layer) < params.top_thickness - EPSILON
+                || heights.top(other) - heights.top(layer) < params.top_thickness - EPSILON
         };
         let near = (layer + 1..exposed.len()).take_while(|&other| is_near(other)).count();
 
@@ -212,7 +213,7 @@ pub(crate) fn add_shells(
     if params.bottom_layers > 0 {
         let is_near = |other: usize| {
             other + params.bottom_layers as usize > layer
-                || params.bottom_of(layer) - params.bottom_of(other) < params.bottom_thickness - EPSILON
+                || heights.range(layer)[0] - heights.range(other)[0] < params.bottom_thickness - EPSILON
         };
         let near = (0..layer).rev().take_while(|&other| is_near(other)).count();
 

@@ -799,7 +799,7 @@ fn remove_first_crossing(trip: &mut [usize], places: &[Point]) -> bool {
     true
 }
 
-/// Whether two straight lines have a point in common.
+/// Whether two straight lines have a point in common. As in OrcaSlicer, lines that only meet at an end of both do not.
 fn do_cross((a, b): (Point, Point), (c, d): (Point, Point)) -> bool {
     let is_apart = |a: i64, b: i64, c: i64, d: i64| a.max(b) < c.min(d) || c.max(d) < a.min(b);
 
@@ -814,8 +814,13 @@ fn do_cross((a, b): (Point, Point), (c, d): (Point, Point)) -> bool {
         side.signum()
     };
 
-    // Where all are on one line, they overlap, as what they span does.
-    side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0
+    let (of_second, of_first) = ([side(a, b, c), side(a, b, d)], [side(c, d, a), side(c, d, b)]);
+
+    match [of_second, of_first].map(|[from, to]| from * to) {
+        // Where all are on one line, they overlap, as what they span does.
+        [0, 0] => of_second == [0, 0],
+        products => products.iter().all(|&product| product <= 0),
+    }
 }
 
 #[cfg(test)]
@@ -824,6 +829,23 @@ mod tests {
 
     fn points(places: &[(i64, i64)]) -> Vec<Point> {
         places.iter().map(|&(x, y)| Point::new(x * 1_000_000, y * 1_000_000)).collect()
+    }
+
+    #[test]
+    fn lines_that_only_share_an_end_do_not_cross() {
+        let cross = |places: [(i64, i64); 4]| {
+            let [a, b, c, d] = places.map(|(x, y)| Point::new(x, y));
+            do_cross((a, b), (c, d))
+        };
+
+        assert!(cross([(0, 0), (4, 4), (0, 4), (4, 0)]));
+        // An end of one in the middle of the other.
+        assert!(cross([(0, 0), (4, 0), (2, 0), (2, 3)]));
+        assert!(cross([(0, 0), (4, 0), (4, 0), (7, 0)]));
+        assert!(!cross([(0, 0), (4, 0), (4, 0), (4, 3)]));
+        // A line without length, on the other and beside it.
+        assert!(cross([(0, 0), (4, 4), (2, 2), (2, 2)]));
+        assert!(!cross([(0, 0), (4, 4), (2, 1), (2, 1)]));
     }
 
     /// The same numbers each time, but without a pattern.

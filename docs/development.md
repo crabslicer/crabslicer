@@ -72,8 +72,9 @@ the libraries are; only macOS has been tried so far.
   walls of random layers, 5,000 a round.
 - **`profiles`** reads every profile, and fills in the G-code of each printer.
 - **`whole`** makes a print of the model with every printer, each with a quality and a filament that go with it, and
-  compares all of the G-code. Every third print has several objects. `ONLY=Voron` takes only the printers with that in
-  their name, and `EVERY=10` every tenth.
+  compares all of the G-code. The original works out its own layers from the height of the model. Every third print has
+  several objects of different heights. `ONLY=Voron` takes only the printers with that in their name, and `EVERY=10`
+  every tenth.
 - **`times`** follows that G-code for every printer, and then as many random ones as asked for, and compares every move
   with its speed and its time. `ONLY="random 7"` is that one alone.
 

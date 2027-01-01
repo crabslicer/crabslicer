@@ -148,6 +148,9 @@ Some of OrcaSlicer's quirks show in its G-code, and are kept: the height is said
 last island of a layer is the one closest to the corner of the bed, since the place of the wipe tower is taken in the wrong
 unit.
 
+The last digits of a layer's height depend on how high the model is, since OrcaSlicer works each height out from the place
+in the model. They rarely show, as a last digit in a spiral lift. `LayerHeights` adds the layers up in the same way.
+
 The curve through the seams adds up many small numbers, and the last digit depends on how many the processor takes at
 once. The port adds them one after another; the reference is built to do so for that one curve (`reference/spline.cpp`).
 

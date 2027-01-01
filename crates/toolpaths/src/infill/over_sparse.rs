@@ -14,6 +14,7 @@ use crabslicer_clipper::{
     offset_polygons_to_regions, offset_to_regions, offset_twice, trim_to_bounds, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, math, signed_area};
+use crabslicer_slicing::LayerHeights;
 
 use super::fills::{check_places, sparse_lines};
 use super::line_tree::{Line, LineTree};
@@ -52,6 +53,7 @@ struct Job {
 /// All that is known about the layers, before any bridge is laid.
 struct Layers<'a> {
     areas: &'a [Vec<FillArea>],
+    heights: &'a LayerHeights,
     walls: &'a [LayerWalls],
     params: &'a InfillParams,
     /// What bridges are made of, and how far apart its threads are in units.
@@ -62,6 +64,7 @@ struct Layers<'a> {
 /// Replaces solid areas over sparse infill by bridges, and puts solid ones where a bridge above ends.
 pub(super) fn add_bridges(
     areas: Vec<Vec<FillArea>>,
+    heights: &LayerHeights,
     walls: &[LayerWalls],
     params: &InfillParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
@@ -69,7 +72,7 @@ pub(super) fn add_bridges(
     let go_on = || if is_cancelled() { Err(ToolpathError::Cancelled) } else { Ok(()) };
     let thread = params.bridge_flow(true, 1);
     let spacing = thread.scaled_spacing(params.scale) as f64;
-    let layers = Layers { areas: &areas, walls, params, thread, spacing };
+    let layers = Layers { areas: &areas, heights, walls, params, thread, spacing };
 
     let candidates = for_each_layer(areas.len(), |layer| {
         go_on()?;
@@ -196,11 +199,11 @@ impl Layers<'_> {
             let boxes: Vec<Polygon> =
                 job.candidates.iter().map(|candidate| outline_of(bounds_of(&candidate.area).grown(reach))).collect();
             let covered = united(&boxes)?;
-            let top = self.params.top_of(job.layer);
+            let top = self.heights.top(job.layer);
 
             match groups.last_mut() {
                 Some(group)
-                    if group.last().is_some_and(|last| self.params.top_of(last.layer) >= top - height - EPSILON)
+                    if group.last().is_some_and(|last| self.heights.top(last.layer) >= top - height - EPSILON)
                         && !intersection(&covered_before, &covered)?.is_empty() =>
                 {
                     group.push(job);
@@ -216,12 +219,12 @@ impl Layers<'_> {
 
     /// Where there is sparse infill below a layer as deep as `height`.
     fn deep_infill(&self, layer: usize, height: f32) -> Result<Vec<Polygon>, ClipError> {
-        let bottom = self.params.top_of(layer) - f64::from(height * HEIGHT_NEEDED) - EPSILON;
+        let bottom = self.heights.top(layer) - f64::from(height * HEIGHT_NEEDED) - EPSILON;
         let is_full = self.params.sparse_density >= 100.0;
         let (mut sparse, mut others) = (Vec::new(), Vec::new());
 
         for below in (0..layer).rev() {
-            if self.params.top_of(below) < bottom && below + 1 < layer {
+            if self.heights.top(below) < bottom && below + 1 < layer {
                 break;
             }
 
@@ -246,11 +249,11 @@ impl Layers<'_> {
         let areas = &self.areas[layer];
 
         let height = self.thread.height() * HEIGHT_NEEDED;
-        let bottom = params.top_of(layer) - f64::from(height) - EPSILON;
+        let bottom = self.heights.top(layer) - f64::from(height) - EPSILON;
         let filled: Vec<Polygon> = done
             .iter()
             .rev()
-            .take_while(|below| params.top_of(below.layer) >= bottom)
+            .take_while(|below| self.heights.top(below.layer) >= bottom)
             .flat_map(|below| below.candidates.iter().flat_map(|bridge| bridge.area.iter().cloned()))
             .collect();
         let deep = grown(&difference(&self.deep_infill(layer, height)?, &filled)?, spacing * 1.5)?;
@@ -261,7 +264,7 @@ impl Layers<'_> {
         let room = polygons_of(areas, |kind| matches!(kind, FillKind::Sparse | FillKind::Solid));
         let mut room = intersection(&closed(&room, gap)?, &deep)?;
 
-        let below = sparse_lines(&self.areas[layer - 1], layer - 1, params)?;
+        let below = sparse_lines(&self.areas[layer - 1], (layer - 1, self.heights.top(layer - 1)), params)?;
         let anchors = cut_paths(Operation::Intersection, below.iter().map(Vec::as_slice), &grown(&room, -spacing)?)?;
         let deep_inside = grown(&deep, -spacing * 4.5)?;
 

@@ -6,6 +6,7 @@ use crabslicer_gcode::{Flavor, Solid};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
 use crabslicer_slicing::ExpansionDirection;
+use crabslicer_slicing::LayerHeights;
 
 fn example() -> Brand {
     Brand::read_packed("Example", None, include_bytes!("../../../tests/data/profiles.json")).unwrap()
@@ -33,8 +34,12 @@ fn blocks(size: f64, count: usize) -> Vec<Vec<Region>> {
     vec![vec![Region { outline, holes: Vec::new() }]; count]
 }
 
-fn alone(layers: &[Vec<Region>]) -> Solid<'_> {
-    Solid { layers, copies: &[Point { x: 0, y: 0 }] }
+fn heights(layers: &[Vec<Region>]) -> LayerHeights {
+    LayerHeights::even(0.25, 0.2, layers.len())
+}
+
+fn alone<'a>(layers: &'a [Vec<Region>], heights: &'a LayerHeights) -> Solid<'a> {
+    Solid { layers, heights, copies: &[Point { x: 0, y: 0 }] }
 }
 
 #[test]
@@ -79,21 +84,21 @@ fn says_what_it_does_not_do() {
 
 #[test]
 fn layers_are_cut_in_their_middles() {
-    let middles: Vec<f32> = plan().layer_middles(1.0).collect();
+    let middles: Vec<f32> = plan().layer_heights(1.0).middles();
 
     assert_eq!(middles.len(), 5);
     assert!(
         middles.iter().zip([0.125, 0.35, 0.55, 0.75, 0.95]).all(|(middle, expected)| (middle - expected).abs() < 1e-6)
     );
     // Something flat still has a layer.
-    assert_eq!(plan().layer_middles(0.01).count(), 1);
+    assert_eq!(plan().layer_heights(0.01).count(), 1);
 }
 
 #[test]
 fn fills_in_the_printers_own_commands() {
     let plan = plan();
     let layers = blocks(20.0, 3);
-    let facts = plan.facts("block", LocalTime::default(), &[alone(&layers)]).unwrap();
+    let facts = plan.facts("block", LocalTime::default(), &[alone(&layers, &heights(&layers))]).unwrap();
     let custom = plan.custom_gcode(&facts).unwrap();
 
     assert!(custom.start.starts_with("G28\nM190 S60\nM109 S220\n; "));
@@ -108,8 +113,8 @@ fn fills_in_the_printers_own_commands() {
 fn a_print_has_to_fit_the_printer() {
     let check = |plan: &Plan, size: f64, count: usize| {
         let layers = blocks(size, count);
-        let facts = plan.facts("block", LocalTime::default(), &[alone(&layers)]).unwrap();
-        plan.check_place(&facts, &[alone(&layers)]).map_err(|error| error.place)
+        let facts = plan.facts("block", LocalTime::default(), &[alone(&layers, &heights(&layers))]).unwrap();
+        plan.check_place(&facts, &[alone(&layers, &heights(&layers))]).map_err(|error| error.place)
     };
     let mut plan = plan();
 
@@ -144,17 +149,21 @@ fn knows_all_models_of_a_print() {
     let (high, low) = (blocks(20.0, 30), blocks(10.0, 3));
     let at = |x: i64| Point::new(x * 1_000_000, 0);
     let (two, one) = ([at(-40), at(20)], [at(50)]);
-    let solids = [Solid { layers: &high, copies: &two }, Solid { layers: &low, copies: &one }];
+    let (of_high, of_low) = (heights(&high), heights(&low));
+    let solids = [
+        Solid { layers: &high, heights: &of_high, copies: &two },
+        Solid { layers: &low, heights: &of_low, copies: &one },
+    ];
     let facts = plan.facts("block", LocalTime::default(), &solids).unwrap();
 
-    assert_eq!((facts.count, facts.layer_count), (3, 30));
+    assert_eq!((facts.count, facts.layer_count()), (3, 30));
     assert!((facts.first_layer_area - 900.0).abs() < 1e-6);
     // From -50 to 55, on a bed with its middle at 110 and 100.
     assert!((facts.center[0] - 112.5).abs() < 1e-9 && (facts.center[1] - 100.0).abs() < 1e-9);
     assert_eq!(plan.check_place(&facts, &solids), Ok(()));
 
     // One copy beside the bed is too much.
-    let beside = [Solid { layers: &high, copies: &[at(0), at(105)] }];
+    let beside = [Solid { layers: &high, heights: &of_high, copies: &[at(0), at(105)] }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();
     assert_eq!(plan.check_place(&facts, &beside).unwrap_err().place, "printable_area");
 }

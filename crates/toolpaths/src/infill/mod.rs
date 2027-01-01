@@ -18,7 +18,7 @@ mod patterns;
 mod tests;
 
 use crabslicer_geometry::{Region, Scale};
-use crabslicer_slicing::Surface;
+use crabslicer_slicing::{LayerHeights, Surface};
 
 use crate::solid::{Exposed, FillArea, add_shells, grow_exposed, inside_walls};
 use crate::{BridgeLines, Flow, LayerWalls, Length, ToolpathError, for_each_layer};
@@ -279,26 +279,18 @@ impl InfillParams {
     }
 
     /// How high a layer is.
-    pub fn height_of(&self, layer: usize) -> f64 {
+    pub(crate) fn height_of(&self, layer: usize) -> f64 {
         if layer == 0 { self.first_layer_height } else { self.layer_height }
-    }
-
-    /// How high the top of a layer is above the bed.
-    pub fn top_of(&self, layer: usize) -> f64 {
-        self.first_layer_height + layer as f64 * self.layer_height
-    }
-
-    pub(crate) fn bottom_of(&self, layer: usize) -> f64 {
-        self.top_of(layer) - self.height_of(layer)
     }
 }
 
 /// Finds out how each part inside the walls is filled, for every layer from the lowest up.
 ///
-/// `surfaces` are those of the same layers, from [`crabslicer_slicing::find_surfaces`], and `walls` those from
-/// [`crate::make_walls`]. `is_cancelled` is asked now and then, possibly from several threads.
+/// `heights` and `surfaces` are those of the same layers, the latter from [`crabslicer_slicing::find_surfaces`], and
+/// `walls` those from [`crate::make_walls`]. `is_cancelled` is asked now and then, possibly from several threads.
 pub fn find_fill_areas(
     layers: &[Vec<Region>],
+    heights: &LayerHeights,
     surfaces: &[Vec<Surface>],
     walls: &[LayerWalls],
     params: &InfillParams,
@@ -306,7 +298,7 @@ pub fn find_fill_areas(
 ) -> Result<Vec<Vec<FillArea>>, ToolpathError> {
     params.check()?;
 
-    if surfaces.len() != layers.len() || walls.len() != layers.len() {
+    if [heights.count(), surfaces.len(), walls.len()] != [layers.len(); 3] {
         return Err(ToolpathError::LayersDiffer);
     }
 
@@ -323,12 +315,12 @@ pub fn find_fill_areas(
         let mut areas = inside_walls(&surfaces[layer], &walls[layer].infill, params)?;
 
         if layer < has_shells {
-            add_shells(layer, &mut areas, &exposed, layers, params)?;
+            add_shells(layer, &mut areas, &exposed, layers, heights, params)?;
         }
 
         go_on()?;
         Ok(grow_exposed(layer, &areas, params)?)
     })?;
 
-    over_sparse::add_bridges(areas, walls, params, is_cancelled)
+    over_sparse::add_bridges(areas, heights, walls, params, is_cancelled)
 }

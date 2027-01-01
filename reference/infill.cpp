@@ -92,7 +92,8 @@ static InfillPattern pattern(double number)
     return patterns[int(number)];
 }
 
-FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers)
+FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers,
+                              const std::vector<double> &heights)
 {
     WallSettings       settings = read_wall_settings(numbers);
     PrintRegionConfig &region   = settings.region;
@@ -158,11 +159,13 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     print_object.m_shared_regions->all_regions.emplace_back(new PrintRegion(region, 0, 0));
     const PrintRegion &print_region = *print_object.m_shared_regions->all_regions.front();
 
+    double top = 0.;
     for (size_t i = 0; i < layers.size(); ++ i) {
-        first_layer_height = settings.print.initial_layer_print_height.value;
-        double height = i == 0 ? first_layer_height : object.layer_height.value;
-        double top    = first_layer_height + double(i) * object.layer_height.value;
-        Layer *layer  = new Layer(i, &print_object, height, top, top - 0.5 * height);
+        double bottom = top;
+        top = !heights.empty() ? heights.at(2 * i + 1) :
+              bottom + (i == 0 ? settings.print.initial_layer_print_height.value : object.layer_height.value);
+        // As new_layers() does.
+        Layer *layer  = new Layer(i, &print_object, top - bottom, top, 0.5 * (bottom + top));
         Layer *below  = i == 0 ? nullptr : print_object.m_layers.back();
         layer->lslices     = layers[i];
         layer->lower_layer = below;

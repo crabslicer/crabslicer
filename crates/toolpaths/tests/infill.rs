@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crabslicer_clipper::{Corner, FillRule, Operation, clip_to_regions, offset_twice};
 use crabslicer_geometry::{Point, Polygon, Region, path_length};
-use crabslicer_slicing::{Surface, SurfaceParams, find_surfaces};
+use crabslicer_slicing::{LayerHeights, Surface, SurfaceParams, find_surfaces};
 use crabslicer_toolpaths::{
     FillArea, FillKind, Infill, InfillParams, LayerWalls, Length, Pattern, ToolpathError, WallParams, find_fill_areas,
     make_infill, make_walls,
@@ -42,11 +42,15 @@ fn prepare(layers: &[Vec<Region>], params: &InfillParams) -> (Vec<Vec<Surface>>,
 fn areas_of(layers: &[Vec<Region>], params: &InfillParams) -> Vec<Vec<FillArea>> {
     let (surfaces, walls) = prepare(layers, params);
 
-    find_fill_areas(layers, &surfaces, &walls, params, &|| false).unwrap()
+    find_fill_areas(layers, &heights(layers.len()), &surfaces, &walls, params, &|| false).unwrap()
+}
+
+fn heights(count: usize) -> LayerHeights {
+    LayerHeights::even(0.2, 0.2, count)
 }
 
 fn infill_of(layers: &[Vec<Region>], params: &InfillParams) -> Vec<Vec<Infill>> {
-    make_infill(&areas_of(layers, params), params, &|| false).unwrap()
+    make_infill(&areas_of(layers, params), &heights(layers.len()), params, &|| false).unwrap()
 }
 
 fn kinds(layer: &[FillArea]) -> Vec<FillKind> {
@@ -110,7 +114,7 @@ fn a_table_top_is_a_bridge_between_its_legs() {
     let across = bridges[0].bridge_angle.unwrap() % std::f64::consts::PI;
     assert!(across.min(std::f64::consts::PI - across) < 0.01, "{across}");
 
-    let infill = make_infill(&areas, &usual(), &|| false).unwrap();
+    let infill = make_infill(&areas, &heights(areas.len()), &usual(), &|| false).unwrap();
     let bridge = infill[10].iter().find(|infill| infill.kind == FillKind::Bridge).unwrap();
     let longest = bridge.paths.iter().flat_map(|path| path.windows(2)).map(path_length).fold(0.0, f64::max);
     assert!(longest > 20.0 * MM as f64, "{longest}");
@@ -188,7 +192,7 @@ fn lines_use_as_much_plastic_as_the_solid_they_make() {
     let layers = vec![vec![block(0, 0, 30, 30)]; 12];
     let params = usual();
     let areas = areas_of(&layers, &params);
-    let infill = make_infill(&areas, &params, &|| false).unwrap();
+    let infill = make_infill(&areas, &heights(areas.len()), &params, &|| false).unwrap();
 
     for (areas, infill) in areas.iter().zip(&infill) {
         for kind in [FillKind::Top, FillKind::Bottom, FillKind::Solid] {
@@ -229,7 +233,7 @@ fn a_vase_is_empty_above_its_bottom() {
 #[test]
 fn layers_without_anything_are_fine() {
     assert!(areas_of(&[], &usual()).is_empty());
-    assert_eq!(make_infill(&[], &usual(), &|| false).unwrap(), Vec::<Vec<Infill>>::new());
+    assert_eq!(make_infill(&[], &heights(0), &usual(), &|| false).unwrap(), Vec::<Vec<Infill>>::new());
 
     let layers = [vec![block(0, 0, 20, 20)], Vec::new(), vec![block(0, 0, 20, 20)]];
     let areas = areas_of(&layers, &usual());
@@ -246,8 +250,11 @@ fn can_be_cancelled() {
 
     let is_asked = AtomicBool::new(false);
     let cancel = || is_asked.swap(true, Ordering::Relaxed);
-    assert_eq!(find_fill_areas(&layers, &surfaces, &walls, &usual(), &cancel), Err(ToolpathError::Cancelled));
-    assert_eq!(make_infill(&areas, &usual(), &|| true), Err(ToolpathError::Cancelled));
+    assert_eq!(
+        find_fill_areas(&layers, &heights(layers.len()), &surfaces, &walls, &usual(), &cancel),
+        Err(ToolpathError::Cancelled)
+    );
+    assert_eq!(make_infill(&areas, &heights(areas.len()), &usual(), &|| true), Err(ToolpathError::Cancelled));
 }
 
 #[test]
@@ -255,8 +262,9 @@ fn settings_that_make_no_sense_are_errors() {
     let layers = [vec![block(0, 0, 20, 20)]];
     let (surfaces, walls) = prepare(&layers, &usual());
     let error = |params: InfillParams| {
-        let error = find_fill_areas(&layers, &surfaces, &walls, &params, &|| false).unwrap_err();
-        assert_eq!(make_infill(&[], &params, &|| false), Err(error));
+        let error =
+            find_fill_areas(&layers, &heights(layers.len()), &surfaces, &walls, &params, &|| false).unwrap_err();
+        assert_eq!(make_infill(&[], &heights(0), &params, &|| false), Err(error));
         error
     };
 
@@ -273,10 +281,10 @@ fn settings_that_make_no_sense_are_errors() {
     assert_eq!(error(InfillParams { anchor: Length::Millimetres(-1.0), ..usual() }), ToolpathError::OutOfRange);
     assert_eq!(error(InfillParams { layer_height: 3.0, ..usual() }), ToolpathError::LineTooNarrow);
 
-    let missing = find_fill_areas(&layers, &surfaces, &[], &usual(), &|| false);
+    let missing = find_fill_areas(&layers, &heights(layers.len()), &surfaces, &[], &usual(), &|| false);
     assert_eq!(missing, Err(ToolpathError::LayersDiffer));
 
     // Two metres from the origin.
     let far = vec![vec![FillArea { kind: FillKind::Solid, region: block(2000, 0, 20, 20), bridge_angle: None }]];
-    assert_eq!(make_infill(&far, &usual(), &|| false), Err(ToolpathError::OutOfRange));
+    assert_eq!(make_infill(&far, &heights(1), &usual(), &|| false), Err(ToolpathError::OutOfRange));
 }

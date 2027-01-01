@@ -20,7 +20,9 @@ pub struct PrintFacts {
     pub name: String,
     /// How many models are printed, with every copy.
     pub count: usize,
-    pub layer_count: usize,
+    /// The top of each layer, as it is printed.
+    pub layer_tops: Vec<f64>,
+    /// Of the highest model.
     pub height: f64,
     /// The hull around all that the first layer has, also the skirt.
     pub first_layer_outline: Vec<[f64; 2]>,
@@ -30,6 +32,12 @@ pub struct PrintFacts {
     pub first_layer_area: f64,
     /// When this is, for the comments of some printers.
     pub time: LocalTime,
+}
+
+impl PrintFacts {
+    pub fn layer_count(&self) -> usize {
+        self.layer_tops.len()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -165,7 +173,7 @@ impl Placeholders {
         self.set("model_name", &facts.name[..]);
         self.set("plate_name", "");
         self.set("plate_number", "01");
-        self.set("total_layer_count", facts.layer_count as i32);
+        self.set("total_layer_count", facts.layer_count() as i32);
         self.set("max_print_z", facts.height.ceil() as i32);
         self.set("current_object_idx", 0);
 

@@ -26,7 +26,7 @@ use std::fmt;
 use crabslicer_clipper::ClipError;
 use crabslicer_toolpaths::ToolpathError;
 
-pub use export::{CustomGcode, Gcode, Object, Solid, first_layer_outline, make_gcode};
+pub use export::{CustomGcode, Gcode, Object, Solid, first_layer_outline, layer_tops, make_gcode};
 pub use format::general;
 pub use params::{
     Accelerations, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios,
