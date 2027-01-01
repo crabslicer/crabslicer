@@ -254,7 +254,12 @@ pub fn logo(ui: &mut Ui, height: f32) {
 pub fn panel<R>(ui: &mut Ui, look: &Look, name: &str, rect: Rect, margin: Vec2, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.interact(rect, ui.scope_id().with(name), Sense::click_and_drag());
     ui.painter().rect(rect, 9.0, look.panel, Stroke::new(1.0, look.rule), StrokeKind::Inside);
-    ui.scope_builder(UiBuilder::new().id_salt(name).max_rect(rect.shrink2(margin)), |ui| {
+
+    // An id of its own. Otherwise it changes with how much is drawn before, and a button in it loses a click when that
+    // happens between the press and the release.
+    let id = ui.scope_id().with((name, "inside"));
+
+    ui.scope_builder(UiBuilder::new().scope_id(id).max_rect(rect.shrink2(margin)), |ui| {
         ui.set_clip_rect(rect.shrink(1.0));
         add(ui)
     })

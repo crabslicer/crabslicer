@@ -85,7 +85,7 @@ overlap are both printed in full, so there is too much plastic where they meet.
 ## Printers
 
 The desktop app has a third tab, **Printer**, for printers on your network that run Klipper with Moonraker, or OctoPrint.
-So far it shows what they are doing. Sending prints is [on its way](https://github.com/crabslicer/crabslicer/issues/24).
+It sends prints to them, and shows what they are doing.
 
 - **Add** asks for the address, and a key if the printer wants one. Each printer has its own printer profile. **Test**
   there asks the printer who it is, and changes nothing.
@@ -98,6 +98,14 @@ So far it shows what they are doing. Sending prints is [on its way](https://gith
   profile.
 - **The tab** itself tells how far a print is, also from Prepare and Preview, and gets a red dot when a print has failed
   or a printer needs attention.
+- **Print** is in Preview once there is a printer, beside **Save G-code**. It first shows the printer and whether it is
+  ready, the file's name, the time and the filament, and tells when the plate was sliced for another printer profile. A
+  file can also be sent without starting it. An upload can be canceled for as long as it is under way, and is then never
+  started.
+- **Pause, Resume and Cancel print** are beside the printer's name. Canceling asks first. Klipper does these only once it
+  is warm, if it is heating up.
+- **A start without an answer** is never repeated, for that could ruin a print. The app looks at what the printer does,
+  and says so if it can't tell.
 - **Reconnect** reads the key from the keychain again, which the app does not do by itself after a refusal.
 - **The key** is in the system's keychain, and the rest is with the app's other settings. On Linux that takes a program
   such as GNOME Keyring or KWallet. Without one, only printers without a key can be added.

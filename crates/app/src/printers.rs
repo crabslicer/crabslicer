@@ -164,6 +164,15 @@ pub enum Key {
     Typed(String),
 }
 
+/// To a printer that is followed.
+#[derive(Clone)]
+pub struct Line {
+    pub calls: blocking::Printer,
+
+    /// The same printer. An upload can only be canceled without waiting for it.
+    pub uploads: crabprint::Printer,
+}
+
 /// All it takes to talk to a printer.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Way {
@@ -179,20 +188,33 @@ impl Way {
         Self { kind: machine.kind, address: machine.address.clone(), key }
     }
 
-    /// Sends nothing yet, but fails when the address or the key can't be right.
-    pub fn open(&self, keys: &dyn Keys) -> Result<blocking::Printer, String> {
+    fn connection(&self, keys: &dyn Keys) -> Result<Connection, String> {
         let connection = match self.kind {
             Kind::Moonraker => Connection::moonraker(&self.address),
             Kind::OctoPrint => Connection::octoprint(&self.address),
         };
 
-        let connection = match &self.key {
+        Ok(match &self.key {
             Key::None => connection,
             Key::Kept(id) => connection.key(keys.get(id)?),
             Key::Typed(key) => connection.key(key),
-        };
+        })
+    }
 
-        blocking::Printer::new(connection).map_err(|error| sentence(&error.to_string()))
+    /// Sends nothing yet, but fails when the address or the key can't be right.
+    pub fn open(&self, keys: &dyn Keys) -> Result<blocking::Printer, String> {
+        blocking::Printer::new(self.connection(keys)?).map_err(|error| sentence(&error.to_string()))
+    }
+
+    /// The same for all there is to do, which reads the key only once.
+    pub fn line(&self, keys: &dyn Keys) -> Result<Line, String> {
+        let connection = self.connection(keys)?;
+        let in_words = |error: crabprint::Error| sentence(&error.to_string());
+
+        Ok(Line {
+            calls: blocking::Printer::new(connection.clone()).map_err(in_words)?,
+            uploads: crabprint::Printer::new(connection).map_err(in_words)?,
+        })
     }
 
     /// Asks the printer who it is.
@@ -312,11 +334,31 @@ pub mod tests {
 
         /// How often it was asked for its status.
         pub asked: usize,
+
+        /// What it was told to do, in order.
+        pub commands: Vec<String>,
+
+        /// It takes its time to read a file.
+        pub is_slow: bool,
+
+        /// It goes away when it is to start a print, and may do it all the same.
+        pub is_silent: bool,
+        pub starts_anyway: bool,
     }
 
     impl Default for Stand {
         fn default() -> Self {
-            Self { state: "standby", progress: 0.0, nozzle: 21.5, is_broken: false, asked: 0 }
+            Self {
+                state: "standby",
+                progress: 0.0,
+                nozzle: 21.5,
+                is_broken: false,
+                asked: 0,
+                commands: Vec::new(),
+                is_slow: false,
+                is_silent: false,
+                starts_anyway: false,
+            }
         }
     }
 
@@ -338,6 +380,24 @@ pub mod tests {
         }
     }
 
+    impl Stand {
+        /// Does what it is told. Gives whether it answers.
+        fn obey(&mut self, command: &str) -> bool {
+            self.commands.push(command.into());
+            let is_silent = self.is_silent && command == "start";
+
+            self.state = match command {
+                "start" if is_silent && !self.starts_anyway => self.state,
+                "start" | "resume" => "printing",
+                "pause" => "paused",
+                "cancel" => "cancelled",
+                _ => self.state,
+            };
+
+            !is_silent
+        }
+    }
+
     /// Answers as an idle Moonraker does, for as long as the test runs. Gives its address.
     pub fn moonraker(key: &'static str) -> String {
         stand(key).0
@@ -356,15 +416,32 @@ pub mod tests {
 
                 // With what comes after the headers, or the answer may be lost.
                 while !is_whole(&asked) {
+                    if shared.lock().unwrap().is_slow && asked.starts_with(b"POST /server/files/upload") {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+
                     match stream.read(&mut piece) {
                         Ok(size) if size > 0 => asked.extend_from_slice(&piece[..size]),
                         _ => break,
                     }
                 }
 
+                // Who sent it is gone.
+                if !is_whole(&asked) {
+                    continue;
+                }
+
                 let asked = String::from_utf8_lossy(&asked).to_lowercase();
                 let may = key.is_empty() || asked.contains(&format!("x-api-key: {key}\r\n"));
                 let mut stand = shared.lock().unwrap();
+
+                let command = asked.strip_prefix("post /printer/print/").and_then(|rest| rest.split(' ').next());
+
+                if let Some(command) = command.filter(|_| may)
+                    && !stand.obey(command)
+                {
+                    continue;
+                }
 
                 let (status, body) = match may {
                     false => ("401 Unauthorized", r#"{"error": {"code": 401, "message": "Unauthorized"}}"#.into()),
@@ -376,6 +453,10 @@ pub mod tests {
                     true if asked.starts_with("post /printer/objects/query") => {
                         stand.asked += 1;
                         ("200 OK", stand.status())
+                    }
+                    true if asked.starts_with("post /server/files/upload") => {
+                        stand.obey("upload");
+                        ("201 Created", r#"{"result": {"item": {"path": "crab.gcode", "root": "gcodes"}}}"#.into())
                     }
                     true => ("200 OK", r#"{"result": {"state": "ready", "hostname": "voron"}}"#.into()),
                 };
@@ -391,11 +472,11 @@ pub mod tests {
     }
 
     fn is_whole(asked: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(asked).to_lowercase();
-        let Some((headers, body)) = text.split_once("\r\n\r\n") else { return false };
+        let Some(end) = asked.windows(4).position(|four| four == b"\r\n\r\n") else { return false };
+        let headers = String::from_utf8_lossy(&asked[..end]).to_lowercase();
         let length = headers.lines().find_map(|line| line.strip_prefix("content-length: ")?.parse().ok());
 
-        body.len() >= length.unwrap_or(0)
+        asked.len() - end - 4 >= length.unwrap_or(0)
     }
 
     pub fn machine() -> Machine {

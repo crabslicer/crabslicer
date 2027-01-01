@@ -35,6 +35,7 @@ crabslicer-gcode = { workspace = true, features = ["parallel"] }
 crabslicer-slicing = { workspace = true, features = ["parallel"] }
 crabslicer-toolpaths = { workspace = true, features = ["parallel"] }
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "async-io", "async-secret-service", "crypto-rust", "windows-native"] }
+tokio = { version = "1.55", default-features = false, features = ["macros", "rt", "sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The same version as the wasm-bindgen command, which build-web.sh checks.

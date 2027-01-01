@@ -22,6 +22,8 @@ mod printers;
 mod printers_tab;
 mod reader;
 mod rings;
+#[cfg(not(target_arch = "wasm32"))]
+mod send;
 mod settings;
 mod task;
 mod theme;
