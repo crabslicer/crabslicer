@@ -27,6 +27,8 @@ mod send;
 mod settings;
 mod task;
 mod theme;
+#[cfg(not(target_arch = "wasm32"))]
+mod update;
 
 pub use choice::{Choice, Profiles};
 pub use job::{Model, Object, Sliced, slice};

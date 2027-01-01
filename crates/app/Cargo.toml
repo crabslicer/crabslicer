@@ -42,6 +42,7 @@ crabslicer-slicing = { workspace = true, features = ["parallel"] }
 crabslicer-toolpaths = { workspace = true, features = ["parallel"] }
 flate2 = "1.2"
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "async-io", "async-secret-service", "crypto-rust", "windows-native"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tokio = { version = "1.55", default-features = false, features = ["macros", "rt", "sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

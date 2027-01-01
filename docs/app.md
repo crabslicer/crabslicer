@@ -114,6 +114,18 @@ It sends prints to them, and shows what they are doing.
 [CrabPrint](https://github.com/crabslicer/crabprint) talks to the printers. The browser app has no such tab: a page on
 https can't reach most printers, which have only http.
 
+## New versions
+
+The packages of the desktop app ask GitHub for the latest release when they start, and once a day while they are open.
+When there is a newer one, a button in the bar at the top says so. It opens a window with the download for the same kind
+of package, and with **Remind me later**, for three days, and **Skip this version**. Nothing is installed by itself.
+
+- GitHub sees the address of the computer, as with any visit. The app tells it neither its version nor anything else.
+- **About** has a switch for it, and **Look now**, which also works when it is off.
+- A build of your own does not ask. With `CRABSLICER_UPDATES` set to an address that answers as
+  `https://api.github.com/repos/crabslicer/crabslicer/releases/latest` does, it asks there, which is for trying it out.
+- The browser app does not ask either, as it is always the newest.
+
 ## Simulation
 
 **Simulation** in Preview plays the G-code move by move, at 1, 5, 20 or 100 times the speed of the printer. Without it,

@@ -9,8 +9,8 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer CrabSlicer is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <Icon Id="CrabSlicer.exe" SourceFile="$(Folder)/CrabSlicer.exe" />
-    <Property Id="ARPPRODUCTICON" Value="CrabSlicer.exe" />
+    <Icon Id="CrabSlicer.ico" SourceFile="$(Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="CrabSlicer.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://crabslicer.org/" />
 
     <StandardDirectory Id="ProgramFiles64Folder">

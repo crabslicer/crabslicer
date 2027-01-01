@@ -31,6 +31,8 @@ use crate::send::Parcel;
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::update::Updates;
 
 /// Between panels, and around them.
 const GAP: f32 = 8.0;
@@ -56,6 +58,10 @@ const REMEMBERED: &str = "profiles";
 /// The same for the printers.
 #[cfg(not(target_arch = "wasm32"))]
 const PRINTERS: &str = "printers";
+
+/// And for what was chosen about new versions.
+#[cfg(not(target_arch = "wasm32"))]
+const UPDATES: &str = "updates";
 
 const BOX: Icon = &[
     &[[12.0, 3.0], [20.0, 7.5], [20.0, 16.5], [12.0, 21.0], [4.0, 16.5], [4.0, 7.5], [12.0, 3.0]],
@@ -381,6 +387,8 @@ pub struct App {
 
     #[cfg(not(target_arch = "wasm32"))]
     printers: Printers,
+    #[cfg(not(target_arch = "wasm32"))]
+    updates: Updates,
 }
 
 /// Of the buttons to look from a side.
@@ -525,6 +533,8 @@ impl App {
             printers: Printers::new(
                 &context.storage.and_then(|storage| storage.get_string(PRINTERS)).unwrap_or_default(),
             ),
+            #[cfg(not(target_arch = "wasm32"))]
+            updates: Updates::new(&context.storage.and_then(|storage| storage.get_string(UPDATES)).unwrap_or_default()),
         })
     }
 
@@ -1335,6 +1345,9 @@ impl App {
                     if ui.button("Help").on_hover_text("Mouse and keyboard (F1)").clicked() {
                         self.shows_help ^= true;
                     }
+
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.updates.show_notice(ui, look);
                 });
             });
         });
@@ -2510,6 +2523,12 @@ impl App {
                 );
 
                 ui.hyperlink_to("Get the source", "https://github.com/crabslicer/crabslicer");
+
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    ui.add_space(6.0);
+                    self.updates.show_settings(ui);
+                }
             });
     }
 
@@ -2544,7 +2563,11 @@ impl eframe::App for App {
         self.receive(&context);
 
         #[cfg(not(target_arch = "wasm32"))]
-        self.printers.follow(&context);
+        {
+            self.printers.follow(&context);
+            self.updates.follow(&context);
+            self.updates.show_window(&context, look);
+        }
 
         self.use_playback_keys(&context);
         self.play(&context);
@@ -2638,6 +2661,9 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        #[cfg(not(target_arch = "wasm32"))]
+        storage.set_string(UPDATES, self.updates.kept());
+
         // Not before the profiles of the last time are open.
         if self.arriving.is_none() {
             let Choice { printer, process, filament } = &self.choice;
