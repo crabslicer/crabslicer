@@ -47,8 +47,23 @@ li + li { margin-top: 8px; }
 .opening h1 { margin-bottom: 28px; }
 .opening .lead { margin-bottom: 28px; }
 
+/* The crab that slices, behind the text and standing on the section below */
+.scene { position: relative; isolation: isolate; }
+.scene canvas { position: absolute; z-index: -1; top: 0; left: 0; pointer-events: none; }
+.scene { padding-bottom: 0; }
+#ground { margin-top: 72px; }
+.plain { padding: 4px 0; border: 0; background: none; color: #a93712; font: inherit; text-decoration: underline; cursor: pointer; }
+.plain:hover { color: #7d2608; }
+
+/* Below this width there is no room beside the buttons. */
+@media (max-width: 1150px) {
+  #ground { margin-top: clamp(170px, 42vw, 270px); }
+}
+
 /* The print to drag through */
-.print { margin: 56px 0 14px; overflow: hidden; border-radius: 14px; background: #262b35; color: #e6e9ef; }
+.demo .wrap { padding-block: 56px 88px; }
+.demo .row { align-items: start; }
+.print { margin: 36px 0 0; overflow: hidden; border-radius: 14px; background: #262b35; color: #e6e9ef; }
 .print img { width: 100%; height: clamp(340px, 54vw, 668px); object-fit: cover; object-position: 35% 50%; }
 .print figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 16px 24px; border-top: 1px solid #404857; }
 .print figcaption[hidden] { display: none; }

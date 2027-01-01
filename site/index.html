@@ -28,7 +28,8 @@
     </header>
 
     <main>
-      <section class="wrap opening">
+      <section class="wrap opening scene">
+        <canvas id="crab" aria-hidden="true"></canvas>
         <h1>A slicer in a browser tab.</h1>
         <p class="lead">Drop in a model and save the G&#8209;code, with OrcaSlicer’s slicing engine, ported to Rust. There is nothing to install, and your model never leaves your computer.</p>
         <div class="actions">
@@ -36,16 +37,30 @@
           <a href="download/">Desktop app: downloads coming soon</a>
         </div>
 
-        <!-- The pictures are of the app, with the sample and the printer that it starts with. -->
-        <figure class="print" id="print">
-          <img src="images/layer-082.jpg" width="1776" height="1030" alt="A crab in CrabSlicer, printed halfway, with the time and filament of each type of line">
-          <figcaption hidden>
-            <label for="layer">Drag through the print</label>
-            <input id="layer" type="range" min="0" max="10" value="5">
-            <output for="layer">Layer 82 of 144</output>
-          </figcaption>
-        </figure>
-        <p class="small">A real slice from the app: 135,621 lines in 0.9 seconds.</p>
+        <!-- What the crab stands on: the top edge of the next section. -->
+        <div id="ground"></div>
+      </section>
+
+      <section class="grey demo" id="demo">
+        <div class="wrap">
+          <div class="row">
+            <div>
+              <h2>Look inside a slice.</h2>
+              <p>A small demo, with pictures from the app. Drag the slider to go through the layers of its sample crab: 135,621 lines of G&#8209;code, sliced in 0.9 seconds.</p>
+            </div>
+            <button class="plain small" id="crab-pause" type="button" hidden>Pause the crab</button>
+          </div>
+
+          <!-- The pictures are of the app, with the sample and the printer that it starts with. -->
+          <figure class="print" id="print">
+            <img src="images/layer-082.jpg" width="1776" height="1030" alt="A crab in CrabSlicer, printed halfway, with the time and filament of each type of line">
+            <figcaption hidden>
+              <label for="layer">Drag through the print</label>
+              <input id="layer" type="range" min="0" max="10" value="5">
+              <output for="layer">Layer 82 of 144</output>
+            </figcaption>
+          </figure>
+        </div>
       </section>
 
       <section class="dark" id="proof">
@@ -210,5 +225,6 @@ let gcode = make_gcode(
       // A browser may bring back where the slider was.
       show();
     </script>
+    <script type="module" src="./crab.js"></script>
   </body>
 </html>
