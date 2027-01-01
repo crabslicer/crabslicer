@@ -101,14 +101,14 @@ thead { border-bottom: 2px solid #1f2530; }
 .code i { font-style: normal; color: #a9b1c0; }
 .dark .code { background: #12151b; }
 
-/* The systems on the download page */
+/* The systems on the desktop page */
 .soon { margin-bottom: 28px; }
 .systems { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; margin-bottom: 20px; }
 .systems > div { padding: 28px; border-radius: 14px; background: #dde2ea; }
 .systems .works { background: #fff; }
 .systems h2 { margin-bottom: 8px; font-size: 26px; letter-spacing: 0; }
 
-/* The pictures of the app to click through, on the download page */
+/* The pictures of the app to click through, on the desktop page */
 .tour { min-width: 0; margin: 56px 0 0; padding: 0; border: 0; }
 .tour legend { margin-bottom: 16px; padding: 0; font-size: 26px; font-weight: 800; }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
