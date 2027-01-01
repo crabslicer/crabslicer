@@ -13,6 +13,7 @@
 
   <p>
     <a href="https://crabslicer.org/app/"><strong>Try it in your browser</strong></a> ·
+    <a href="https://crabslicer.org/desktop/"><strong>Download</strong></a> ·
     <a href="#where-it-stands"><strong>Status</strong></a> ·
     <a href="docs/porting.md"><strong>How it is ported</strong></a> ·
     <a href="docs/development.md"><strong>Development</strong></a>
@@ -47,6 +48,9 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 [Open the app](https://crabslicer.org/app/), drop in an STL or OBJ file, choose your printer, slice, scroll
 through the layers or play the print move by move, and save the G-code.
+
+[Download it](https://crabslicer.org/desktop/) for macOS, Windows or Linux to slice with all of your processor, and to
+print on printers that run Klipper or OctoPrint. The downloads are not signed yet, so your system asks you to allow it.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
@@ -133,7 +137,9 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))
 - [ ] Multi-material ([#11](https://github.com/crabslicer/crabslicer/issues/11))
 - [ ] MCP server ([#13](https://github.com/crabslicer/crabslicer/issues/13)) and slicing service ([#14](https://github.com/crabslicer/crabslicer/issues/14)), [as planned here](docs/service.md), on one crate for the whole job ([#12](https://github.com/crabslicer/crabslicer/issues/12))
-- [ ] Ready-made downloads of the desktop app ([#19](https://github.com/crabslicer/crabslicer/issues/19)), and crates on crates.io ([#20](https://github.com/crabslicer/crabslicer/issues/20))
+- [x] [Downloads of the desktop app](https://crabslicer.org/desktop/) for macOS, Windows and Linux
+- [ ] Downloads that are signed, and tried by people on Windows and Linux
+- [ ] Crates on crates.io ([#20](https://github.com/crabslicer/crabslicer/issues/20))
 
 Resin printing, CAD tools and Bambu Lab's closed networking plugin are not planned for now.
 
