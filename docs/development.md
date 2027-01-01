@@ -94,14 +94,16 @@ The original is built with small changes, so that exact ties, and rounding on AR
 ## See what a new OrcaSlicer changes
 
 For a later version, such as 2.6.0, this tells what changed since the version that the port is of, in what is ported:
-functions, settings, tests and profiles. It is the first step of [following a new release](https://github.com/crabslicer/crabslicer/issues/21).
+functions, settings, tests and profiles. It is the first step of [moving to a new release](upgrading.md).
 
 ```sh
 ./reference/changes.py v2.6.0 > target/changes.md
 ./reference/changes.py v2.6.0 --diff make_expolygons
 ```
 
-That says what the code is like. To see what it does, build the reference of both versions, each in a folder of its own, and compare them with each other. For each case it counts the layers that are identical, in another order, the same shape with other points on straight lines, the same but for rounding, and different:
+That says what the code is like. To see what it does, build the reference of both versions, each in a folder of its own,
+and compare them with each other. For each case it counts the layers that are identical, in another order, the same shape
+with other points on straight lines, the same but for rounding, and different:
 
 ```sh
 cargo run --release -p crabslicer-conformance -- versions old/build/slice_mesh new/build/slice_mesh tests/data/*.obj

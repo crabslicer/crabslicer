@@ -4,12 +4,11 @@
 set -eu
 cd "$(dirname "$0")"
 
-VERSION=v2.5.5
-COMMIT=3c88cf761ea11187b6b7fb48b2e0dd85ddf8a49a
+. ./version.sh
 SOURCE=${ORCA_SOURCE:-src}
 
 if [ ! -d "$SOURCE" ]; then
-    git -c advice.detachedHead=false clone -q --depth 1 --branch "$VERSION" --filter=blob:none --sparse \
+    git -c advice.detachedHead=false clone -q --depth 1 --branch "v$VERSION" --filter=blob:none --sparse \
         https://github.com/OrcaSlicer/OrcaSlicer.git "$SOURCE"
     git -C "$SOURCE" sparse-checkout set src/libslic3r deps_src resources/profiles
 fi

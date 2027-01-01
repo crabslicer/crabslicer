@@ -9,20 +9,23 @@ SOURCE=${ORCA_SOURCE:-src}
 DEPS=${DEPS_PREFIX:-/opt/homebrew}
 
 sh source.sh
+./fits.sh
+. ./version.sh
+. ./files.sh
 
 mkdir -p build
 copy() { # From standard input to a file, if that is not the same already.
     cat > "$1.new"
     cmp -s "$1.new" "$1" || cp "$1.new" "$1"
 }
-cat > build/libslic3r_version.h <<'H'
+cat > build/libslic3r_version.h <<H
 #pragma once
 #define SLIC3R_APP_NAME "reference"
 #define SLIC3R_APP_KEY "reference"
-#define SLIC3R_VERSION "2.5.5"
-#define SoftFever_VERSION "2.5.5"
+#define SLIC3R_VERSION "$VERSION"
+#define SoftFever_VERSION "$VERSION"
 #define SLIC3R_BUILD_ID "reference"
-#define GIT_COMMIT_HASH "3c88cf7"
+#define GIT_COMMIT_HASH "${COMMIT:0:7}"
 #define BBL_INTERNAL_TESTING 0
 #define ORCA_CHECK_GCODE_PLACEHOLDERS 0
 H
@@ -45,16 +48,7 @@ FLAGS+=(-include no_step.hpp -include sstream)
 
 FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
 
-for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils ClipperZUtils Surface \
-    SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
-    BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
-    PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder Slicing PlaceholderParser \
-    GCode/AdaptivePAProcessor GCode/AdaptivePAInterpolator GCode/PchipInterpolatorHelper GCode/GCodeProcessor GCode/ToolOrdering GCodeReader GCode/SeamContour GCode/PreciseSeam LocalesUtils \
-    MultiNozzleUtils IMEXHelpers GCode/WipePathHelpers GCode/MachineKinematics GCode/OrderingStrategies Fill/FillCornerSmoothing \
-    BeltTransform GCode/MachineFrameTransform GCode/ElegooGCodeProcessorHelper InstanceLock PresetCacheFormat FilamentMixer Fill/AdaptiveInfillField GCode/ExclusionVolumePathCheck \
-    Preset PresetBundle AppConfig Geometry/Voronoi Geometry/VoronoiUtils Arachne/SkeletalTrapezoidationGraph Arachne/WallToolPaths \
-    Arachne/BeadingStrategy/{BeadingStrategy,BeadingStrategyFactory,DistributedBeadingStrategy,LimitedBeadingStrategy} \
-    Arachne/BeadingStrategy/{OuterWallInset,Redistribute,Widening}BeadingStrategy Arachne/utils/{ExtrusionLine,PolylineStitcher,SquareGrid}; do
+for name in "${PLAIN[@]}"; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
 done
 
@@ -66,8 +60,7 @@ SORT=std::stable_sort
 KEPT='ipRectilinear|ipAlignedRectilinear|ipCrossHatch|ipMonotonic|ipGrid|ipTriangles|ipStars|ipCubic|ipMonotonicLine'
 PATTERNS="/case ($KEPT):/!s/return new Fill[A-Za-z0-9:]+\\(\\);/return new FillRectilinear();/"
 
-for name in TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/RegionExpansion Fill/Fill Fill/FillBase \
-    Fill/FillRectilinear ShortestPath GCode GCode/CoolingBuffer GCode/SeamPlacer Arachne/SkeletalTrapezoidation; do
+for name in "${CHANGED[@]}"; do
     mkdir -p "build/$(dirname "$name")"
     file="$SOURCE/src/libslic3r/$name.cpp"
     case "$name" in

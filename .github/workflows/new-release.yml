@@ -1,0 +1,25 @@
+# Once a week, looks whether OrcaSlicer has a new stable release, and opens an issue with what changed. See
+# docs/upgrading.md.
+name: Look for a new OrcaSlicer
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: ./reference/new-release.sh --open
+        env:
+          GH_TOKEN: ${{ github.token }}

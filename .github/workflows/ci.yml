@@ -22,6 +22,9 @@ jobs:
         with:
           persist-credentials: false
 
+      # The version of OrcaSlicer is told in several places.
+      - run: ./reference/version.py
+
       - run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
           rustup default stable
