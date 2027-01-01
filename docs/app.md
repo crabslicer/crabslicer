@@ -6,9 +6,9 @@ with OrcaSlicer's profiles, shows the lines layer by layer, and saves the G-code
 
 ## Profiles
 
-The brand, printer, process and filament are chosen among OrcaSlicer's own, without those of Bambu Lab. The app loads one
-brand at a time, and remembers the choice. A setting that is changed gets a dot, and choosing another process undoes the
-changes. What the engine does not do as the profile asks is listed below the settings.
+The brand, printer, process and filament are chosen among OrcaSlicer's own, without those of Bambu Lab. Each list can be
+searched. The app loads one brand at a time, and remembers the choice. A setting that is changed gets a dot, and choosing
+another process undoes the changes. What the engine does not do as the profile asks is listed below the settings.
 
 Without OrcaSlicer's profiles, which are not in this repository, the desktop app has three generic Marlin printers.
 

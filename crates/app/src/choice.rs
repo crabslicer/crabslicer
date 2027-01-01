@@ -113,6 +113,12 @@ pub fn in_words(error: ProfileError) -> String {
     error.problem
 }
 
+/// Whether all the words searched for are in the name, in any order.
+pub fn matches(name: &str, search: &str) -> bool {
+    let name = name.to_lowercase();
+    search.to_lowercase().split_whitespace().all(|word| name.contains(word))
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -171,5 +177,13 @@ pub mod tests {
     fn settings_survive_as_text() {
         let settings = example().plan.unwrap().settings;
         assert_eq!(crabslicer_profiles::Settings::from_texts(&settings.to_texts()), settings);
+    }
+
+    #[test]
+    fn a_name_is_found_by_some_of_its_words() {
+        let name = "Creality Ender-3 V2 0.4 nozzle";
+
+        assert!(["", " ", "ender", "0.4 ENDER", "v2 creal"].iter().all(|search| matches(name, search)));
+        assert!(!matches(name, "ender 0.6"));
     }
 }

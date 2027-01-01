@@ -13,7 +13,7 @@ use eframe::egui::{
 use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
 
-use crate::choice::{Choice, Choices, Profiles};
+use crate::choice::{self, Choice, Choices, Profiles};
 use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
 use crate::place::{self, Placement};
@@ -188,6 +188,8 @@ pub struct App {
     grabbed: Option<Grabbed>,
     tab: Tab,
     search: String,
+    /// Which list of profiles is open, and what is searched for in it.
+    list: Option<(&'static str, String)>,
     layer: usize,
     /// When the layer shown last changed.
     playing: Option<Instant>,
@@ -242,6 +244,7 @@ impl App {
             grabbed: None,
             tab: Tab::Strength,
             search: String::new(),
+            list: None,
             layer: 0,
             playing: None,
             colors_speed: false,
@@ -778,33 +781,10 @@ impl App {
 
     /// The brand, and what it has. Something else may have to go with a new choice.
     fn show_profiles(&mut self, ui: &mut Ui, look: &Look) {
-        let choose = |ui: &mut Ui, kind: &str, chosen: &str, names: &[String]| -> Option<usize> {
-            ui.horizontal(|ui| {
-                let (place, _) = ui.allocate_exact_size(vec2(56.0, 28.0), Sense::hover());
-                let font = TextStyle::Body.resolve(ui.style());
-                ui.painter().text(place.left_center(), Align2::LEFT_CENTER, kind, font, look.dim);
-
-                let mut clicked = None;
-                let list = ComboBox::from_id_salt(kind).width(ui.available_width()).height(420.0).truncate();
-
-                list.selected_text(chosen).show_ui(ui, |ui| {
-                    for (index, name) in names.iter().enumerate() {
-                        let is_chosen = name == chosen;
-
-                        if ui.selectable_label(is_chosen, name).clicked() && !is_chosen {
-                            clicked = Some(index);
-                        }
-                    }
-                });
-                clicked
-            })
-            .inner
-        };
-
         let brands: Vec<String> = self.brands.iter().map(|brand| brand.1.clone()).collect();
         let brand = self.brands.iter().find(|brand| brand.0 == self.brand).map_or("", |brand| &brand.1);
 
-        if let Some(index) = choose(ui, "Brand", brand, &brands) {
+        if let Some(index) = show_list(ui, look, &mut self.list, "Brand", brand, &brands) {
             self.brand = self.brands[index].0.clone();
             self.load(ui.ctx(), self.brand.clone());
         }
@@ -817,7 +797,7 @@ impl App {
             ("Process", processes, &mut wanted.process),
             ("Filament", filaments, &mut wanted.filament),
         ] {
-            if let Some(index) = choose(ui, kind, chosen, names) {
+            if let Some(index) = show_list(ui, look, &mut self.list, kind, chosen, names) {
                 *chosen = names[index].clone();
             }
         }
@@ -1258,6 +1238,82 @@ fn speeds(speeds: &crabslicer_gcode::Speeds) -> [f64; LineKind::ALL.len()] {
         LineKind::Top => speeds.top,
         LineKind::Bridge => speeds.bridge,
     })
+}
+
+/// A list to search in. Gives the number of the name that was chosen, if it is another one.
+fn show_list(
+    ui: &mut Ui,
+    look: &Look,
+    open: &mut Option<(&'static str, String)>,
+    kind: &'static str,
+    chosen: &str,
+    names: &[String],
+) -> Option<usize> {
+    ui.horizontal(|ui| {
+        let (place, _) = ui.allocate_exact_size(vec2(56.0, 28.0), Sense::hover());
+        let font = TextStyle::Body.resolve(ui.style());
+        ui.painter().text(place.left_center(), Align2::LEFT_CENTER, kind, font, look.dim);
+
+        let list = ComboBox::from_id_salt(kind)
+            .width(ui.available_width())
+            .height(480.0)
+            .truncate()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .selected_text(chosen);
+        let shown = list.show_ui(ui, |ui| {
+            let was_open = open.as_ref().is_some_and(|list| list.0 == kind);
+
+            if !was_open {
+                *open = Some((kind, String::new()));
+            }
+
+            let (_, search) = open.as_mut()?;
+            let field = ui.add(TextEdit::singleline(search).hint_text("Search").desired_width(f32::INFINITY));
+
+            if !was_open {
+                field.request_focus();
+            }
+
+            let mut found = names.iter().enumerate().filter(|(_, name)| choice::matches(name, search)).peekable();
+            // Enter takes the first.
+            let mut clicked = (field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)))
+                .then(|| found.peek().map(|found| found.0))
+                .flatten();
+
+            if found.peek().is_none() {
+                ui.label(RichText::new("Nothing has that name.").color(look.dim));
+            }
+
+            // What is found is shown from the top, wherever the list was before.
+            ScrollArea::vertical().id_salt(&*search).max_height(400.0).show(ui, |ui| {
+                for (index, name) in found {
+                    let is_chosen = name == chosen;
+                    let label = ui.selectable_label(is_chosen, name);
+
+                    if is_chosen && !was_open {
+                        label.scroll_to_me(Some(Align::Center));
+                    }
+
+                    if label.clicked() {
+                        clicked = Some(index);
+                    }
+                }
+            });
+
+            if clicked.is_some() {
+                ui.close();
+            }
+
+            clicked
+        });
+
+        if shown.inner.is_none() && open.as_ref().is_some_and(|list| list.0 == kind) {
+            *open = None;
+        }
+
+        shown.inner.flatten().filter(|&index| names[index] != chosen)
+    })
+    .inner
 }
 
 fn show_row(ui: &mut Ui, look: &Look, row: &Row, profile: &Settings, changes: &mut Changes) {
