@@ -5,8 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 . packaging/common.sh
 
-TARGET=x86_64-unknown-linux-gnu
-NAME=crabslicer-$VERSION-linux-x86_64.AppImage
+NAME=crabslicer-linux-x86_64.AppImage
 APP=$WORK/CrabSlicer.AppDir
 TOOLS=target/packaging-tools
 

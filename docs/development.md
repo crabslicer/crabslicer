@@ -61,21 +61,23 @@ in the program, and the licences of everything in it are beside it.
 | `packaging/windows.sh` | An installer and a zip, for x64 | Git's shell, Python and WiX 5: `dotnet tool install --global wix --version 5.0.2` |
 | `packaging/linux.sh` | An AppImage, for x86_64 | Python, and a system that is as old as the oldest it should run on |
 
-[GitHub Actions](../.github/workflows/desktop.yml) does the same for a tag such as `v0.1.0`, or when started by hand. It
-opens each app to see that it stays open, runs the tests on macOS and Windows, and keeps the packages for two weeks.
+[GitHub Actions](../.github/workflows/desktop.yml) does the same when started by hand. It first runs all tests on each
+system with `packaging/test.sh`, built as the packages are. Then it makes the packages, opens each app to see that it
+stays open, and keeps them for two weeks.
 
-None of them are signed yet, so macOS and Windows warn about them, or refuse to open them until they are allowed in the
-system's settings. That, a version number and downloads are
+To make a release:
+
+1. Set the version in `Cargo.toml`, run `cargo check` so that `Cargo.lock` has it too, and push both.
+2. Push a tag with the same version, such as `v0.1.0`. GitHub Actions then makes a draft of a release with the packages.
+3. Look at the draft [among the releases](https://github.com/crabslicer/crabslicer/releases), write what is new, and
+   publish it.
+
+The names of the files stay the same, so `https://github.com/crabslicer/crabslicer/releases/latest/download/` followed by
+a name, such as `crabslicer-macos-universal.dmg`, always gives the one of the latest release.
+
+None of the packages are signed yet, so macOS and Windows warn about them, or refuse to open them until they are allowed
+in the system's settings. That and links on the download page are
 [still to come](https://github.com/crabslicer/crabslicer/issues/19).
-
-[The website](https://crabslicer.org/) has [a repository of its own](https://github.com/crabslicer/crabslicer.github.io).
-It repeats the numbers and the status of the README, so change them together.
-
-This measures slicing and drawing, here for a model scaled to 250 mm high with layers of 0.2 mm:
-
-```sh
-cargo run --release -p crabslicer-app --example speed -- tests/data/extruder_idler.obj 250 0.2
-```
 
 ## Compare with OrcaSlicer
 

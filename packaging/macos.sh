@@ -5,19 +5,18 @@ set -eu
 cd "$(dirname "$0")/.."
 . packaging/common.sh
 
-NAME=crabslicer-$VERSION-macos-universal.dmg
+NAME=crabslicer-macos-universal.dmg
 IMAGE=$WORK/image
 CONTENTS=$IMAGE/CrabSlicer.app/Contents
 
-export MACOSX_DEPLOYMENT_TARGET=11.0
-build aarch64-apple-darwin
+build $TARGET
 build x86_64-apple-darwin
 
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$WORK/icon.iconset"
 lipo -create -output "$CONTENTS/MacOS/CrabSlicer" \
-    "$BUILD/aarch64-apple-darwin/release/crabslicer" "$BUILD/x86_64-apple-darwin/release/crabslicer"
+    "$BUILD/$TARGET/release/crabslicer" "$BUILD/x86_64-apple-darwin/release/crabslicer"
 sed -e "s/VERSION/$VERSION/g" -e "s/OLDEST/$MACOSX_DEPLOYMENT_TARGET/g" packaging/Info.plist > "$CONTENTS/Info.plist"
-add_licences "$CONTENTS/Resources/licences" aarch64-apple-darwin x86_64-apple-darwin
+add_licences "$CONTENTS/Resources/licences" $TARGET x86_64-apple-darwin
 
 for size in 16 32 128 256 512; do
     double=$((size * 2))

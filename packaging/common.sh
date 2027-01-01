@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # What the packages for all systems need. The scripts beside it read this, from the folder of the repository.
+#
+# The names of the packages have no version, so that the website can link to those of the latest release. Don't change them.
 
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 BUILD=${CARGO_TARGET_DIR:-target}
@@ -15,6 +17,22 @@ export CRABSLICER_BUILD_PROFILES=target/profiles
 
 # What debuggers need makes the program several times larger.
 export CARGO_PROFILE_RELEASE_DEBUG=0
+
+# The tests and the packages are built for the same target, in the same way, so that the libraries are compiled once.
+case $(uname -s) in
+    Darwin)
+        TARGET=aarch64-apple-darwin
+        export MACOSX_DEPLOYMENT_TARGET=11.0
+        ;;
+    Linux)
+        TARGET=x86_64-unknown-linux-gnu
+        ;;
+    *)
+        TARGET=x86_64-pc-windows-msvc
+        # With the C runtime inside, nothing else has to be installed.
+        export RUSTFLAGS="-C target-feature=+crt-static"
+        ;;
+esac
 
 # Builds the app for a target of Rust.
 build() {

@@ -8,12 +8,9 @@ cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python}
 . packaging/common.sh
 
-TARGET=x86_64-pc-windows-msvc
-NAME=crabslicer-$VERSION-windows-x64
+NAME=crabslicer-windows-x64
 FOLDER=$WORK/CrabSlicer
 
-# With the C runtime inside, nothing else has to be installed.
-export RUSTFLAGS="-C target-feature=+crt-static"
 build $TARGET
 
 mkdir -p "$FOLDER"

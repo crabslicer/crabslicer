@@ -1,5 +1,5 @@
-# Builds the desktop app for macOS, Windows and Linux, for the tag of a release or when started by hand. The packages are
-# kept with the run for two weeks. They are not signed, and not published anywhere.
+# Builds the desktop app for macOS, Windows and Linux. For a tag such as v0.1.0 it makes a draft of a release with the
+# packages, which a person looks at and publishes. Started by hand, it only keeps them with the run for two weeks.
 name: Build the desktop app
 
 on:
@@ -45,6 +45,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Compare the tag with the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "The tag is $GITHUB_REF_NAME, and the version in Cargo.toml is $VERSION." >&2
+            exit 1
+          fi
+
       - run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
@@ -56,6 +66,8 @@ jobs:
       - if: matrix.system == 'windows'
         run: dotnet tool install --global wix --version 5.0.2
 
+      # No package is made when a test fails.
+      - run: ./packaging/test.sh
       - run: ./packaging/${{ matrix.system }}.sh
 
       - name: Open the app on macOS
@@ -95,25 +107,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Linux has its tests in ci.yml.
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, windows-2025]
-    name: Test on ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+  release:
+    name: Draft a release
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - if: startsWith(matrix.runner, 'windows')
-        run: git config --global core.autocrlf false
-
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
-          persist-credentials: false
+          path: packages
+          merge-multiple: true
 
       - run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-      - uses: Swatinem/rust-cache@v2.9.3
-      - run: cargo test --workspace --locked
+          cd packages
+          cat *.sha256 > SHA256SUMS.txt
+          rm *.sha256
+          sha256sum --check SHA256SUMS.txt
+
+          cat > ../notes.md <<'END'
+          This is an early version, and nobody has printed with it yet. Look at the G-code before you print.
+
+          | System | Download |
+          |---|---|
+          | macOS 11 or newer, Apple and Intel | `crabslicer-macos-universal.dmg` |
+          | Windows, x64 | `crabslicer-windows-x64.msi`, or `crabslicer-windows-x64-portable.zip` without installing |
+          | Linux, x86_64 | `crabslicer-linux-x86_64.AppImage` |
+
+          None of them are signed yet, so macOS and Windows warn about them, or do not open them until you allow it in the
+          system's settings.
+          END
+
+          gh release create "$GITHUB_REF_NAME" * --draft --verify-tag --title "CrabSlicer ${GITHUB_REF_NAME#v}" \
+              --notes-file ../notes.md
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
