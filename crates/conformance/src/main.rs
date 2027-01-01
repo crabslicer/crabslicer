@@ -30,7 +30,10 @@ use std::process::{Command, ExitCode};
 use crabslicer_gcode::{CustomGcode, Object, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
-use crabslicer_slicing::{SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces, slice_mesh, slice_regions};
+use crabslicer_slicing::{
+    ExpansionDirection, ExpansionLines, SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces, slice_mesh,
+    slice_regions,
+};
 use crabslicer_toolpaths::{find_fill_areas, make_infill, make_walls};
 
 use cases::{Case, Stage};
@@ -144,16 +147,35 @@ fn named(surface: Surface) -> (String, Region) {
     (name.to_owned(), surface.region)
 }
 
-/// What the reference reads: the two widths, the walls, the support, the second bridge layer, and the vase's layers.
-fn surface_numbers(params: &SurfaceParams) -> [f64; 6] {
-    [
+/// What the reference reads: the two widths, the walls, the support, the second bridge layer, the vase's layers, and how
+/// tops grow.
+fn surface_numbers(params: &SurfaceParams) -> Vec<f64> {
+    let mut numbers = vec![
         params.outer_wall_width.into(),
         params.inner_wall_width.into(),
         params.walls.into(),
         f64::from(u8::from(params.is_fully_supported)),
         f64::from(u8::from(params.has_second_bridge_layer)),
         params.vase_bottom_layers.map_or(-1.0, |count| count as f64),
-    ]
+    ];
+    numbers.extend(expansion_numbers(params));
+
+    numbers
+}
+
+/// How far tops grow, how far from the walls they stay, where to, and then what only the surfaces by themselves need.
+fn expansion_numbers(params: &SurfaceParams) -> [f64; 6] {
+    params.top_expansion.map_or([0.0; 6], |expansion| {
+        let direction = match expansion.direction {
+            ExpansionDirection::Both => 0.0,
+            ExpansionDirection::Inward => 1.0,
+            ExpansionDirection::Outward => 2.0,
+        };
+        let has_one_wall = f64::from(u8::from(expansion.has_one_wall));
+        let ExpansionLines { wall_spacing, top_width } = expansion.lines;
+
+        [expansion.distance, expansion.margin, direction, has_one_wall, wall_spacing.into(), top_width.into()]
+    })
 }
 
 /// In the reference program's format.
@@ -354,7 +376,7 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Gcode(_) => 6,
     };
     let mut settings = match &case.stage {
-        Stage::Surfaces(params) => surface_numbers(params).to_vec(),
+        Stage::Surfaces(params) => surface_numbers(params),
         Stage::Walls(params) => wall_numbers(params),
         Stage::Areas(print) | Stage::Fills(print) => infill_numbers(print),
         Stage::Gcode(settings) => gcode_numbers(&settings.0, &settings.1),

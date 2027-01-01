@@ -17,13 +17,13 @@ use crabslicer_clipper::{
     simplify, unite,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
-use crabslicer_slicing::{SurfaceParams, find_surfaces};
+use crabslicer_slicing::{ExpansionDirection, ExpansionLines, SurfaceParams, TopExpansion, find_surfaces};
 use crabslicer_toolpaths::{
     Flow, Flows, Length, OverhangReversal, VariableWidth, WallDirection, WallParams, WallSequence, make_walls,
 };
 
 use crate::walls::{named_walls, wall_numbers};
-use crate::{Failure, PLAIN, canonical, decode, named};
+use crate::{Failure, PLAIN, canonical, decode, expansion_numbers, named};
 
 /// Few enough for one run of the reference to be quick to repeat.
 const CASES_PER_ROUND: usize = 5000;
@@ -53,6 +53,7 @@ struct Case {
     limit: f64,
     deltas: [f32; 2],
     walls: Option<WallParams>,
+    expansion: Option<TopExpansion>,
     subject: Vec<Polygon>,
     clip: Vec<Polygon>,
 }
@@ -137,6 +138,7 @@ impl Random {
             has_alternate_extra_wall: self.below(3) == 0,
             has_one_wall_on_first_layer: self.below(4) == 0,
             one_wall_on_top,
+            has_expanded_top: self.below(2) == 0,
             finds_gaps: self.below(4) > 0,
             infill_width: nozzle_diameter,
             infill_density: (self.below(5) * 25) as f64,
@@ -148,6 +150,22 @@ impl Random {
             vase_bottom_layers: (self.below(6) == 0).then_some(1),
             variable_width: None,
             ..WallParams::usual(0.4, 0.2).expect("OrcaSlicer's own settings")
+        }
+    }
+
+    fn expansion(&mut self, size: f64) -> TopExpansion {
+        let mut length = |most: u64| size * self.below(most) as f64 / 100.0;
+        let lines = ExpansionLines { wall_spacing: (length(30) + 1e-6) as f32, top_width: (length(20) + 1e-6) as f32 };
+        let (distance, margin) = (length(200), length(20));
+        let direction = [ExpansionDirection::Both, ExpansionDirection::Inward, ExpansionDirection::Outward];
+
+        TopExpansion {
+            distance,
+            margin,
+            direction: direction[self.below(3) as usize],
+            has_one_wall: self.below(2) == 0,
+            lines,
+            first_layer_lines: lines,
         }
     }
 
@@ -207,6 +225,7 @@ impl Random {
             limit,
             deltas,
             walls,
+            expansion: (kind == 8 && self.below(2) == 0).then(|| self.expansion(size * 1e-6)),
             subject: self.polygons(subject_count, grid),
             clip: self.polygons(clip_count, grid),
         }
@@ -229,6 +248,12 @@ fn encode(cases: &[Case]) -> String {
                 polygon.points.iter().for_each(|point| {
                     let _ = write!(text, " {} {}", point.x, point.y);
                 });
+            }
+        }
+
+        if *kind == 8 {
+            for number in expansion_numbers(&surface_params(case)) {
+                let _ = write!(text, " {number}");
             }
         }
 
@@ -256,6 +281,20 @@ fn regions_of(tree: &Tree, node: &Node, regions: &mut Vec<Region>) {
     }
 }
 
+fn surface_params(case: &Case) -> SurfaceParams {
+    let [outer_wall_width, inner_wall_width] = case.deltas.map(|units| ((f64::from(units.abs()) + 1.0) * 1e-6) as f32);
+
+    SurfaceParams {
+        outer_wall_width,
+        inner_wall_width,
+        walls: case.operation as u32,
+        has_second_bridge_layer: case.corner > 0,
+        is_fully_supported: case.corner == 2,
+        top_expansion: case.expansion,
+        ..SurfaceParams::default()
+    }
+}
+
 fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     if case.kind < 4 {
         return clip_directly(case);
@@ -268,23 +307,13 @@ fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     // The same layer below and above another one.
     let rule = RULES[case.rule];
     let (outer, middle) = (unite(&case.subject, rule)?, unite(&case.clip, rule)?);
-    let [outer_wall_width, inner_wall_width] = case.deltas.map(|units| ((f64::from(units.abs()) + 1.0) * 1e-6) as f32);
-
     if let Some(params) = &case.walls {
         let layers = make_walls(&[outer.clone(), middle, outer], params, &|| false)?;
 
         return Ok(layers.into_iter().flat_map(named_walls).collect());
     }
 
-    let params = SurfaceParams {
-        outer_wall_width,
-        inner_wall_width,
-        walls: case.operation as u32,
-        has_second_bridge_layer: case.corner > 0,
-        is_fully_supported: case.corner == 2,
-        ..SurfaceParams::default()
-    };
-    let layers = find_surfaces(&[outer.clone(), middle, outer], &params, &|| false)?;
+    let layers = find_surfaces(&[outer.clone(), middle, outer], &surface_params(case), &|| false)?;
 
     Ok(layers.into_iter().flatten().map(named).collect())
 }

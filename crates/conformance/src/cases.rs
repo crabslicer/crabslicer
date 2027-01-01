@@ -7,7 +7,9 @@ use std::ops::Range;
 use crabslicer_gcode::GcodeParams;
 use crabslicer_geometry::Point;
 use crabslicer_mesh::{Transform, TriangleMesh};
-use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
+use crabslicer_slicing::{
+    ExpansionDirection, ExpansionLines, RegionParams, SliceParams, SlicingMode, SurfaceParams, TopExpansion,
+};
 use crabslicer_toolpaths::{
     Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallDirection, WallParams,
     WallSequence,
@@ -108,6 +110,11 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
     let thin = SurfaceParams { outer_wall_width: 0.1, inner_wall_width: 0.12, walls: 1, ..usual };
     let second_bridge = SurfaceParams { has_second_bridge_layer: true, ..usual };
     let supported = SurfaceParams { is_fully_supported: true, ..second_bridge };
+    let grown = |distance, margin, direction, has_one_wall| {
+        let lines = ExpansionLines { wall_spacing: 0.407, top_width: 0.42 };
+        let expansion = TopExpansion { distance, margin, direction, has_one_wall, lines, first_layer_lines: lines };
+        SurfaceParams { top_expansion: Some(expansion), ..second_bridge }
+    };
     let vase = |layers| SurfaceParams { vase_bottom_layers: Some(layers), ..usual };
 
     let wall_case = |name, mesh: TriangleMesh, params, walls, heights: &Vec<f32>| Case {
@@ -159,6 +166,27 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
             &turned_layers,
         ),
         surface_case("surfaces, supported", mesh.clone(), closing, supported, &layers),
+        surface_case(
+            "surfaces, grown tops",
+            mesh.clone(),
+            closing,
+            grown(2.0, 0.0, ExpansionDirection::Both, false),
+            &layers,
+        ),
+        surface_case(
+            "surfaces, tops grown inwards",
+            mesh.clone(),
+            closing,
+            grown(10.0, 0.3, ExpansionDirection::Inward, true),
+            &layers,
+        ),
+        surface_case(
+            "surfaces, tops grown outwards",
+            mesh.clone(),
+            turned_closing,
+            grown(3.0, 0.1, ExpansionDirection::Outward, true),
+            &turned_layers,
+        ),
         surface_case("surfaces, vase", mesh.clone(), closing, vase(3), &layers),
         surface_case("surfaces, vase of one layer", mesh.clone(), closing, vase(1), &layers),
         surface_case("surfaces, vase without a bottom", mesh.clone(), closing, vase(0), &layers),
@@ -219,6 +247,10 @@ fn prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Print)> {
     let expect = "these widths are usable";
     let walls = WallParams { variable_width, ..WallParams::usual(0.4, 0.2).expect(expect) };
     let print = |infill| Print::new(infill, walls).expect(expect);
+    let one_wall = |infill, least_width| {
+        let one_wall_on_top = Some(Length::Percent(least_width));
+        Print::new(infill, WallParams { one_wall_on_top, ..walls }).expect(expect)
+    };
 
     let usual = InfillParams::usual(0.4, 0.2);
     let widths =
@@ -246,6 +278,12 @@ fn prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Print)> {
         ("infill, full", print(InfillParams { sparse_density: 100.0, ..usual })),
         ("infill, none", print(InfillParams { sparse_density: 0.0, ..uneven })),
         ("infill, vase", print(InfillParams { is_vase: true, sparse_density: 0.0, walls: 1, ..usual })),
+        ("infill, grown tops", print(uneven).expanded(2.0, 0.0, ExpansionDirection::Both)),
+        ("infill, grown tops with one wall", one_wall(uneven, 300.0).expanded(10.0, 0.2, ExpansionDirection::Inward)),
+        (
+            "infill, grown narrow tops with one wall",
+            one_wall(InfillParams { walls: 3, ..usual }, 0.0).expanded(2.0, 0.0, ExpansionDirection::Outward),
+        ),
     ]
 }
 
@@ -402,6 +440,21 @@ fn even_wall_params() -> Vec<(&'static str, WallParams)> {
         ),
         ("walls, one on top", one_on_top(Length::Percent(300.0))),
         ("walls, one on narrow tops", one_on_top(Length::Millimetres(0.1))),
+        ("walls, one on grown top", WallParams { has_expanded_top: true, ..one_on_top(Length::Percent(300.0)) }),
+        (
+            "walls, one on narrow grown tops",
+            WallParams { has_expanded_top: true, is_outer_wall_precise: false, ..one_on_top(Length::Millimetres(0.0)) },
+        ),
+        (
+            "walls, one on grown top, sandwich without gaps",
+            WallParams {
+                has_expanded_top: true,
+                finds_gaps: false,
+                sequence: WallSequence::InnerOuterInner,
+                walls: 5,
+                ..one_on_top(Length::Percent(100.0))
+            },
+        ),
         ("walls, one on top without gaps", WallParams { finds_gaps: false, ..one_on_top(Length::Percent(100.0)) }),
         (
             "walls, one on first layer",

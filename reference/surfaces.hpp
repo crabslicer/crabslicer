@@ -10,6 +10,11 @@ struct SurfaceSettings {
     bool   is_fully_supported, has_second_bridge_layer;
     // Vase mode, when not negative.
     int    vase_bottom_layers;
+    // How far tops grow, how far from the walls they stay, and where to: a TopSurfaceExpansionDirection.
+    double expansion, expansion_margin;
+    int    expansion_direction;
+    bool   has_one_wall_on_top;
+    double wall_spacing, top_width;
 };
 
 // Runs PrintObject::detect_surfaces_type() on the layers of an object with one region, and prints each surface as

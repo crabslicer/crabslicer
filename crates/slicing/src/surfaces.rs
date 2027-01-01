@@ -3,7 +3,7 @@
 
 use crabslicer_clipper::{
     ClipError, Corner, FillRule, Operation, clip_by_piece, clip_to_regions, offset_polygons, offset_to_regions,
-    offset_twice,
+    offset_twice, trim_to_bounds, unite,
 };
 use crabslicer_geometry::{Bounds, Polygon, Region, Scale};
 
@@ -28,6 +28,40 @@ pub struct Surface {
     pub region: Region,
 }
 
+/// Where tops grow to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExpansionDirection {
+    #[default]
+    Both,
+    /// Into the holes that something rising from the middle of a top leaves in it.
+    Inward,
+    /// Past the outer edge, which joins tops that something rising lies between.
+    Outward,
+}
+
+/// The lines of a layer that tell how far tops may grow, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExpansionLines {
+    /// From the middle of one inner wall to that of the next.
+    pub wall_spacing: f32,
+    /// How wide the infill of a top is. What is narrower than two of these does not grow.
+    pub top_width: f32,
+}
+
+/// Grows tops under what rises from them, so that this rests on solid infill. Lengths are in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TopExpansion {
+    /// How far. With zero, tops stay as they are.
+    pub distance: f64,
+    /// How far from the walls they stay, so that no mark is seen on the outside.
+    pub margin: f64,
+    pub direction: ExpansionDirection,
+    /// Tops have one wall only.
+    pub has_one_wall: bool,
+    pub lines: ExpansionLines,
+    pub first_layer_lines: ExpansionLines,
+}
+
 /// Lengths are in millimetres.
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceParams {
@@ -45,6 +79,8 @@ pub struct SurfaceParams {
     pub has_second_bridge_layer: bool,
     /// Vase mode: only this many layers are filled, the last of them as a top.
     pub vase_bottom_layers: Option<usize>,
+    /// Makes tops larger. Of no use where they get no solid infill.
+    pub top_expansion: Option<TopExpansion>,
 }
 
 impl Default for SurfaceParams {
@@ -59,6 +95,7 @@ impl Default for SurfaceParams {
             is_fully_supported: false,
             has_second_bridge_layer: false,
             vase_bottom_layers: None,
+            top_expansion: None,
         }
     }
 }
@@ -82,7 +119,14 @@ pub fn find_surfaces(
 
     let widths = [Some(params.outer_wall_width), Some(params.inner_wall_width), params.first_layer_width];
 
-    if !widths.into_iter().flatten().all(is_usable) {
+    let is_length = |length: f64| length >= 0.0 && params.scale.scaled(length) <= MAX_COORDINATE.into();
+    let can_expand = params.top_expansion.is_none_or(|expansion| {
+        let TopExpansion { distance, margin, lines, first_layer_lines, .. } = expansion;
+        let lines = [lines, first_layer_lines].map(|lines| [lines.wall_spacing, lines.top_width]);
+        is_length(distance) && is_length(margin) && lines.into_iter().flatten().all(is_usable)
+    });
+
+    if !can_expand || !widths.into_iter().flatten().all(is_usable) {
         return Err(SliceError::OutOfRange);
     }
 
@@ -171,6 +215,11 @@ fn split_layer(
         }
     }
 
+    if let Some(expansion) = params.top_expansion.filter(|expansion| expansion.distance > 0.0 && !top.is_empty()) {
+        let lines = if below.is_none() { expansion.first_layer_lines } else { expansion.lines };
+        top = expand_top(&top, &bottom, regions, &expansion, lines, width, params)?;
+    }
+
     let mut others = all_polygons(&top);
     others.append(&mut all_polygons(&bottom));
     let internal = by_piece(Operation::Difference, regions, &others, 0.0)?;
@@ -180,6 +229,69 @@ fn split_layer(
     surfaces.append(&mut bottom);
 
     Ok(surfaces)
+}
+
+/// Every region by itself: a top never grows over a gap into another region, which might have no top at all.
+fn expand_top(
+    top: &[Surface],
+    bottom: &[Surface],
+    regions: &[Region],
+    expansion: &TopExpansion,
+    lines: ExpansionLines,
+    outer_width: i64,
+    params: &SurfaceParams,
+) -> Result<Vec<Surface>, ClipError> {
+    let corner = Corner::default();
+    let scale = params.scale;
+    let clip = |operation, subject: &[Region], other: &[Region]| {
+        let polygons = other.iter().flat_map(Region::polygons);
+        clip_to_regions(operation, subject.iter().flat_map(Region::polygons), polygons, FillRule::NonZero)
+    };
+
+    let top = unite(&all_polygons(top), FillRule::NonZero)?;
+    let walls = if expansion.has_one_wall { params.walls.min(1) } else { params.walls };
+    let walls_width = match walls {
+        0 => 0.0,
+        _ => outer_width as f64 + whole_units(scale, lines.wall_spacing) as f64 * f64::from(walls - 1),
+    };
+    let margin = scale.scaled(expansion.margin);
+    let least = whole_units(scale, lines.top_width) as f32;
+    let mut all = top.clone();
+
+    for region in unite(regions.iter().flat_map(Region::polygons), FillRule::NonZero)? {
+        let bounds = Bounds::of_polygons([&region.outline]).unwrap_or_default().grown(scale.scaled(NEAR) as i64);
+        let region = vec![region];
+        let inside = if walls_width > 0.0 { offset_to_regions(&region, -walls_width as f32, corner)? } else { region };
+        let near = trim_to_bounds(top.iter().flat_map(Region::polygons), bounds);
+        let near = inside_of(&near, &inside)?;
+
+        // Nothing but the walls is seen from above.
+        if offset_twice(&near, -least, least, corner)?.is_empty() {
+            continue;
+        }
+
+        let mut grown = offset_to_regions(&near, scale.scaled(expansion.distance) as f32, Corner::Miter(2.0))?;
+
+        if expansion.direction != ExpansionDirection::Both {
+            let filled = unite(near.iter().map(|region| &region.outline), FillRule::NonZero)?;
+            grown = if expansion.direction == ExpansionDirection::Inward {
+                clip(Operation::Intersection, &grown, &filled)?
+            } else {
+                clip(Operation::Difference, &grown, &clip(Operation::Difference, &filled, &near)?)?
+            };
+        }
+
+        let allowed = if margin > 0.0 { offset_to_regions(&inside, -margin as f32, corner)? } else { inside };
+        all.append(&mut clip(Operation::Intersection, &grown, &allowed)?);
+    }
+
+    let all = unite(all.iter().flat_map(Region::polygons), FillRule::NonZero)?;
+
+    Ok(with_kind(SurfaceKind::Top, clip(Operation::Difference, &all, &regions_of(bottom))?))
+}
+
+fn inside_of(polygons: &[Polygon], regions: &[Region]) -> Result<Vec<Region>, ClipError> {
+    clip_to_regions(Operation::Intersection, polygons, regions.iter().flat_map(Region::polygons), FillRule::NonZero)
 }
 
 /// Takes `crack` out of the bottom if it is too narrow for a bridge, unless it is a small part of a wide bottom.

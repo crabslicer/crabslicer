@@ -102,7 +102,8 @@ int main(int argc, char **argv)
 
     if (header[4] == 2) {
         print_surfaces(layers, { settings[0], settings[1], int(settings[2]), settings[3] != 0, settings[4] != 0,
-                                 int(settings[5]) }, "layer\n");
+                                 int(settings[5]), settings[6], settings[7], int(settings[8]), settings[9] != 0,
+                                 settings[10], settings[11] }, "layer\n");
         return 0;
     }
 

@@ -3,12 +3,13 @@
 //! Infill in the form in which the reference prints it, and its settings in the form in which it reads them.
 
 use crabslicer_geometry::{Polygon, Region};
-use crabslicer_slicing::SurfaceParams;
+use crabslicer_slicing::{ExpansionDirection, ExpansionLines, SurfaceParams, TopExpansion};
 use crabslicer_toolpaths::{
     FillArea, FillKind, Flow, Flows, Infill, InfillParams, Length, Pattern, ToolpathError, WallParams,
 };
 
-use crate::walls::wall_numbers;
+use crate::expansion_numbers;
+use crate::walls::wall_numbers_with;
 
 /// How many numbers the settings of walls and infill take together.
 const INFILL_NUMBERS: usize = 91;
@@ -62,6 +63,26 @@ impl Print {
             infill,
         })
     }
+
+    /// With tops that grow.
+    pub fn expanded(mut self, distance: f64, margin: f64, direction: ExpansionDirection) -> Self {
+        let widths = self.infill.widths;
+        let lines = |flows: Flows, first: Option<f64>| ExpansionLines {
+            wall_spacing: flows.inner.spacing(),
+            top_width: first.unwrap_or(widths.top) as f32,
+        };
+        self.surfaces.top_expansion = Some(TopExpansion {
+            distance,
+            margin,
+            direction,
+            has_one_wall: self.walls.one_wall_on_top.is_some(),
+            lines: lines(self.walls.flows, None),
+            first_layer_lines: lines(self.walls.first_layer_flows, widths.first_layer),
+        });
+        self.walls.has_expanded_top = true;
+
+        self
+    }
 }
 
 /// What reference/infill.cpp reads.
@@ -85,7 +106,8 @@ pub fn infill_numbers(print: &Print) -> Vec<f64> {
         Pattern::CrossHatch => 8.0,
     };
 
-    let mut numbers = wall_numbers(&print.walls);
+    let [distance, margin, direction, ..] = expansion_numbers(&print.surfaces);
+    let mut numbers = wall_numbers_with(&print.walls, [distance, margin, direction]);
     numbers.extend([params.first_layer_height, params.layer_height, widths.first_layer.unwrap_or(0.0)]);
     numbers.extend([widths.outer_wall, widths.inner_wall, widths.solid, widths.top, widths.sparse]);
     numbers.extend([params.top_layers, params.bottom_layers].map(f64::from));

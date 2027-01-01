@@ -135,6 +135,9 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
                          &object.wall_maximum_deviation })
         value->value = number();
     object.wall_distribution_count.value = int(number());
+    region.top_surface_expansion.value           = number();
+    region.top_surface_expansion_margin.value    = number();
+    region.top_surface_expansion_direction.value = TopSurfaceExpansionDirection(int(number()));
 
     return settings;
 }

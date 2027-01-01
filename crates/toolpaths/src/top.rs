@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.5.5: PerimeterGenerator.cpp (split_top_surfaces).
+// Ported from OrcaSlicer 2.5.5: PerimeterGenerator.cpp (split_top_surfaces, top_fill_area and
+// over_top_length, and how process_classic leaves out walls).
 
 //! Leaves the parts seen from the top to infill, so that they have only one wall.
 
-use crabslicer_clipper::{ClipError, Corner, offset_polygons, offset_to_regions, trim_to_bounds};
-use crabslicer_geometry::{Bounds, Region};
+use crabslicer_clipper::{
+    ClipError, Corner, FillRule, Operation, clip, cut_paths, offset_polygon, offset_polygons, offset_to_regions,
+    trim_to_bounds,
+};
+use crabslicer_geometry::{Bounds, Point, Polygon, Region, path_length};
 
-use crate::walls::{Neighbours, Sizes};
+use crate::walls::{MARGIN, Neighbours, Ring, Sizes};
 use crate::{Length, WallParams, intersect, polygons, subtract, subtract_safely, unite_both};
 
 /// How far a bridge reaches beyond the hole under it, in millimetres.
@@ -88,4 +92,64 @@ pub(crate) fn split_top(
     let top = unite_both(&[], &top)?;
 
     Ok(Split { top, rest, limit })
+}
+
+/// What the infill of a top covers: up to the outer wall.
+pub(crate) fn filled_top(top: &[Region], limit: &[Region], sizes: &Sizes) -> Result<Vec<Region>, ClipError> {
+    intersect(limit, &offset_to_regions(top, (sizes.outer_spacing / 2) as f32, Corner::default())?)
+}
+
+/// How much of a path lies in `regions`, which lie in `bounds`.
+pub(crate) fn length_over(path: &[Point], regions: &[Region], bounds: Bounds) -> Result<f64, ClipError> {
+    if !Bounds::of(path.iter().copied()).unwrap_or_default().overlaps(bounds) {
+        return Ok(0.0);
+    }
+
+    Ok(cut_paths(Operation::Intersection, [path], polygons(regions))?.iter().map(|part| path_length(part)).sum())
+}
+
+/// What becomes of inner walls where the infill of a top takes their place.
+#[derive(Default)]
+pub(crate) struct Replaced {
+    /// What walls cover that only just touch the top. They stay, and the infill goes round them.
+    pub kept: Vec<Polygon>,
+    /// What the walls that are gone covered beside the top. It is left to infill.
+    pub freed: Vec<Region>,
+}
+
+/// Takes the walls out that run over `filled`. They are closed, so each one goes as a whole or stays.
+pub(crate) fn replace_walls<'a>(
+    rings: impl IntoIterator<Item = &'a mut Vec<Ring>>,
+    filled: &[Region],
+    sizes: &Sizes,
+) -> Result<Replaced, ClipError> {
+    let bounds = Bounds::of_polygons(polygons(filled)).unwrap_or_default().grown(MARGIN);
+    let half = sizes.inner_spacing as f32 / 2.0;
+    let covered_by = |polygon: &Polygon| {
+        let mut polygon = polygon.clone();
+        polygon.make_counter_clockwise();
+        let [outside, inside] = [half, -half].map(|delta| offset_polygon(&polygon, delta, Corner::default()));
+        clip(Operation::Difference, &outside?, &inside?, FillRule::NonZero)
+    };
+
+    let mut kept = Vec::new();
+    let mut gone = Vec::new();
+
+    for rings in rings {
+        for ring in std::mem::take(rings) {
+            let path: Vec<Point> = ring.polygon.points.iter().chain(ring.polygon.points.first()).copied().collect();
+            let over = length_over(&path, filled, bounds)?;
+
+            if over <= 0.0 {
+                rings.push(ring);
+            } else if over < path_length(&path) - MARGIN as f64 && over < 2.0 * sizes.inner_width as f64 {
+                kept.append(&mut covered_by(&ring.polygon)?);
+                rings.push(ring);
+            } else {
+                gone.append(&mut covered_by(&ring.polygon)?);
+            }
+        }
+    }
+
+    Ok(Replaced { kept, freed: if gone.is_empty() { Vec::new() } else { subtract(&gone, polygons(filled))? } })
 }

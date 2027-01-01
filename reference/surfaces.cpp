@@ -29,11 +29,10 @@ static bool        is_auto(SupportType type) { return type != stNormal; }
 static std::string log_memory_info() { return {}; }
 
 struct Flow {
-    double width;
+    double width, spacing;
     // As in Flow.hpp, where the width is a float.
     coord_t scaled_width() const { return coord_t(scale_(float(width))); }
-    // Only for the expansion of top surfaces, which is off.
-    coord_t scaled_spacing() const { return scaled_width(); }
+    coord_t scaled_spacing() const { return coord_t(scale_(float(spacing))); }
 };
 
 struct PrintRegionConfig {
@@ -60,10 +59,10 @@ struct Slices {
 struct LayerRegion {
     Slices             slices, fill_surfaces;
     const PrintRegion *m_region;
-    Flow               outer, inner;
+    Flow               outer, inner, top;
 
     const PrintRegion &region() const { return *m_region; }
-    Flow               flow(FlowRole role) const { return role == frExternalPerimeter ? outer : inner; }
+    Flow               flow(FlowRole role) const { return role == frExternalPerimeter ? outer : role == frPerimeter ? inner : top; }
     // The next step, which needs the walls.
     void               slices_to_fill_surfaces_clipped() {}
 };
@@ -145,6 +144,10 @@ void print_surfaces(const std::vector<ExPolygons> &layers, const SurfaceSettings
     PrintObject object { &print_settings };
     object.m_region.settings.bottom_shell_layers.value = std::max(0, settings.vase_bottom_layers);
     object.m_region.settings.wall_loops.value = settings.walls;
+    object.m_region.settings.top_surface_expansion.value = settings.expansion;
+    object.m_region.settings.top_surface_expansion_margin.value = settings.expansion_margin;
+    object.m_region.settings.top_surface_expansion_direction.value = TopSurfaceExpansionDirection(settings.expansion_direction);
+    object.m_region.settings.only_one_wall_top.value = settings.has_one_wall_on_top;
     object.m_has_support = settings.is_fully_supported;
     object.m_config.enable_extra_bridge_layer.value = settings.has_second_bridge_layer ? eblApplyToAll : eblDisabled;
 
@@ -156,6 +159,8 @@ void print_surfaces(const std::vector<ExPolygons> &layers, const SurfaceSettings
         regions[i].m_region = &object.m_region;
         regions[i].outer.width = settings.outer_width;
         regions[i].inner.width = settings.inner_width;
+        regions[i].inner.spacing = settings.wall_spacing;
+        regions[i].top.width = settings.top_width;
         storage[i].m_regions = { &regions[i] };
         storage[i].lslices = layers[i];
         object.m_layers.push_back(&storage[i]);

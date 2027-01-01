@@ -166,9 +166,14 @@ int main()
             continue;
         }
         if (kind == 8) {
+            // How far tops grow, and what else that depends on.
+            double expansion[6];
+            for (double &value : expansion)
+                value = number();
             print_surfaces({ regions, union_ex(clip, rule), regions },
                            { (std::abs(double(delta1)) + 1) * 1e-6, (std::abs(double(delta2)) + 1) * 1e-6, int(op),
-                             corner == 2, corner > 0, -1 }, "");
+                             corner == 2, corner > 0, -1, expansion[0], expansion[1],
+                             int(expansion[2]), expansion[3] != 0, expansion[4], expansion[5] }, "");
             continue;
         }
         if (kind == 4)

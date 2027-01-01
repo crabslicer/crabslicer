@@ -8,8 +8,8 @@ use crabslicer_clipper::{
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 
 use crate::arachne::VariableWidth;
-use crate::top::split_top;
-use crate::{Flow, ToolpathError, for_each_layer, intersect, order_by_distance, polygons, subtract, unite_both};
+use crate::top::{Replaced, Split, filled_top, replace_walls, split_top};
+use crate::{Flow, ToolpathError, for_each_layer, order_by_distance, polygons, subtract, unite_both};
 
 /// How much closer than usual two lines may be laid before one is left out.
 pub(crate) const LINE_OVERLAP: f64 = 0.4;
@@ -127,6 +127,9 @@ pub struct WallParams {
     pub has_one_wall_on_first_layer: bool,
     /// One wall only around parts seen from the top that are at least this wide.
     pub one_wall_on_top: Option<Length>,
+    /// The infill of tops grows, by [`SurfaceParams::top_expansion`](crabslicer_slicing::SurfaceParams). It then takes
+    /// the place of the walls that `one_wall_on_top` leaves out, and the others stay where they would be without it.
+    pub has_expanded_top: bool,
     /// Finds the gaps between walls that are too narrow for another.
     pub finds_gaps: bool,
     /// The width of a line of sparse infill, which keeps the infill of a top inside its wall.
@@ -168,6 +171,7 @@ impl WallParams {
             has_alternate_extra_wall: false,
             has_one_wall_on_first_layer: false,
             one_wall_on_top: None,
+            has_expanded_top: false,
             finds_gaps: true,
             infill_width: Flow::usual_width(nozzle_diameter).into(),
             infill_density: 20.0,
@@ -342,8 +346,8 @@ pub fn make_walls(
 }
 
 /// A wall, and those directly inside an outline or directly around a hole.
-struct Ring {
-    polygon: Polygon,
+pub(crate) struct Ring {
+    pub polygon: Polygon,
     is_outline: bool,
     /// Printed with a narrower line.
     is_narrow: bool,
@@ -478,7 +482,7 @@ impl<'a> Layer<'a> {
 
         let mut left = simplify(region, wall_resolution)?;
         let mut gaps: Vec<Region> = Vec::new();
-        let mut top: Option<(Vec<Region>, Vec<Region>)> = None;
+        let mut top: Option<Split> = None;
         let mut outlines: Vec<Vec<Ring>> = Vec::new();
         let mut holes: Vec<Vec<Ring>> = Vec::new();
 
@@ -555,9 +559,13 @@ impl<'a> Layer<'a> {
             if let (0, true, Some(least_width), Some(above)) =
                 (depth, count > 1, self.params.one_wall_on_top, self.near.above)
             {
-                let split = split_top(&left, above, &self.near, sizes, self.params, least_width)?;
-                left = split.rest;
-                top = Some((split.top, split.limit));
+                let mut split = split_top(&left, above, &self.near, sizes, self.params, least_width)?;
+
+                if !self.params.has_expanded_top {
+                    left = std::mem::take(&mut split.rest);
+                }
+
+                top = Some(split);
             }
 
             if depth + 1 == count && (!self.params.finds_gaps || self.params.infill_density == 0.0) {
@@ -566,6 +574,16 @@ impl<'a> Layer<'a> {
         }
 
         let made = outlines.len();
+        let top = top.filter(|split| !split.top.is_empty());
+        let top = top.map(|split| filled_top(&split.top, &split.limit, sizes)).transpose()?;
+        let mut replaced = Replaced::default();
+
+        if let Some(top) = top.as_ref().filter(|_| self.params.has_expanded_top) {
+            let inner = outlines.iter_mut().zip(&mut holes).skip(1);
+            replaced = replace_walls(inner.flat_map(|(outlines, holes)| [outlines, holes]), top, sizes)?;
+            gaps = if gaps.is_empty() { gaps } else { subtract(polygons(&gaps), polygons(top))? };
+        }
+
         let mut steep = Steep::default();
         let rings = nest(outlines, holes);
         let mut island = self.follow(&rings, &mut steep)?;
@@ -598,7 +616,7 @@ impl<'a> Layer<'a> {
             }));
         }
 
-        self.add_infill(&left, made, resolution, top, walls)
+        self.add_infill(&left, made, resolution, top, replaced, walls)
     }
 
     /// Turns the walls of a layer where they hang over.
@@ -865,7 +883,8 @@ impl<'a> Layer<'a> {
         left: &[Region],
         made: usize,
         resolution: f64,
-        top: Option<(Vec<Region>, Vec<Region>)>,
+        top: Option<Vec<Region>>,
+        replaced: Replaced,
         walls: &mut LayerWalls,
     ) -> Result<(), ToolpathError> {
         let corner = Corner::default();
@@ -913,11 +932,18 @@ impl<'a> Layer<'a> {
             offset_to_regions(&not_filled, (-inset - overlap) as f32, corner)?
         };
 
-        if let Some((top, limit)) = top.filter(|(top, _)| !top.is_empty()) {
-            let grown = offset_to_regions(&top, (self.sizes.outer_spacing / 2) as f32, corner)?;
-            let top = intersect(&limit, &grown)?;
+        if let Some(mut top) = top {
+            if !replaced.kept.is_empty() {
+                top = subtract(polygons(&top), &replaced.kept)?;
+            }
+
             infill = unite_both(&infill, &offset_to_regions(&top, top_overlap as f32, corner)?)?;
             without_overlap = unite_both(&without_overlap, &top)?;
+        }
+
+        if !replaced.freed.is_empty() {
+            infill = unite_both(&infill, &replaced.freed)?;
+            without_overlap = unite_both(&without_overlap, &replaced.freed)?;
         }
 
         walls.infill.append(&mut infill);

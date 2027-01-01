@@ -12,6 +12,7 @@ use crabslicer_clipper::{
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region};
 
+use super::over_top::cut_over_top;
 use super::plane::{minus, normalized, to_f64};
 use super::touch::{by_depth, covered_by, do_touch, length_beside, widest};
 use super::{Junction, Line, Lines, VariableWidth, Widths, lines_in, order_of_touching};
@@ -103,16 +104,26 @@ impl Layer<'_> {
 
             if let Some(found) = self.top_inside(&inside, above, least_width)? {
                 top = found;
-                let rest = subtract(polygons(&inside), polygons(&top))?;
+                // Where infill takes their place, walls are laid as if there were no top, and then cut.
+                let is_cut = params.has_expanded_top;
+                let rest = if is_cut { inside } else { subtract(polygons(&inside), polygons(&top))? };
                 let rest = offset_to_regions(&rest, outer_offset as f32, corner)?;
                 let rest: Vec<Polygon> = polygons(&rest).cloned().collect();
                 let mut inner = lines(&rest, sizes.inner_spacing, count - 1, 0)?;
+
+                if is_cut {
+                    let kept = cut_over_top(&mut inner.insets, &top, sizes.inner_width)?;
+
+                    if !kept.is_empty() {
+                        top = subtract(polygons(&top), &kept)?;
+                    }
+                }
 
                 if !insets.is_empty() {
                     inner.insets.iter_mut().flatten().for_each(|line| line.inset += 1);
                 }
 
-                if let [outer] = &insets[..] {
+                if let ([outer], false) = (&insets[..], is_cut) {
                     let (outer_spacing, inner_spacing) = (sizes.outer_spacing, sizes.inner_spacing);
                     let outer_reach = if is_precise {
                         outer_spacing + inner_spacing / 2

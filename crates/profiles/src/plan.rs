@@ -362,6 +362,7 @@ impl Settings {
             is_fully_supported: false,
             has_second_bridge_layer: self.choice("enable_extra_bridge_layer") == "external_bridge_only",
             vase_bottom_layers: None,
+            top_expansion: None,
         }
     }
 
@@ -403,6 +404,7 @@ impl Settings {
             has_alternate_extra_wall: self.is("alternate_extra_wall"),
             has_one_wall_on_first_layer: self.is("only_one_wall_first_layer"),
             one_wall_on_top: self.is("only_one_wall_top").then(|| self.length("min_width_top_surface")),
+            has_expanded_top: false,
             finds_gaps: self.number("gap_infill_speed", 0) > 0.0,
             infill_width: self.amount("sparse_infill_line_width"),
             infill_density: infill.sparse_density,

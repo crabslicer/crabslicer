@@ -11,6 +11,12 @@ pub const NUMBERS: usize = 171;
 
 /// What reference/walls.cpp reads.
 pub fn wall_numbers(params: &WallParams) -> Vec<f64> {
+    // For walls it only matters whether tops grow.
+    wall_numbers_with(params, [f64::from(u8::from(params.has_expanded_top)), 0.0, 0.0])
+}
+
+/// With how far tops grow, how far from the walls they stay, and where to.
+pub fn wall_numbers_with(params: &WallParams, expansion: [f64; 3]) -> Vec<f64> {
     let yes = |value: bool| f64::from(u8::from(value));
     let length = |length: Option<Length>| match length {
         None => [-1.0, 0.0],
@@ -69,6 +75,7 @@ pub fn wall_numbers(params: &WallParams) -> Vec<f64> {
         variable.deviation,
         variable.spread.into(),
     ]);
+    numbers.extend(expansion);
     numbers.resize(WALL_NUMBERS, 0.0);
 
     numbers

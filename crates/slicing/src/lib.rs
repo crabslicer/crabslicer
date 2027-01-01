@@ -20,7 +20,9 @@ use crabslicer_mesh::{Transform, TriangleMesh, face_edge_ids};
 use facet::Segment;
 
 pub use regions::{RegionParams, slice_regions};
-pub use surfaces::{Surface, SurfaceKind, SurfaceParams, find_surfaces};
+pub use surfaces::{
+    ExpansionDirection, ExpansionLines, Surface, SurfaceKind, SurfaceParams, TopExpansion, find_surfaces,
+};
 
 /// How the contours of a layer are treated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

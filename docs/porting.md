@@ -151,6 +151,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `libslic3r/test_clipper_offset.cpp` | `crates/clipper/tests/clipper.rs` | A different offset for each side (`variable_offset`) |
 | `libslic3r/test_stl.cpp` | `crates/mesh/tests/read.rs` | |
 | `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |
+| `fff_print/test_perimeters.cpp` | `crates/toolpaths/tests/grown_tops.rs` | All but those of `top_surface_expansion` |
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
 | `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | |
 | `fff_print/test_printgcode.cpp`, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates and the list of settings |
