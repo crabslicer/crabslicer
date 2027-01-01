@@ -119,6 +119,33 @@ thead { border-bottom: 2px solid #1f2530; }
   .project > img { width: 112px; }
 }
 
+/* The features on the compatibility page */
+.group { margin: 64px 0 16px; font-size: 30px; }
+.features { table-layout: fixed; }
+.features thead { border-bottom-width: 1px; }
+.features thead th { padding-bottom: 8px; font-size: 16px; font-weight: 500; color: #4d5768; }
+.features th:first-child { width: 32%; }
+.features th:nth-child(2) { width: 130px; }
+.features td, .features tbody th { padding-block: 12px; vertical-align: top; }
+.features tbody th { font-weight: 500; }
+.numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 36px 48px; margin: 40px 0; }
+.numbers dt { font-weight: 500; }
+.numbers dd { margin: 0; }
+.numbers strong { display: block; font-size: 34px; line-height: 1.25; }
+.state { display: inline-block; padding: 1px 10px; border-radius: 6px; font-size: 16px; font-weight: 700; white-space: nowrap; }
+.state.yes { background: #cfe8d5; color: #14532d; }
+.state.partly { background: #f8e3b0; color: #653f00; }
+.state.no { background: #d5dbe5; color: #3d4656; }
+@media (max-width: 700px) {
+  .features thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .features, .features tbody { display: block; }
+  .features tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding-block: 12px; }
+  .features tbody th, .features td { padding: 0; }
+  .features tbody th:first-child { width: auto; }
+  .features td:last-child { grid-column: 1 / -1; }
+  .features td:empty { display: none; }
+}
+
 footer { border-top: 1px solid #c3cad6; color: #4d5768; }
 footer .wrap { padding-block: 32px 48px; font-size: 16px; }
 footer p { max-width: 52em; }

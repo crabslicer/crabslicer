@@ -133,7 +133,7 @@ and the page never stood still for more than 0.12 s. The worker uses one process
 
 ## What it does not do yet
 
-- The browser has to fetch 3.5 MB, compressed, and then the profiles.
+- The browser has to fetch 3.8 MB, compressed, and then the profiles.
 - All models have the same settings, and are printed together, layer by layer.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".
