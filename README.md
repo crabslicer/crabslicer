@@ -157,4 +157,7 @@ written from scratch and say at the top that they may be used under [MIT](LICENS
 To Alessandro Ranellucci and the Slic3r contributors, Prusa Research, Bambu Lab, SoftFever and everyone who has worked
 on OrcaSlicer. This project is their work in another language. See [NOTICE](NOTICE).
 
+To [SolidCraft](https://github.com/tangency-labs/solidcraft), whose CAD program in Rust, for the desktop and the web,
+inspired this one.
+
 CrabSlicer is independent, and not made or endorsed by the OrcaSlicer project.
