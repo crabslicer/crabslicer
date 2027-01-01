@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-app"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -853,14 +853,14 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-clipper"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crabslicer-geometry",
 ]
 
 [[package]]
 name = "crabslicer-conformance"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crabslicer-clipper",
  "crabslicer-gcode",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-gcode"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crabslicer-clipper",
  "crabslicer-geometry",
@@ -886,18 +886,18 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-geometry"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "crabslicer-mesh"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "crabslicer-profiles"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crabslicer-gcode",
  "crabslicer-geometry",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-simulation"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crabslicer-gcode",
  "crabslicer-geometry",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-slicing"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crabslicer-clipper",
  "crabslicer-geometry",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-toolpaths"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "crabslicer-clipper",
  "crabslicer-geometry",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-view"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -950,7 +950,7 @@ dependencies = [
 
 [[package]]
 name = "crabslicer-voronoi"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "crc32fast"
