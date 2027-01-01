@@ -93,6 +93,11 @@ impl Outlines {
         Bounds::of_polygons(self.source.polygons())
     }
 
+    /// The contours on which lines end.
+    pub fn outer(&self) -> &[Polygon] {
+        &self.contours[..self.outer]
+    }
+
     pub fn is_empty(&self) -> bool {
         self.contours.is_empty()
     }

@@ -3,12 +3,16 @@
 
 //! Joins sparse lines along the contours around them, or gives them a short piece of the contour to hold on to.
 
+mod support;
+
 use crabslicer_geometry::{Bounds, Point, Polygon, Scale};
 
 use super::edge_grid::EdgeGrid;
 use super::groups::Groups;
 use super::lines::Path;
 use crate::solid::EPSILON;
+
+pub(super) use support::join_support_lines;
 
 type Vector = [f64; 2];
 

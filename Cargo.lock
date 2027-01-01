@@ -870,6 +870,7 @@ dependencies = [
  "crabslicer-profiles",
  "crabslicer-simulation",
  "crabslicer-slicing",
+ "crabslicer-supports",
  "crabslicer-toolpaths",
 ]
 
@@ -925,6 +926,17 @@ dependencies = [
  "crabslicer-clipper",
  "crabslicer-geometry",
  "crabslicer-mesh",
+ "rayon",
+]
+
+[[package]]
+name = "crabslicer-supports"
+version = "0.1.3"
+dependencies = [
+ "crabslicer-clipper",
+ "crabslicer-geometry",
+ "crabslicer-slicing",
+ "crabslicer-toolpaths",
  "rayon",
 ]
 

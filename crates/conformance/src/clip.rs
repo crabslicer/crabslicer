@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Clips and offsets random polygons that cross themselves and each other, with every setting, and finds the tops,
-//! bottoms and walls of layers made of them.
+//! bottoms and walls of layers made of them, and the shapes of supports.
 //!
 //! All kinds of cases are compared, or only the kinds with the numbers given: see `KINDS`.
 //!
@@ -16,8 +16,9 @@ use crabslicer_clipper::{
     ClipError, Clipper, Corner, FillRule, Node, Operation, Role, Tree, offset, offset_to_regions, offset_twice,
     simplify, unite,
 };
-use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_geometry::{Point, Polygon, Region, Scale};
 use crabslicer_slicing::{ExpansionDirection, ExpansionLines, SurfaceParams, TopExpansion, find_surfaces};
+use crabslicer_supports::{ShapeParams, ShapeStyle, SupportShapes};
 use crabslicer_toolpaths::{
     Flow, Flows, Length, OverhangReversal, VariableWidth, WallDirection, WallParams, WallSequence, make_walls,
 };
@@ -28,7 +29,7 @@ use crate::{Failure, PLAIN, canonical, decode, expansion_numbers, named};
 /// Few enough for one run of the reference to be quick to repeat.
 const CASES_PER_ROUND: usize = 5000;
 
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     "paths",
     "with points on straight sides",
     "tree",
@@ -40,6 +41,7 @@ const KINDS: [&str; 11] = [
     "surfaces",
     "walls",
     "walls of varying width",
+    "shapes of supports",
 ];
 const OPERATIONS: [Operation; 4] = [Operation::Intersection, Operation::Union, Operation::Difference, Operation::Xor];
 const RULES: [FillRule; 4] = [FillRule::EvenOdd, FillRule::NonZero, FillRule::Positive, FillRule::Negative];
@@ -55,8 +57,15 @@ struct Case {
     deltas: [f32; 2],
     walls: Option<WallParams>,
     expansion: Option<TopExpansion>,
+    support: Option<Support>,
     subject: Vec<Polygon>,
     clip: Vec<Polygon>,
+}
+
+struct Support {
+    shape: ShapeParams,
+    growth: i64,
+    fills_holes: bool,
 }
 
 struct Random(u64);
@@ -192,6 +201,24 @@ impl Random {
         }
     }
 
+    /// As the settings make them: the sides of a grid grow by almost nothing, or by half a line.
+    fn support(&mut self) -> Support {
+        let line_width = (self.below(900) + 100) as f64 / 1000.0;
+        let gap = [0.0, 0.2, self.below(5000) as f64 / 1000.0][self.below(3) as usize];
+        let angle = [0.0, 45.0, 90.0, self.below(360) as f64][self.below(4) as usize];
+
+        Support {
+            shape: ShapeParams {
+                style: [ShapeStyle::Grid, ShapeStyle::Grid, ShapeStyle::Snug][self.below(3) as usize],
+                spacing: line_width + gap,
+                angle: f64::to_radians(angle),
+                line_width,
+            },
+            growth: [-3, (line_width * 500_000.0) as i64 + 5][self.below(2) as usize],
+            fills_holes: self.below(2) == 0,
+        }
+    }
+
     fn case(&mut self) -> Case {
         // Small grids make points and edges coincide; the largest is a kilometre.
         let grid = [6, 16, 1000, 100_000_000, 1_000_000_000_000][self.below(5) as usize];
@@ -204,6 +231,7 @@ impl Random {
             9 => grid.clamp(1000, 1_000_000_000),
             // Of a size that can be printed.
             10 => [2_000_000, 10_000_000, 50_000_000][self.below(3) as usize],
+            11 => [1000, 3_000_000, 10_000_000, 30_000_000][self.below(4) as usize],
             _ => grid,
         };
 
@@ -219,7 +247,7 @@ impl Random {
 
         let (subject_count, clip_count) = (self.below(4) + 1, if !(4..8).contains(&kind) { self.below(4) } else { 0 });
 
-        let mut walls = (kind >= 9).then(|| self.walls(grid as f64 * 1e-6));
+        let mut walls = (kind == 9 || kind == 10).then(|| self.walls(grid as f64 * 1e-6));
 
         if let Some(walls) = walls.as_mut().filter(|_| kind == 10) {
             walls.variable_width = Some(self.variable_width());
@@ -234,6 +262,7 @@ impl Random {
             deltas,
             walls,
             expansion: (kind == 8 && self.below(2) == 0).then(|| self.expansion(size * 1e-6)),
+            support: (kind == 11).then(|| self.support()),
             subject: self.polygons(subject_count, grid),
             clip: self.polygons(clip_count, grid),
         }
@@ -264,6 +293,12 @@ fn encode(cases: &[Case]) -> String {
             for number in expansion_numbers(&surface_params(case)) {
                 let _ = write!(text, " {number}");
             }
+        }
+
+        if let Some(Support { shape, growth, fills_holes }) = &case.support {
+            let ShapeParams { style, spacing, angle, line_width } = shape;
+            let (is_snug, fills_holes) = (i32::from(*style == ShapeStyle::Snug), i32::from(*fills_holes));
+            let _ = write!(text, " {is_snug} {spacing} {angle} {line_width} {growth} {fills_holes}");
         }
 
         for number in case.walls.iter().flat_map(wall_numbers) {
@@ -313,10 +348,19 @@ fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
         return Ok(plain(offset_regions(case)?).collect());
     }
 
-    // The same layer below and above another one.
     let rule = RULES[case.rule];
     let (outer, middle) = (unite(&case.subject, rule)?, unite(&case.clip, rule)?);
 
+    if let Some(Support { shape, growth, fills_holes }) = &case.support {
+        let [support, left_out] =
+            [outer, middle].map(|regions| regions.iter().flat_map(Region::polygons).cloned().collect::<Vec<_>>());
+
+        let shapes = SupportShapes::new(&support, &left_out, *shape, Scale::default())?;
+
+        return Ok(plain(without_holes(shapes.stretched(*growth, *fills_holes)?)).collect());
+    }
+
+    // The same layer below and above another one.
     if let Some(params) = &case.walls {
         let layers = make_walls(&[outer.clone(), middle, outer], params, &|| false)?;
 

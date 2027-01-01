@@ -14,6 +14,7 @@ mod lines;
 mod monotonic;
 mod over_sparse;
 mod patterns;
+mod support;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +25,7 @@ use crate::solid::{Exposed, FillArea, add_shells, grow_exposed, inside_walls};
 use crate::{BridgeLines, Flow, LayerWalls, Length, ToolpathError, for_each_layer};
 
 pub use fills::{Infill, make_infill};
+pub use support::{SupportFilling, SupportPattern};
 
 /// How lines are laid in an area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

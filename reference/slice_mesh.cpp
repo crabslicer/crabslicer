@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Runs OrcaSlicer's own slice_mesh(), slice_mesh_ex(), or that and then detect_surfaces_type(), the wall generator,
-// the infill or the G-code, on a job from the conformance tool, and prints the contours, regions, surfaces, walls,
-// infill or G-code. Never shipped.
+// the infill, the areas of supports or the G-code, on a job from the conformance tool, and prints the contours, regions,
+// surfaces, walls, infill, areas or G-code. Never shipped.
 
 #include <cstdio>
 #include <cstdlib>
@@ -13,6 +13,7 @@
 #include "gcode_text.hpp"
 #include "infill.hpp"
 #include "job.hpp"
+#include "support_areas.hpp"
 #include "surfaces.hpp"
 #include "walls.hpp"
 
@@ -131,6 +132,12 @@ int main(int argc, char **argv)
 
     if (header[4] == 4 || header[4] == 5) {
         print_infill(layers, settings, header[4] == 5, "layer\n");
+
+        return 0;
+    }
+
+    if (header[4] == 7) {
+        print_support_areas(layers, settings, "layer\n");
 
         return 0;
     }

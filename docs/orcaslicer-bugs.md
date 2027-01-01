@@ -1,0 +1,165 @@
+# Bugs found in OrcaSlicer
+
+Found while porting. All are in OrcaSlicer 2.5.5, and were looked up in its source once more on 1 January 2027. None
+of them has been reported to OrcaSlicer by us yet.
+
+- **Seen** means that it happened when slicing. **Read** means that the code shows it, but nobody has looked at what it
+  does to a print.
+- **Fixed here** means that CrabSlicer does it right. **Kept** means that CrabSlicer does the same, so that its result
+  stays the same as OrcaSlicer's.
+
+What only depends on the computer, such as the order of equal things, is no bug and is in
+[porting.md](porting.md#where-the-port-differs-on-purpose).
+
+| | Bug | Found by | Here |
+|---|---|---|---|
+| [1](#1-supports-fill-the-memory) | Supports fill the memory | Seen | Fixed here |
+| [2](#2-a-wall-without-width-stops-the-slicing) | A wall without width stops the slicing | Seen | Fixed here |
+| [3](#3-holes-in-models-of-several-metres) | Holes in models of several metres | Read | Fixed here |
+| [4](#4-the-wrong-outlines-are-removed) | The wrong outlines are removed | Read | Kept |
+| [5](#5-short-ends-of-walls-are-never-left-out) | Short ends of walls are never left out | Read | Kept |
+| [6](#6-the-shorter-way-is-taken-in-supports) | The shorter way is taken in supports | Read | Kept |
+| [7](#7-a-support-line-ends-in-the-wrong-place) | A support line ends in the wrong place | Read | Kept |
+| [8](#8-lengths-compared-with-squared-lengths) | Lengths compared with squared lengths | Read | Kept |
+| [9](#9-one-end-too-few-is-marked-as-used) | One end too few is marked as used | Read | Kept |
+| [10](#10-straight-lines-have-no-box) | Straight lines have no box | Read | Kept |
+| [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
+| [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
+
+Files are below `src/libslic3r`.
+
+## Slicing fails
+
+### 1. Supports fill the memory
+
+`Support/SupportMaterial.cpp`, `raft_and_intermediate_support_layers()`
+
+Where the support of one part ends as high as the support of another part begins, but for rounding, the gap between them
+is more than zero and less than `EPSILON`. Then `n_layers_extra = size_t(ceil((dist - EPSILON) / ...))` is 0. Only an
+`assert` checks that, which a release does not have. `-- n_layers_extra == 0` further down wraps around to the largest
+number there is, and layers are added until the memory is full.
+
+- **When:** seen with a random model of boxes with no gap between support and model below it, and a gap of 5.6e-17 mm.
+- **Fix:** `if (n_layers_extra == 0) continue;`, as the same function does a few lines on. The layer above then keeps a
+  height of 0, and has to be left out too: a line of that height throws `FlowErrorNegativeFlow`.
+- **Here:** both are done, in `crates/supports/src/areas.rs` and `lines.rs`. The reference is changed in the same way.
+
+### 2. A wall without width stops the slicing
+
+`VariableWidth.cpp` and `Flow.cpp`, `Flow::rounded_rectangle_extrusion_spacing()`
+
+With some settings, Arachne makes a line so narrow that the spacing of its flow is not above zero. That throws
+`FlowErrorNegativeSpacing`, and the whole print fails.
+
+- **Fix:** leave the line out.
+- **Here:** the slicing goes on.
+
+### 3. Holes in models of several metres
+
+`Polygon.cpp`, `point_in_polygon()`
+
+It multiplies differences of coordinates as `int64_t`. Beyond about two metres, the products no longer fit. A point may
+then seem to be on the other side of an outline, so that a hole ends up in the wrong part.
+
+- **Fix:** multiply as `double` or in 128 bits.
+- **Here:** done with numbers that are large enough.
+
+## The code does something else than it means to
+
+### 4. The wrong outlines are removed
+
+`Arachne/WallToolPaths.cpp`, `removeSmallAreas()`, without `remove_holes`
+
+Small holes inside outlines that are removed should go too. They are collected as copies in `small_holes`, and
+`*hole_it = std::move(*new_end)` writes to the copy. So the hole stays, and whatever comes last in the list is cut off
+in its place.
+
+- **Fix:** keep the places of the holes in the list, and not copies of them.
+
+### 5. Short ends of walls are never left out
+
+`Arachne/SkeletalTrapezoidation.cpp`, `filterCentral()`
+
+The condition is `edge.to->isLocalMaximum() && !edge.to->isLocalMaximum()`, which is never true, so the function does
+nothing.
+
+- **Fix:** not known. One of the two was probably meant to be `edge.from`, or another function.
+
+### 6. The shorter way is taken in supports
+
+`Fill/FillBase.cpp`, `base_support_extend_infill_lines()`
+
+A line that can go on along the outline to both sides should take the longer one:
+
+```cpp
+dist_y_prev < dist_y_next ? extend_prev_idx : extend_next_idx = -1;
+```
+
+C++ reads that as `a ? b : (c = -1)`. So where the next one is longer, nothing is changed, and the previous one is taken
+in both cases.
+
+- **Fix:** `(dist_y_prev < dist_y_next ? extend_prev_idx : extend_next_idx) = -1;`
+
+### 7. A support line ends in the wrong place
+
+`Fill/FillBase.cpp`, `emit_loops_in_band()`
+
+Where the traced part of the outline ends between its last point and its first, `iend` is set to 0, and `t1` becomes 0
+rather than the length of the outline. `t2` is that length then, and not the place of the point before. The end comes out
+close to the last point of the outline when it should be close to the first, and the other way around.
+
+- **Fix:** keep the places of the two points from before `iend` is set to 0.
+
+### 8. Lengths compared with squared lengths
+
+`Fill/FillBase.cpp`
+
+- `line_rounded_thick_segment_collision()` gives `offset` to a function that takes the radius squared, when a line of
+  infill is hardly longer than a point. The line above has `offset2` in the same place. The circle is then far too
+  small, and the outline beside such a line does not count as covered.
+- `emit_loops_in_band()` compares a `squaredNorm()` with `SCALED_EPSILON`. Two lines are joined when they are 10 units
+  apart, and not 100.
+
+### 9. One end too few is marked as used
+
+`Fill/FillBase.cpp`, `take()`
+
+When infill lines are joined along the outline, all ends between the two are marked as used. The loop ends when the
+_next_ one is the last, so the one right before it is not marked.
+
+- **Fix:** `cp != cp_end` as the condition.
+
+### 10. Straight lines have no box
+
+`BoundingBox.hpp`, `construct()`
+
+A box around a line that is exactly upright or level has no width or no height, and so it is not `defined`. When boxes
+are merged, such a one is left out. `PerimeterGenerator.cpp` takes a box like that to cut the layer below, before it
+looks for steep overhangs. So part of the layer below may be missing there.
+
+- **When:** only with `overhang_reverse`.
+- **Fix:** ask for the box with its border (`IncludeBoundary`).
+
+## Harmless
+
+### 11. The wipe tower is looked for in the corner
+
+`GCode.cpp`, where the islands of a layer are put in order
+
+`wipe_tower_x` and `wipe_tower_y` are in millimetres, but go into a `Point`, which is in millionths of them. So the order
+is worked out as if the tower were in the corner of the bed, also when there is no tower.
+
+- **Fix:** `Point::new_scale(...)`.
+
+### 12. The height is written twice
+
+`GCode.cpp`
+
+After some changes of layer, `;HEIGHT:` comes twice with the same number: once with the layer and once with the first
+line.
+
+## Adding one
+
+Add a row to the table and a section: the file and the function, what goes wrong and when, the fix, and what CrabSlicer
+does. Look it up in OrcaSlicer's source first, and make sure that it is not one of the changes in `reference/`. When one is
+reported, link the issue. When a new version has fixed one, say which.

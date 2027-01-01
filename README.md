@@ -86,10 +86,10 @@ a profile asks for one of them, both slicers get the nearest setting that CrabSl
 
 | What is ported, against OrcaSlicer 2.5.5 | Compared | Identical |
 |---|---|---|
-| **Layers**, from 27 models sliced 264 ways, 96 of them all the way to G-code | 818,400 | 818,400 |
+| **Layers**, from 28 models sliced 344 ways, 152 of them all the way to G-code | 1,166,445 | 1,166,445 |
 | **Random polygons**, united, cut, offset, split into surfaces and given walls | 1,999,383 | 1,999,383 |
 | **Profiles**: every printer, quality and filament, with all of its settings | 12,795 | 12,795 |
-| **Whole prints**, one for each of 1,184 printers, of the same 27 models | 31,968 | 31,968 |
+| **Whole prints**, one for each of 1,184 printers, of 27 of those models | 31,968 | 31,968 |
 
 Two million random polygons were tried; OrcaSlicer itself gives up on the walls of the other 617.
 [docs/porting.md](docs/porting.md) tells how, and lists the few places where the port differs on purpose. OrcaSlicer's
@@ -105,6 +105,7 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-voronoi`](crates/voronoi)** | Divides the plane by which line segment is nearest, for the walls. |
 | **[`crabslicer-slicing`](crates/slicing)** | Cuts a mesh into contours and solid regions, and finds tops, bottoms and bridges. |
 | **[`crabslicer-toolpaths`](crates/toolpaths)** | Lays the walls and the infill of each layer. |
+| **[`crabslicer-supports`](crates/supports)** | Where supports go and the lines they are made of. No G-code prints them yet. |
 | **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
 | **[`crabslicer-simulation`](crates/simulation)** | Follows G-code as a printer would, and tells how long each move takes. |
 | **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |

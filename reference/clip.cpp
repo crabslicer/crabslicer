@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Runs OrcaSlicer's own Clipper, offsets, surfaces and walls on cases from the conformance tool and prints the results. Never shipped.
+// Runs OrcaSlicer's own Clipper, offsets, surfaces, walls and shapes of supports on cases from the conformance tool and prints the results. Never shipped.
 
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +10,7 @@
 #include <clipper2/clipper.h>
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
+#include "supports.hpp"
 #include "surfaces.hpp"
 #include "walls.hpp"
 
@@ -166,6 +167,19 @@ int main()
         }
 
         ExPolygons regions = union_ex(subject, rule);
+
+        if (kind == 11) {
+            SupportShape shape;
+            shape.is_snug     = number() != 0;
+            shape.spacing     = number();
+            shape.angle       = number();
+            shape.line_width  = number();
+            shape.growth      = coord_t(number());
+            shape.fills_holes = number() != 0;
+            print(support_shapes(to_polygons(regions), to_polygons(union_ex(clip, rule)), shape));
+
+            continue;
+        }
 
         if (kind >= 9) {
             std::vector<double> settings(WALL_NUMBERS);

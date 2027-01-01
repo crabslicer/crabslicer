@@ -10,7 +10,7 @@ use crabslicer_clipper::{FillRule, Operation, clip};
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, path_length, simplify_path};
 use crabslicer_slicing::LayerHeights;
 use crabslicer_toolpaths::{
-    Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_round_trip, order_with_least_travel,
+    Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_round_trip, order_with_least_travel, shorten,
 };
 
 use crate::brim::{Brims, make_brims};
@@ -19,7 +19,7 @@ use crate::cooling::{
     WIPE,
 };
 use crate::format::general;
-use crate::lines::{Line, Loop, Role, shorten};
+use crate::lines::{Line, Loop, Role};
 use crate::outline_tree::OutlineTree;
 use crate::overhangs::{Step, cut_at_overhangs};
 use crate::params::{BrimKind, Flavor, GcodeParams};

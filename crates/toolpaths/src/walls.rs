@@ -44,7 +44,8 @@ pub enum Length {
 }
 
 impl Length {
-    pub(crate) fn of(self, whole: f64) -> f64 {
+    /// In millimetres.
+    pub fn of(self, whole: f64) -> f64 {
         match self {
             Length::Millimetres(length) => length,
             Length::Percent(percent) => whole * percent / 100.0,

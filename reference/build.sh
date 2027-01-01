@@ -46,7 +46,7 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # counts on another header for <sstream>.
 FLAGS+=(-include no_step.hpp -include sstream)
 
-FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
+FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp supports.cpp support_areas.cpp)
 
 for name in "${PLAIN[@]}"; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
@@ -57,7 +57,7 @@ done
 # this change.
 SORT=std::stable_sort
 [ -z "${UNMODIFIED:-}" ] || SORT=std::sort
-KEPT='ipRectilinear|ipAlignedRectilinear|ipCrossHatch|ipMonotonic|ipGrid|ipTriangles|ipStars|ipCubic|ipMonotonicLine'
+KEPT='ipRectilinear|ipAlignedRectilinear|ipCrossHatch|ipMonotonic|ipGrid|ipTriangles|ipStars|ipCubic|ipMonotonicLine|ipSupportBase|ipConcentric'
 PATTERNS="/case ($KEPT):/!s/return new Fill[A-Za-z0-9:]+\\(\\);/return new FillRectilinear();/"
 
 for name in "${CHANGED[@]}"; do
@@ -78,12 +78,15 @@ r seam_curve.inc
 }' "$file" ;;
     # A print that is not made by its constructor has no virtual functions.
     Brim) sed 's/print\.print_object_ids()/print.Print::print_object_ids()/' "$file" ;;
+    # Between supports with a gap of nothing but rounding, it would make layers until the memory is full.
+    Support/SupportMaterial) sed 's/^\( *\)assert(n_layers_extra > 0);$/\1if (n_layers_extra == 0) continue;/' "$file" ;;
     *) cat "$file" ;;
     esac | sed -e "s/std::sort(/$SORT(/g" -e 's|#include "\.\./|#include "|' \
         -e 's|#include "RegionExpansion|#include "Algorithm/RegionExpansion|' \
         -e 's|#include "Fill\([^/"]*\)"|#include "Fill/Fill\1"|' \
         -e 's|#include "SeamPlacer|#include "GCode/SeamPlacer|' \
         -e 's|#include "SeamContour|#include "GCode/SeamContour|' -e 's|#include "PreciseSeam|#include "GCode/PreciseSeam|' \
+        -e 's|#include "Support\([^/"]*\)"|#include "Support/Support\1"|' -e 's|#include "BeltFloor|#include "Support/BeltFloor|' \
         -e 's|#include "CoolingBuffer|#include "GCode/CoolingBuffer|' | copy "build/$name.cpp"
     FILES+=("build/$name.cpp")
 done
@@ -141,6 +144,11 @@ awk '/^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(i
     "$SOURCE/src/libslic3r/Print.cpp" | copy build/make_skirt.inc
 grep -q 'm_skirt_brim_groups.push_back' build/make_skirt.inc
 
+# The grid that supports are stretched into, for supports.cpp.
+awk '/^static (std::vector<unsigned char> rasterize_polygons|Polygons contours_simplified)\(/ || /^(struct SupportGridParams|class SupportGridPattern)/ { inside = 1 } inside { print } /^};?$/ { inside = 0 }' \
+    "$SOURCE/src/libslic3r/Support/SupportMaterial.cpp" | sed "s/std::sort(/$SORT(/g" | copy build/support_grid.inc
+grep -q 'smooth_outward(closing(' build/support_grid.inc
+
 # What an automatic brim wants to know of the material and the speeds.
 awk '/^void Model::set(PrintSpeedTable|ExtruderParams)\(|^double Model::(findMaxSpeed|getThermalLength)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
     "$SOURCE/src/libslic3r/Model.cpp" | copy build/model_brim.inc
@@ -187,7 +195,7 @@ for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
     OBJECTS+=("$object")
     newer=("$file" "${SHARED[@]}")
-    case "$file" in */*) ;; *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc) ;; esac
+    case "$file" in */*) ;; *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc build/support_grid.inc) ;; esac
     if [ ! -e "$object" ] || [ -n "$(find "${newer[@]}" -newer "$object")" ]; then
         while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.1; done
         clang++ "${FLAGS[@]}" -c "$file" -o "$object" & PIDS+=($!)

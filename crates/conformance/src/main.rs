@@ -18,6 +18,7 @@ mod clip;
 mod gcode;
 mod infill;
 mod profiles;
+mod supports;
 mod times;
 mod versions;
 mod walls;
@@ -34,11 +35,13 @@ use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, LayerHeights, SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces,
     slice_mesh, slice_regions,
 };
+use crabslicer_supports::{Model, draw_supports, find_support_areas};
 use crabslicer_toolpaths::{InfillParams, find_fill_areas, make_infill, make_walls};
 
 use cases::{Case, Stage};
 use gcode::{MadePart, gcode_numbers, named_gcode, part_lines};
 use infill::{infill_numbers, named_area, named_infill};
+use supports::{named_lines, named_supports, support_lines};
 use walls::{NUMBERS, named_walls, wall_numbers};
 
 type Failure = Box<dyn std::error::Error>;
@@ -142,6 +145,29 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();
 
             Ok(named_gcode(make_gcode(&objects, &print.infill, params, &CustomGcode::default(), &|| false)?))
+        }
+        Stage::Supports(settings) => {
+            let (print, params) = &**settings;
+            let heights = even_heights(&print.infill, layers.len());
+            let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
+            let walls = make_walls(&layers, &print.walls, &|| false)?;
+            let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print.infill, &|| false)?;
+            let fills = make_infill(&areas, &heights, &print.infill, &|| false)?;
+
+            let model = Model {
+                heights: &heights,
+                layers: &layers,
+                surfaces: &surfaces,
+                walls: &walls,
+                areas: &areas,
+                fills: &fills,
+            };
+
+            let supports = find_support_areas(&model, params, &|| false)?;
+            let mut named = named_supports(supports.clone());
+            named.append(&mut named_lines(draw_supports(&model, supports, params, &|| false)?));
+
+            Ok(named)
         }
         _ => {
             let to_named = |layer: Vec<Region>| layer.into_iter().map(|region| (PLAIN.to_owned(), region)).collect();
@@ -296,8 +322,15 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
     }
 
     let text = std::str::from_utf8(&output.stdout)?;
-    let expected = if matches!(case.stage, Stage::Gcode(_)) { gcode::decode(text) } else { decode(text)? };
-    let actual = run_port(case)?;
+    let mut expected = if matches!(case.stage, Stage::Gcode(_)) { gcode::decode(text) } else { decode(text)? };
+    let mut actual = run_port(case)?;
+
+    // Supports have layers of their own, and more or fewer of them are a difference like any other.
+    if matches!(case.stage, Stage::Supports(_)) {
+        let count = expected.len().max(actual.len());
+        expected.resize(count, Vec::new());
+        actual.resize(count, Vec::new());
+    }
 
     if expected.len() != actual.len() {
         return Err(format!("{model}, {}: {} layers, not {}", case.name, actual.len(), expected.len()).into());
@@ -316,8 +349,8 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 
         let (expected_count, actual_count) = (expected.len(), actual.len());
 
-        // Of walls, the order and the starts matter.
-        if !matches!(case.stage, Stage::Walls(_) | Stage::Areas(_) | Stage::Fills(_) | Stage::Gcode(_))
+        // Of walls and what comes after them, the order and the starts matter.
+        if matches!(case.stage, Stage::Contours | Stage::Regions | Stage::Surfaces(_))
             && canonical(expected.clone()) == canonical(actual.clone())
         {
             tally.same_contours += 1;
@@ -397,6 +430,7 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Areas(_) => 4,
         Stage::Fills(_) => 5,
         Stage::Gcode(_) => 6,
+        Stage::Supports(_) => 7,
     };
 
     let mut settings = match &case.stage {
@@ -404,6 +438,7 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Walls(params) => wall_numbers(params),
         Stage::Areas(print) | Stage::Fills(print) => infill_numbers(print),
         Stage::Gcode(settings) => gcode_numbers(&settings.0, &settings.1),
+        Stage::Supports(settings) => infill_numbers(&settings.0),
         _ => Vec::new(),
     };
 
@@ -423,8 +458,10 @@ fn encode(case: &Case) -> Vec<u8> {
     case.mesh.triangles.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.heights.iter().for_each(|value| bytes.extend(value.to_ne_bytes()));
 
-    if let Stage::Gcode(settings) = &case.stage {
-        bytes.extend(part_lines(&settings.2).into_bytes());
+    match &case.stage {
+        Stage::Gcode(settings) => bytes.extend(part_lines(&settings.2).into_bytes()),
+        Stage::Supports(settings) => bytes.extend(support_lines(&settings.1).into_bytes()),
+        _ => {}
     }
 
     bytes

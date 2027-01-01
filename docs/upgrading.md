@@ -100,6 +100,7 @@ running. Then update these, with what was counted and not with what it should be
 - the table in the README
 - the speeds in `docs/app.md`
 - the list of tests, and where the port differs on purpose, in `docs/porting.md`
+- the bugs in `docs/orcaslicer-bugs.md` that the new version has fixed
 
 [The website](https://github.com/crabslicer/crabslicer.github.io) repeats them. Prepare a pull request there, and merge it
 after the one here:

@@ -9,12 +9,15 @@ community. Each ported file names the OrcaSlicer files it comes from.
 crates/clipper is ported from OrcaSlicer's changed copy of Clipper2 2.0.1, copyright Angus Johnson 2010-2025
 (https://www.angusj.com), under the Boost Software License 1.0: see LICENSES/BSL-1.0.txt.
 
+crates/supports/src/raster.rs is ported from Anti-Grain Geometry 2.4, copyright Maxim Shemanarev 2002-2005
+(http://www.antigrain.com). Its notice is at the top of that file.
+
 crates/voronoi is ported from Boost.Polygon 1.90 (https://www.boost.org), copyright Andrii Sydorchuk 2010-2012, under the
 Boost Software License 1.0: see LICENSES/BSL-1.0.txt.
 
-crates/toolpaths/src/arachne is ported from OrcaSlicer's changed copy of a part of CuraEngine
-(https://github.com/Ultimaker/CuraEngine), copyright Ultimaker B.V., under the GNU Affero General Public License,
-version 3.
+crates/toolpaths/src/arachne and crates/supports/src/smooth.rs are ported from OrcaSlicer's changed copy of parts of
+CuraEngine (https://github.com/Ultimaker/CuraEngine), copyright Ultimaker B.V., under the GNU Affero General Public
+License, version 3.
 
 The fit of a curve in crates/gcode/src/spline.rs follows FullPivHouseholderQR of Eigen (https://eigen.tuxfamily.org),
 under the Mozilla Public License 2.0: https://www.mozilla.org/MPL/2.0/.

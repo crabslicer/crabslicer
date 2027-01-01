@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.5.5: Brim.cpp, Print.cpp (_make_skirt), Polygon.cpp (convex_points and concave_points) and
-// ClipperUtils.cpp (union_pt_chained_outside_in).
+// Ported from OrcaSlicer 2.5.5: Brim.cpp, Print.cpp (_make_skirt), Polygon.cpp (convex_points and concave_points).
 
 //! Flat lines around the first layer of a model that hold it to the bed.
 
 use std::f64::consts::PI;
 
 use crabslicer_clipper::{
-    ClipError, Corner, FillRule, Operation, clip_to_regions, nest, offset_polygon, offset_polygons,
+    ClipError, Corner, FillRule, Operation, clip_to_regions, offset_polygon, offset_polygons,
     offset_polygons_to_regions, offset_to_regions, offset_twice, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, math, simplify_path};
-use crabslicer_toolpaths::{Flow, order_by_distance};
+use crabslicer_toolpaths::{Flow, order_outside_in};
 
 use crate::export::{Solid, center_of_mass};
 use crate::params::{AutoBrim, Brim, BrimEars, BrimKind, GcodeParams};
@@ -394,38 +393,8 @@ impl<'a> Maker<'a> {
             left = offset_to_regions(&simplified(&left, tolerance), 0.3 * self.line, self.round)?;
         }
 
-        outside_in(&rings)
+        order_outside_in(&rings)
     }
-}
-
-/// Each ring and then those in it, with little travel between those beside each other. They end where they start.
-fn outside_in(rings: &[Polygon]) -> Result<Vec<Vec<Point>>, ClipError> {
-    let tree = nest(rings)?;
-    let mut loops = Vec::new();
-
-    // The next one comes last.
-    let ordered = |nodes: &[usize]| {
-        let places: Vec<_> = nodes.iter().map(|&node| [tree.nodes[node].points[0]; 2].into()).collect();
-        let order = order_by_distance(&places, None).into_iter().map(|(index, _)| nodes[index]);
-
-        order.rev().collect::<Vec<usize>>()
-    };
-
-    let mut pending = ordered(&tree.roots);
-
-    while let Some(node) = pending.pop() {
-        let mut ring = Polygon::new(tree.nodes[node].points.clone());
-
-        if crabslicer_geometry::signed_area(&ring.points) < 0.0 {
-            ring.points.reverse();
-        }
-
-        ring.points.extend(ring.points.first().copied());
-        loops.push(ring.points);
-        pending.extend(ordered(&tree.nodes[node].children));
-    }
-
-    Ok(loops)
 }
 
 /// How wide a brim a model needs so that it neither tips over nor comes off as it cools, in millimetres.

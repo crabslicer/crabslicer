@@ -519,6 +519,16 @@ pub fn offset_twice(regions: &[Region], first: f32, second: f32, corner: Corner)
     Ok(to_regions(offset::offset_contours(paths.iter().map(Vec::as_slice), second, corner)?.tree()?))
 }
 
+/// As [`offset_twice`], for contours, where those that run clockwise are holes.
+pub fn offset_polygons_twice<'a>(
+    polygons: impl IntoIterator<Item = &'a Polygon>,
+    first: f32,
+    second: f32,
+    corner: Corner,
+) -> Result<Vec<Polygon>, ClipError> {
+    offset_polygons(&offset_polygons(polygons, first, corner)?, second, corner)
+}
+
 /// Leaves out points within `tolerance` of the contours without them, and mends what then crosses itself.
 pub fn simplify(region: &Region, tolerance: f64) -> Result<Vec<Region>, ClipError> {
     unite(&simplify_to_polygons(region, tolerance)?, FillRule::NonZero)

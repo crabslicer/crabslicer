@@ -346,7 +346,14 @@ fn spread(width: i64, spacing: i64) -> i64 {
 }
 
 /// Lines from side to side, turned by `angle`. `None` when the outlines are not proper ones.
-fn sweep(outlines: &Outlines, angle: f64, margin: i64, spacing: i64, shift: i64, lines: &mut Vec<Path>) -> Option<()> {
+pub(super) fn sweep(
+    outlines: &Outlines,
+    angle: f64,
+    margin: i64,
+    spacing: i64,
+    shift: i64,
+    lines: &mut Vec<Path>,
+) -> Option<()> {
     let bounds = outlines.bounds()?;
     let shift = -shift.rem_euclid(spacing);
     let start = shift + align(bounds.min.x - shift, spacing);

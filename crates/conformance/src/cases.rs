@@ -10,6 +10,7 @@ use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, RegionParams, SliceParams, SlicingMode, SurfaceParams, TopExpansion,
 };
+use crabslicer_supports::SupportParams;
 use crabslicer_toolpaths::{
     Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallDirection, WallParams,
     WallSequence,
@@ -17,6 +18,7 @@ use crabslicer_toolpaths::{
 
 use crate::gcode::printed;
 use crate::infill::Print;
+use crate::supports::supported_prints;
 
 pub struct Case {
     pub name: &'static str,
@@ -62,6 +64,7 @@ pub enum Stage {
     /// Areas, and the lines in them.
     Fills(Box<Print>),
     Gcode(Box<(Print, GcodeParams, Vec<Part>)>),
+    Supports(Box<(Print, SupportParams)>),
 }
 
 pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
@@ -208,6 +211,12 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         // Every other one turned, which has overhangs everywhere.
         let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
         cases.push(wall_case(name, mesh.clone(), params, walls, heights));
+    }
+
+    for (index, (name, print, supports)) in supported_prints().into_iter().enumerate() {
+        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+        let stage = Stage::Supports(Box::new((print, supports)));
+        cases.push(Case { name, mesh: mesh.clone(), stage, params, heights: heights.clone() });
     }
 
     for variable_width in [None, Some(VariableWidth::default())] {

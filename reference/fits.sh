@@ -55,10 +55,15 @@ fits 1 "$LIBRARY/Geometry/VoronoiUtilsCgal.cpp" '\(const Point &pt\) \{ return \
 fits 1 "$LIBRARY/Geometry/VoronoiUtilsCgal.cpp" 'class Epick'
 fits 1 "$LIBRARY/Geometry/VoronoiUtilsCgal.cpp" '^bool VoronoiUtilsCgal::is_voronoi_diagram_planar_intersection'
 
+# A gap of nothing but rounding between supports, which would be filled with layers until the memory is full.
+fits 1 "$LIBRARY/Support/SupportMaterial.cpp" '^ *assert\(n_layers_extra > 0\);$'
+fits 2 "$LIBRARY/Support/SupportMaterial.cpp" 'n_layers_extra == 0'
+
 # Single functions.
 fits 1 "$LIBRARY/PrintObject.cpp" '^void PrintObject::detect_surfaces_type\(\)'
 fits 16 "$LIBRARY/Print.cpp" '^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height|bool Print::has_(belt_brim|tilted_belt|brim)|Polygons Print::get_extruder_shared_printable_polygon|std::vector<Polygons> Print::get_extruder_printable_polygons|std::vector<ObjectID> Print::print_object_ids)\(\)|^int Print::get_(config_index|nozzle_config_index|filament_config_indx)\('
 fits 5 "$LIBRARY/Model.cpp" '^void Model::set(PrintSpeedTable|ExtruderParams)\(|^double Model::(findMaxSpeed|getThermalLength)\('
+fits 4 "$LIBRARY/Support/SupportMaterial.cpp" '^static (std::vector<unsigned char> rasterize_polygons|Polygons contours_simplified)\(|^(struct SupportGridParams|class SupportGridPattern)'
 fits 1 "$LIBRARY/utils.cpp" '^size_t get_utf8_sequence_length\(const char'
 fits 1 "$LIBRARY/GCode/Thumbnails.cpp" '^std::pair<.*make_and_check_thumbnail_list\(const std::string'
 

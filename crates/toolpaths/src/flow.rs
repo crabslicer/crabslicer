@@ -85,6 +85,11 @@ impl Flow {
         if is_usable && spacing.is_finite() { Ok(flow) } else { Err(ToolpathError::LineTooNarrow) }
     }
 
+    /// One as wide, pressed onto a layer that is further away or nearer.
+    pub fn with_height(self, height: f32) -> Result<Self, ToolpathError> {
+        Self::new(self.width, height)
+    }
+
     /// One that takes `ratio` times as much, but lies as far from the next line as before.
     pub fn with_ratio(self, ratio: f64) -> Result<Self, ToolpathError> {
         /// In mm². Less of a change is none.
@@ -162,11 +167,11 @@ impl Flow {
     }
 
     /// Cut off to whole units, not rounded.
-    pub(crate) fn scaled_width(&self, scale: Scale) -> i64 {
+    pub fn scaled_width(&self, scale: Scale) -> i64 {
         scale.scaled(self.width.into()) as i64
     }
 
-    pub(crate) fn scaled_spacing(&self, scale: Scale) -> i64 {
+    pub fn scaled_spacing(&self, scale: Scale) -> i64 {
         scale.scaled(self.spacing.into()) as i64
     }
 }

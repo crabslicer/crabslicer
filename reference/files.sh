@@ -8,11 +8,12 @@ PLAIN=(libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox Cl
     PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder Slicing PlaceholderParser \
     GCode/AdaptivePAProcessor GCode/AdaptivePAInterpolator GCode/PchipInterpolatorHelper GCode/GCodeProcessor GCode/ToolOrdering GCodeReader GCode/SeamContour GCode/PreciseSeam LocalesUtils \
     MultiNozzleUtils IMEXHelpers GCode/WipePathHelpers GCode/MachineKinematics GCode/OrderingStrategies Fill/FillCornerSmoothing \
-    BeltTransform GCode/MachineFrameTransform GCode/ElegooGCodeProcessorHelper InstanceLock PresetCacheFormat FilamentMixer Fill/AdaptiveInfillField GCode/ExclusionVolumePathCheck \
+    BeltTransform Support/BeltFloorContext GCode/MachineFrameTransform GCode/ElegooGCodeProcessorHelper InstanceLock PresetCacheFormat FilamentMixer Fill/AdaptiveInfillField GCode/ExclusionVolumePathCheck \
     Preset PresetBundle AppConfig Geometry/Voronoi Geometry/VoronoiUtils Arachne/SkeletalTrapezoidationGraph Arachne/WallToolPaths \
     Arachne/BeadingStrategy/{BeadingStrategy,BeadingStrategyFactory,DistributedBeadingStrategy,LimitedBeadingStrategy} \
     Arachne/BeadingStrategy/{OuterWallInset,Redistribute,Widening}BeadingStrategy Arachne/utils/{ExtrusionLine,PolylineStitcher,SquareGrid})
 
 # With the changes that build.sh makes, which PerimeterGenerator.cpp gets too, and single functions of others.
 CHANGED=(TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/RegionExpansion Fill/Fill Fill/FillBase \
-    Fill/FillRectilinear ShortestPath Brim GCode GCode/CoolingBuffer GCode/SeamPlacer Arachne/SkeletalTrapezoidation)
+    Fill/FillRectilinear Fill/FillConcentric ShortestPath Brim GCode GCode/CoolingBuffer GCode/SeamPlacer Arachne/SkeletalTrapezoidation \
+    Support/SupportMaterial Support/SupportCommon)

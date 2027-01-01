@@ -1,0 +1,413 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ported from OrcaSlicer 2.5.5: SupportMaterial.cpp (detect_overhangs, OverhangCluster and the first half of
+// top_contact_layers).
+
+//! Finds the parts of a model that need something below them.
+
+use crabslicer_clipper::{ClipError, Corner, FillRule, Operation, clip_to_regions, offset, offset_to_regions};
+use crabslicer_geometry::{Bounds, Point, Polygon, Region, math};
+use crabslicer_toolpaths::ToolpathError;
+
+use crate::bridges::without_bridges;
+use crate::params::Degrees;
+use crate::{Model, SupportParams, Threshold, do_overlap, for_each, grow, intersect, overlaps, polygons, subtract};
+
+/// What is larger than this in both directions holds itself, in millimetres.
+const WELL_HELD: f64 = 6.0;
+
+/// A tail higher than this needs no support, in millimetres.
+const HIGHEST_TAIL: f32 = 16.0;
+
+/// A tail that grows by more than this from one layer to the next is none, in millimetres.
+const TAIL_GROWTH: f64 = 5.0;
+
+/// What reaches further than this from the layer below is never small, in millimetres.
+const LONGEST_REACH: f64 = 3.0;
+
+/// What of a layer needs support.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Overhangs {
+    /// Those that turned out to be small are left as empty regions.
+    pub regions: Vec<Region>,
+    pub tails: Vec<Tail>,
+
+    /// Regions that reach far out.
+    far: Vec<Region>,
+}
+
+/// A small part of a layer that stands on nothing, or only on another tail.
+#[derive(Clone, Debug)]
+pub(crate) struct Tail {
+    pub region: Region,
+
+    /// From where the tail begins to the top of this layer, in millimetres.
+    height: f32,
+}
+
+/// Of each layer, in the order of the layers. The first lies on the bed and needs none.
+///
+/// `covered` is what has something of the model below it, when supports may not stand there.
+pub(crate) fn find_overhangs(
+    model: &Model,
+    params: &SupportParams,
+    covered: Option<&[Vec<Polygon>]>,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Overhangs>, ToolpathError> {
+    let mut found = for_each(model.layers.len(), |layer| {
+        if is_cancelled() {
+            return Err(ToolpathError::Cancelled);
+        }
+
+        match layer {
+            0 => Ok(Overhangs::default()),
+            _ => overhangs_of(model, layer, params, covered.map(|covered| &covered[layer][..])),
+        }
+    })?;
+
+    if params.finds_overhangs {
+        for layer in 1..found.len() {
+            if is_cancelled() {
+                return Err(ToolpathError::Cancelled);
+            }
+
+            extend_tails(model, layer, params, &mut found)?;
+        }
+    }
+
+    if params.leaves_out_small {
+        leave_out_small(&mut found, params, is_cancelled)?;
+    }
+
+    Ok(found)
+}
+
+fn overhangs_of(
+    model: &Model,
+    layer: usize,
+    params: &SupportParams,
+    covered: Option<&[Polygon]>,
+) -> Result<Overhangs, ToolpathError> {
+    let width = params.outer_wall.scaled_width(params.scale) as f32;
+    let below = polygons(&model.layers[layer - 1]);
+    let own: Vec<Polygon> = model.surfaces[layer].iter().flat_map(|own| own.region.polygons()).cloned().collect();
+    let reach = allowed_reach(model, layer, params, width);
+
+    let mut tails = Vec::new();
+    let mut overhangs = Vec::new();
+
+    if reach == 0.0 {
+        overhangs = subtract(&own, &below)?;
+
+        if let Some(covered) = covered {
+            overhangs = subtract(&overhangs, covered)?;
+        }
+    } else if params.finds_overhangs {
+        overhangs = subtract(&own, &grow(&below, reach)?)?;
+
+        if let Some(covered) = covered.filter(|covered| !covered.is_empty()) {
+            overhangs = subtract(&overhangs, covered)?;
+        }
+
+        // All of what hangs over, where some of it hangs over too far.
+        if !overhangs.is_empty() {
+            overhangs = subtract(&intersect(&grow(&overhangs, reach)?, &own)?, &below)?;
+        }
+
+        let (found, printed) = find_tails(model, layer, width, params)?;
+        tails = found;
+
+        for tail in &tails {
+            let bare = subtract_regions(std::slice::from_ref(tail), &printed)?;
+
+            overhangs.extend(polygons(&offset_to_regions(&bare, share(width, 0.05), Corner::default())?));
+        }
+    }
+
+    if !overhangs.is_empty() && params.leaves_out_bridges {
+        overhangs = without_bridges(&overhangs, model, layer, params)?;
+    }
+
+    let is_narrow = |overhangs: &[Polygon]| -> Result<bool, ClipError> {
+        let least = crabslicer_clipper::offset_polygons(overhangs, share(width, -0.1), Corner::default())?;
+
+        Ok(least.is_empty())
+    };
+
+    if overhangs.is_empty() || is_narrow(&overhangs)? {
+        overhangs.clear();
+    } else if params.expansion != 0.0 {
+        overhangs = grow(&overhangs, params.scaled(params.expansion))?;
+    }
+
+    let regions = crabslicer_clipper::unite(&overhangs, FillRule::NonZero)?;
+    let height = model.height(layer) as f32;
+
+    // Nothing but what is small asks for these.
+    let far =
+        if params.leaves_out_small { far_ones(&regions, model, layer, width.max(reach), params)? } else { vec![] };
+
+    Ok(Overhangs { regions, tails: tails.into_iter().map(|region| Tail { region, height }).collect(), far })
+}
+
+/// How far a layer may reach beyond the one below, in units. Zero if not at all.
+fn allowed_reach(model: &Model, layer: usize, params: &SupportParams, width: f32) -> f32 {
+    /// Flatter than this has no meaning.
+    const STEEPEST: f64 = 89.0;
+
+    if layer < params.enforced_layers {
+        return 0.0;
+    }
+
+    match params.threshold {
+        Threshold::Angle(angle) => {
+            let angle = (angle + 1.0).min(STEEPEST).to_radians_as_orca();
+
+            params.scaled(model.height(layer - 1) / math::tan(angle))
+        }
+        Threshold::Overlap(overlap) => width - params.scaled(overlap.of(f64::from(width) * params.scale.mm_per_unit())),
+    }
+}
+
+fn share(width: f32, share: f64) -> f32 {
+    (share * f64::from(width)) as f32
+}
+
+/// Small islands with nothing below them, and all that was printed below the layer.
+fn find_tails(
+    model: &Model,
+    layer: usize,
+    width: f32,
+    params: &SupportParams,
+) -> Result<(Vec<Region>, Vec<Region>), ClipError> {
+    let survives = |region: &Region, delta: f32| -> Result<bool, ClipError> {
+        Ok(!offset(std::slice::from_ref(region), delta, Corner::default())?.is_empty())
+    };
+
+    let largest = params.scale.scaled(WELL_HELD) * params.scale.scaled(WELL_HELD);
+    let mut small = Vec::new();
+
+    for region in model.layers[layer].iter().filter(|region| region.area() < largest) {
+        if survives(region, share(width, -0.5))? && survives(region, share(width, -0.1))? {
+            small.push(region);
+        }
+    }
+
+    if small.is_empty() {
+        return Ok(Default::default());
+    }
+
+    // Only what is wide enough to be printed holds anything.
+    let mut printed = Vec::new();
+
+    for region in &model.layers[layer - 1] {
+        if survives(region, -width / 2.0)? {
+            printed.push(region.clone());
+        }
+    }
+
+    let mut tails = Vec::new();
+
+    for region in small {
+        let grown = offset_to_regions(std::slice::from_ref(region), share(width, 0.5), Corner::default())?;
+
+        if !do_overlap(&grown, &printed)? {
+            tails.push(region.clone());
+        }
+    }
+
+    Ok((tails, printed))
+}
+
+/// Those of `regions` with a corner far from everything that the layer below holds.
+fn far_ones(
+    regions: &[Region],
+    model: &Model,
+    layer: usize,
+    reach: f32,
+    params: &SupportParams,
+) -> Result<Vec<Region>, ClipError> {
+    if regions.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let reach = (f64::from(reach) + params.scale.scaled(0.1)) as f32;
+    let held = offset_to_regions(&model.layers[layer - 1], reach, Corner::default())?;
+    let mut far = Vec::new();
+
+    for region in regions {
+        let edge = intersect_regions(std::slice::from_ref(region), &held)?;
+        let edge: Vec<Point> = edge.iter().flat_map(Region::polygons).flat_map(|edge| &edge.points).copied().collect();
+
+        if edge.is_empty() {
+            continue;
+        }
+
+        let distance = |point: &Point| edge.iter().map(|edge| edge.distance_squared(*point)).fold(f64::MAX, f64::min);
+
+        if region.outline.points.iter().any(|point| distance(point).sqrt() > params.scale.scaled(LONGEST_REACH)) {
+            far.push(region.clone());
+        }
+    }
+
+    Ok(far)
+}
+
+/// Finds the islands of a layer that stand on a tail, and are still part of it.
+fn extend_tails(
+    model: &Model,
+    layer: usize,
+    params: &SupportParams,
+    found: &mut [Overhangs],
+) -> Result<(), ToolpathError> {
+    let scaled = |length: f64| params.scale.scaled(length);
+    let (lower, upper) = found.split_at_mut(layer);
+    let (below, own) = (&lower[layer - 1].tails, &mut upper[0]);
+
+    if below.is_empty() {
+        return Ok(());
+    }
+
+    let tails: Vec<Region> = below.iter().map(|tail| tail.region.clone()).collect();
+    let [tails_width, tails_depth] = size_of(&tails);
+
+    for region in &model.layers[layer] {
+        let island = std::slice::from_ref(region);
+        let held = intersect_regions(island, &tails)?;
+
+        if held.is_empty() || size_of(&held).iter().all(|&size| size as f64 > scaled(WELL_HELD)) {
+            continue;
+        }
+
+        let mut height = model.height(layer) as f32;
+
+        for tail in below {
+            if overlaps(&tail.region, region)? {
+                height += tail.height;
+                break;
+            }
+        }
+
+        if height > HIGHEST_TAIL {
+            continue;
+        }
+
+        let beyond = subtract_regions(island, &tails)?;
+        let [width, depth] = size_of(&beyond);
+        let most = scaled(TAIL_GROWTH) as i64;
+        let widest = (-5.0 * scaled(params.line_width)) as f32;
+
+        if (width - tails_width > most && depth - tails_depth > most)
+            || !offset(&beyond, widest, Corner::default())?.is_empty()
+        {
+            continue;
+        }
+
+        own.regions.extend(subtract_regions(island, &model.layers[layer - 1])?);
+        own.tails.push(Tail { region: region.clone(), height });
+    }
+
+    Ok(())
+}
+
+fn size_of(regions: &[Region]) -> [i64; 2] {
+    let Bounds { min, max } = Bounds::of_polygons(regions.iter().map(|region| &region.outline)).unwrap_or_default();
+
+    [max.x - min.x, max.y - min.y]
+}
+
+fn subtract_regions(regions: &[Region], others: &[Region]) -> Result<Vec<Region>, ClipError> {
+    combine(Operation::Difference, regions, others)
+}
+
+fn intersect_regions(regions: &[Region], others: &[Region]) -> Result<Vec<Region>, ClipError> {
+    combine(Operation::Intersection, regions, others)
+}
+
+fn combine(operation: Operation, regions: &[Region], others: &[Region]) -> Result<Vec<Region>, ClipError> {
+    let others = others.iter().flat_map(Region::polygons);
+
+    clip_to_regions(operation, regions.iter().flat_map(Region::polygons), others, FillRule::NonZero)
+}
+
+/// Overhangs of layers that follow each other, and lie beside or above each other.
+struct Cluster {
+    /// The layer and the number of each.
+    members: Vec<(usize, usize)>,
+
+    /// Seen from above, and a line wider.
+    shadow: Vec<Region>,
+    first: usize,
+    last: usize,
+    is_far: bool,
+}
+
+fn leave_out_small(
+    found: &mut [Overhangs],
+    params: &SupportParams,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<(), ToolpathError> {
+    let width = params.scale.scaled(params.line_width);
+    let mut clusters: Vec<Cluster> = Vec::new();
+
+    for (layer, overhangs) in found.iter().enumerate().skip(1) {
+        if is_cancelled() {
+            return Err(ToolpathError::Cancelled);
+        }
+
+        for (index, region) in overhangs.regions.iter().enumerate() {
+            let grown = offset_to_regions(std::slice::from_ref(region), width as f32, Corner::default())?;
+            let mut own = None;
+
+            for (index, cluster) in clusters.iter().enumerate() {
+                let is_near = layer + 1 >= cluster.first && layer <= cluster.last + 1;
+
+                if is_near && do_overlap(&grown, &cluster.shadow)? {
+                    own = Some(index);
+                    break;
+                }
+            }
+
+            let own = own.unwrap_or_else(|| {
+                let (members, shadow) = (Vec::new(), Vec::new());
+                clusters.push(Cluster { members, shadow, first: layer, last: layer, is_far: false });
+
+                clusters.len() - 1
+            });
+
+            let cluster = &mut clusters[own];
+            cluster.members.push((layer, index));
+            cluster.last = layer;
+            cluster.is_far |= do_overlap(std::slice::from_ref(region), &overhangs.far)?;
+
+            if !grown.is_empty() {
+                let both = cluster.shadow.iter().chain(&grown).flat_map(Region::polygons);
+
+                cluster.shadow = crabslicer_clipper::unite(both, FillRule::NonZero)?;
+            }
+        }
+    }
+
+    for cluster in clusters {
+        if cluster.is_far || has_tail(&cluster, found)? {
+            continue;
+        }
+
+        let inside = offset_to_regions(&cluster.shadow, -width as f32, Corner::default())?;
+
+        if size_of(&inside).iter().any(|&size| (size as f64) < 2.0 * width) {
+            cluster.members.iter().for_each(|&(layer, index)| found[layer].regions[index] = Region::default());
+        }
+    }
+
+    Ok(())
+}
+
+fn has_tail(cluster: &Cluster, found: &[Overhangs]) -> Result<bool, ClipError> {
+    for tail in found[cluster.first..=cluster.last].iter().flat_map(|overhangs| &overhangs.tails) {
+        if do_overlap(std::slice::from_ref(&tail.region), &cluster.shadow)? {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}

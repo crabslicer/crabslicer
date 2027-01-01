@@ -18,6 +18,8 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 
 ## Where the port differs on purpose
 
+The bugs that were found on the way have [a list of their own](orcaslicer-bugs.md), with those that are kept.
+
 - **Rounding.** OrcaSlicer rounds differently on ARM than on x86, because ARM builds do `a*b+c` in one step. The port
   gives x86's result everywhere. Only lengths in the print time are added up as on ARM, where the
   comparison is made; x86 may differ there in the last digit.
@@ -35,8 +37,12 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 - **Walls without any width.** With some settings a line of Arachne's comes out so narrow that OrcaSlicer stops slicing.
   The port goes on.
 - **Order of a layer's cuts.** OrcaSlicer's depends on its threads. The port's is the order of the triangles.
-- **Time-lapse pictures.** On printers with a moving bed or several nozzles, OrcaSlicer writes the profile's time-lapse
-  G-code twice in a layer. The port writes it once, and `build.sh` makes the reference do so too.
+- **Time-lapse pictures.** On printers with a moving bed or several nozzles, OrcaSlicer 2.5.5 writes the profile's
+  time-lapse G-code in the middle or at the end of a layer. The port writes it at the start, as for other printers, and
+  `build.sh` makes the reference do so too.
+- **Supports with next to no gap between them.** Where the support of one part ends as high as that on another, but for
+  rounding, OrcaSlicer 2.5.5 makes layers until the memory is full. The port makes none, and the reference is changed to
+  do so too.
 - **What a profile asks for that is not there yet.** Such a setting is changed to the nearest that is
   (`crates/profiles/src/supported.rs`), and `Plan::changes` says so in plain words. OrcaSlicer gets the changed settings
   too when prints are compared.
@@ -54,7 +60,8 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 | G-code | `GCode`, `GCodeWriter`, `CoolingBuffer`, `SeamPlacer`, the skirt in `Print` | Done, but for what is listed below |
 | Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
 | Print time | `GCodeProcessor` | Done, but for what is listed below |
-| Supports, multi-material | | |
+| Supports | `SupportMaterial`, `SupportCommon`, `SupportParameters`, part of `MutablePolygon` and of Anti-Grain Geometry; for the lines `Fill/FillConcentric` and parts of `FillBase` and `FillRectilinear` | Normal supports, grid and snug, from the model down to the bed, with dense layers next to the model and the lines of them all. No G-code prints them yet, and what is listed below is missing |
+| Multi-material | | |
 
 Left out of the surfaces so far:
 
@@ -103,6 +110,15 @@ Left out of the G-code so far:
 - **Vase mode** from start to end, arcs, scarf seams, input shaping, and pressure advance that adapts to the speed.
 - **Firmware other than Marlin, Klipper, RepRapFirmware and Repetier.**
 - **Time and filament estimates** in the file itself, thumbnails, and the list of settings at the end of the file.
+
+Left out of the supports so far:
+
+- **The G-code.** The lines are there, but profiles that ask for supports still get none.
+- **Dense layers drawn as loops** (`support_interface_loop_pattern`), **ironed** or from another filament, and supports
+  filled with a **honeycomb**.
+- **Tree supports** and **rafts**.
+- **Supports that were painted**, and parts of a model that say where there should be some or none.
+- **Printers with a belt**, and beds that are tilted to make up for a crooked printer.
 
 Left out of the profiles so far:
 
@@ -173,6 +189,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
 | `fff_print/test_printgcode.cpp` of 2.4.2, `test_gcode.cpp`, `test_skirt_brim.cpp`, `test_cooling.cpp`, `test_wipe.cpp` | `crates/gcode/tests/gcode.rs`, `crates/gcode/src/brim.rs` | Those of painted brim ears, brims on belts, a skirt for each object, supports, estimates, arcs, wiping inwards, overhang fans and the list of settings |
+| `fff_print/test_support_material.cpp` | `crates/supports/tests/supports` | Those of rafts, ironing, tree supports and the G-code |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Checking names in branches that are not taken, which only OrcaSlicer's own tools do |
 | `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs`, `planning.rs` | Those of a second filament, several nozzles and Bambu Lab's arcs |
 | `fff_print/test_gcodeprocessor.cpp` of 2.5.5 | `crates/simulation/tests/planning.rs` | All but those of Klipper's saved states and of temperatures |

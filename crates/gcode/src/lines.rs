@@ -4,7 +4,7 @@
 //! Lines as they are printed, and rings of them that can be opened anywhere.
 
 use crabslicer_geometry::{Point, Scale, path_length};
-use crabslicer_toolpaths::{FillKind, Flow, LoopKind, WallKind, WallLoop};
+use crabslicer_toolpaths::{FillKind, Flow, LoopKind, WallKind, WallLoop, shorten};
 
 /// What a line is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,30 +327,6 @@ fn closest_on_segment(point: Point, a: Point, b: Point) -> Point {
     }
 
     if a.distance_squared(point) < b.distance_squared(point) { a } else { b }
-}
-
-/// Takes `length` units off the end of a path.
-pub fn shorten(points: &mut Vec<Point>, mut length: f64) {
-    while length > 0.0
-        && let Some(last) = points.pop()
-    {
-        let Some(&before) = points.last() else {
-            return;
-        };
-
-        let squared = before.distance_squared(last);
-
-        if squared > length * length {
-            let share = length / squared.sqrt();
-            let between = |last: i64, before: i64| (last as f64 + (before as f64 - last as f64) * share) as i64;
-
-            points.push(Point::new(between(last.x, before.x), between(last.y, before.y)));
-
-            return;
-        }
-
-        length -= squared.sqrt();
-    }
 }
 
 #[cfg(test)]
