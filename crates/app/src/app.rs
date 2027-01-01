@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -15,8 +13,9 @@ use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
 
 use crate::files::{self, Opened};
-use crate::job::{self, Model, Printer, Sliced};
+use crate::job::{Model, Printer};
 use crate::settings::{Field, ROWS, Settings, Tab};
+use crate::task::Task;
 use crate::theme::{self, Icon, Look};
 
 const EXAMPLE: &[u8] = include_bytes!("../../../tests/data/extruder_idler.obj");
@@ -130,11 +129,7 @@ struct Wanted {
 struct Running {
     wanted: Wanted,
     since: Instant,
-    is_cancelled: Arc<AtomicBool>,
-    result: Receiver<Result<Sliced, String>>,
-    /// In a browser, which must show that it is busy before it is.
-    #[cfg(target_arch = "wasm32")]
-    start: Option<(u8, Box<dyn FnOnce()>)>,
+    task: Task,
 }
 
 struct Finished {
@@ -209,7 +204,7 @@ impl App {
 
         match model {
             Ok(model) => {
-                self.cancel();
+                self.running = None;
                 self.view.set_model(&self.graphics.device, &model.mesh.vertices, &model.mesh.triangles);
                 self.wanted.file += 1;
                 self.wanted.scale = 100.0;
@@ -251,34 +246,10 @@ impl App {
         let (_, nozzle_temperature, bed_temperature) = FILAMENTS[wanted.filament];
         let printer = Printer { bed: PRINTERS[wanted.printer].1, nozzle_temperature, bed_temperature };
         let settings = wanted.settings.clone();
-        let is_cancelled = Arc::new(AtomicBool::new(false));
-        let (sender, result) = channel();
-        let (cancelled, repaint) = (is_cancelled.clone(), context.clone());
-        let work = move || {
-            let _ = sender.send(job::slice(&model, &settings, &printer, &|| cancelled.load(Ordering::Relaxed)));
-            repaint.request_repaint();
-        };
 
-        self.cancel();
         self.error = None;
-
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(work);
-
-        self.running = Some(Running {
-            wanted,
-            since: Instant::now(),
-            is_cancelled,
-            result,
-            #[cfg(target_arch = "wasm32")]
-            start: Some((2, Box::new(work))),
-        });
-    }
-
-    fn cancel(&mut self) {
-        if let Some(running) = self.running.take() {
-            running.is_cancelled.store(true, Ordering::Relaxed);
-        }
+        self.running =
+            Some(Running { wanted, since: Instant::now(), task: Task::start(context, model, settings, printer) });
     }
 
     /// Takes what has been sent since the last picture.
@@ -291,18 +262,7 @@ impl App {
             files::read_dropped(context, file, self.opened.0.clone());
         }
 
-        #[cfg(target_arch = "wasm32")]
-        if let Some((pictures, work)) = self.running.as_mut().and_then(|running| running.start.take()) {
-            if pictures == 0 {
-                work();
-            } else if let Some(running) = &mut self.running {
-                running.start = Some((pictures - 1, work));
-            }
-
-            context.request_repaint();
-        }
-
-        let Some(Ok(result)) = self.running.as_ref().map(|running| running.result.try_recv()) else { return };
+        let Some(result) = self.running.as_ref().and_then(|running| running.task.result()) else { return };
         let Some(running) = self.running.take() else { return };
 
         match result {
@@ -727,9 +687,8 @@ impl App {
                 let is_fresh = self.finished.as_ref().is_some_and(|finished| finished.wanted == self.wanted);
 
                 if self.running.is_some() {
-                    // A browser is too busy to hear it.
-                    if cfg!(not(target_arch = "wasm32")) && theme::main_button(ui, look, "Cancel").clicked() {
-                        self.cancel();
+                    if theme::main_button(ui, look, "Cancel").clicked() {
+                        self.running = None;
                     }
                 } else if self.model.is_some() {
                     if self.mode == Mode::Preview && is_fresh {

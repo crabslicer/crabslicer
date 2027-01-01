@@ -44,10 +44,14 @@ graphics memory.
 In the browser it was tried with WebGPU, and with WebGL 2 for those without it, up to 577,686 lines. Drawing was not
 timed there.
 
+## Slicing beside the interface
+
+On the desktop, slicing has its own thread. In a browser, each slicing gets a new worker, which is handed the page's
+engine ready to run. Cancelling stops the worker, and its memory goes with it. Slicing those 577,686 lines took 2.6 s,
+and the page never stood still for more than 0.12 s. The worker uses one processor core; the desktop uses them all.
+
 ## What the test does not do
 
-- **In a browser, the page stands still while it slices**: 2.6 s for those 577,686 lines, and it cannot be cancelled.
-  The slicing should move to a worker, as the demo in `web/` already does it.
 - The browser has to fetch 3.5 MB, compressed.
 - One model at a time, always in the middle of the bed. It can be scaled, but not moved or turned.
 - Settings that the engine lacks are shown as "Not yet".

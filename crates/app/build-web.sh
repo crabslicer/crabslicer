@@ -14,4 +14,4 @@ fi
 cargo build --release --lib --target wasm32-unknown-unknown -p crabslicer-app
 wasm-bindgen --target web --no-typescript --remove-producers-section --out-dir target/app-web \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/crabslicer_app.wasm"
-cp crates/app/web/index.html target/app-web/
+cp crates/app/web/* target/app-web/

@@ -6,6 +6,7 @@ mod app;
 mod files;
 mod job;
 mod settings;
+mod task;
 mod theme;
 
 pub use job::{Model, Printer, Sliced, slice};

@@ -46,6 +46,41 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// One number for each setting, in the order of the rows, for `from_numbers`.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn to_numbers(&self) -> Vec<f64> {
+        let mut settings = self.clone();
+
+        ROWS.iter()
+            .filter_map(|row| match row.field {
+                Field::Number { of, .. } => Some(*of(&mut settings)),
+                Field::Pattern { of, choices } => {
+                    let pattern = *of(&mut settings);
+                    choices.iter().position(|choice| choice.1 == pattern).map(|index| index as f64)
+                }
+                Field::NotYet => None,
+            })
+            .collect()
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn from_numbers(numbers: &[f64]) -> Self {
+        let mut settings = Self::default();
+        let fields = ROWS.iter().map(|row| &row.field).filter(|field| !matches!(field, Field::NotYet));
+
+        for (field, &number) in fields.zip(numbers) {
+            match field {
+                Field::Number { of, .. } => *of(&mut settings) = number,
+                Field::Pattern { of, choices } => *of(&mut settings) = choices[number as usize].1,
+                Field::NotYet => {}
+            }
+        }
+
+        settings
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Quality,
@@ -189,6 +224,31 @@ mod tests {
                 Field::NotYet => {}
             }
         }
+    }
+
+    #[test]
+    fn settings_survive_as_numbers() {
+        // All are named here, so that a new one without a row is noticed.
+        let settings = Settings {
+            layer_height: 0.12,
+            walls: 3.0,
+            top_layers: 5.0,
+            bottom_layers: 6.0,
+            top_pattern: Pattern::Rectilinear,
+            density: 35.0,
+            sparse_pattern: Pattern::Cubic,
+            direction: 30.0,
+            first_layer_speed: 21.0,
+            outer_wall_speed: 22.0,
+            inner_wall_speed: 23.0,
+            sparse_speed: 24.0,
+            solid_speed: 25.0,
+            top_speed: 26.0,
+            travel_speed: 27.0,
+        };
+
+        assert_eq!(Settings::from_numbers(&settings.to_numbers()), settings);
+        assert_eq!(Settings::from_numbers(&Settings::default().to_numbers()), Settings::default());
     }
 
     #[test]

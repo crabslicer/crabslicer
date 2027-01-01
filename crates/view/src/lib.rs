@@ -116,7 +116,7 @@ pub struct View {
     grid: wgpu::Buffer,
     model: Option<(wgpu::Buffer, wgpu::Buffer)>,
     lines: Vec<LineBuffer>,
-    layer_ends: Vec<usize>,
+    layer_ends: Vec<u32>,
     target: Option<Target>,
     /// What is in the texture now.
     drawn: Option<Picture>,

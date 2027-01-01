@@ -32,7 +32,7 @@ pub struct Look {
 const DARK: Look = Look {
     bar: Color32::from_rgb(0x19, 0x1d, 0x26),
     bar_ink: Color32::from_rgb(0xe6, 0xe9, 0xef),
-    bar_accent: Color32::from_rgb(0xf0, 0x69, 0x3b),
+    bar_accent: Color32::from_rgb(0xff, 0xb3, 0x94),
     panel: Color32::from_rgb(0x26, 0x2b, 0x35),
     rule: Color32::from_rgb(0x40, 0x48, 0x57),
     field: Color32::from_rgb(0x1b, 0x1f, 0x28),
@@ -56,7 +56,7 @@ const DARK: Look = Look {
 const LIGHT: Look = Look {
     bar: Color32::from_rgb(0x2b, 0x30, 0x3b),
     bar_ink: Color32::from_rgb(0xe6, 0xe9, 0xef),
-    bar_accent: Color32::from_rgb(0xf0, 0x69, 0x3b),
+    bar_accent: Color32::from_rgb(0xff, 0xb3, 0x94),
     panel: Color32::from_rgb(0xf8, 0xf9, 0xfb),
     rule: Color32::from_rgb(0xcd, 0xd3, 0xdd),
     field: Color32::WHITE,

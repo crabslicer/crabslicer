@@ -46,7 +46,7 @@ pub(crate) struct Line {
 pub struct Lines {
     pub(crate) lines: Vec<Line>,
     /// For each layer, the number of the first line after it.
-    layer_ends: Vec<usize>,
+    layer_ends: Vec<u32>,
 }
 
 impl Lines {
@@ -75,7 +75,7 @@ impl Lines {
     }
 
     pub fn end_layer(&mut self) {
-        self.layer_ends.push(self.lines.len());
+        self.layer_ends.push(self.lines.len() as u32);
     }
 
     pub fn layer_count(&self) -> usize {
@@ -91,14 +91,31 @@ impl Lines {
         self.lines.is_empty()
     }
 
-    pub(crate) fn into_layer_ends(self) -> Vec<usize> {
+    /// For each layer, the number of the first line after it.
+    pub fn layer_ends(&self) -> &[u32] {
+        &self.layer_ends
+    }
+
+    /// All lines, for `read` in another part of the same program.
+    pub fn as_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.lines)
+    }
+
+    /// Lines made elsewhere, from so many of their bytes, which `copy` puts in place.
+    pub fn read(size: usize, layer_ends: Vec<u32>, copy: impl FnOnce(&mut [u8])) -> Self {
+        let mut lines = vec![Line::zeroed(); size / size_of::<Line>()];
+        copy(bytemuck::cast_slice_mut(&mut lines));
+        Self { lines, layer_ends }
+    }
+
+    pub(crate) fn into_layer_ends(self) -> Vec<u32> {
         self.layer_ends
     }
 }
 
 /// The lines of the lowest `count` layers.
-pub(crate) fn lowest(layer_ends: &[usize], count: usize) -> Range<usize> {
-    0..count.min(layer_ends.len()).checked_sub(1).map_or(0, |last| layer_ends[last])
+pub(crate) fn lowest(layer_ends: &[u32], count: usize) -> Range<usize> {
+    0..count.min(layer_ends.len()).checked_sub(1).map_or(0, |last| layer_ends[last] as usize)
 }
 
 #[cfg(test)]
@@ -115,6 +132,20 @@ mod tests {
         assert_eq!(lines.lines[0].shape >> 12 & 0xfff, 200);
         assert_eq!(lines.lines[0].shape >> 24, crate::FIRST_LINE_COLOR + 3);
         assert_eq!(size_of::<Line>(), 24);
+    }
+
+    #[test]
+    fn lines_can_be_copied_as_bytes() {
+        let mut lines = Lines::default();
+        lines.add_path([[0.0, 0.0], [1.0, 0.0], [1.0, 2.0]], 0.4, 0.45, 0.2, LineKind::Top);
+        lines.end_layer();
+        lines.end_layer();
+
+        let bytes = lines.as_bytes();
+        let copy = Lines::read(bytes.len(), lines.layer_ends().to_vec(), |into| into.copy_from_slice(bytes));
+
+        assert_eq!((copy.len(), copy.layer_count()), (2, 2));
+        assert_eq!(copy.as_bytes(), bytes);
     }
 
     #[test]
