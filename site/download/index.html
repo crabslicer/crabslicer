@@ -50,7 +50,93 @@
           </div>
         </div>
         <p>CrabSlicer is at its very beginning, and nobody has printed with it yet. Look through the G&#8209;code before you print.</p>
-        <img class="shot" src="../images/app.jpg" width="2400" height="1500" alt="CrabSlicer with a crab printed halfway in the preview, settings on the left, and the time and filament of each type of line on the right">
+        <!-- Pictures of the app. The labels inside them are where the app has its buttons. Their names are in the row above,
+             so screen readers don't need them. -->
+        <fieldset class="tour">
+          <legend>Look around in the app</legend>
+          <div class="choices">
+            <label><input type="radio" name="view" id="view-prepare">Prepare</label>
+            <label><input type="radio" name="view" id="view-preview" checked>Preview</label>
+            <label><input type="radio" name="view" id="view-simulation">Simulation</label>
+            <label><input type="radio" name="view" id="view-file">File</label>
+            <label><input type="radio" name="view" id="view-printer">Printer</label>
+          </div>
+          <div class="views">
+            <figure data-view="prepare">
+              <div class="picture">
+                <img src="../images/app-prepare.jpg" width="2400" height="1500" loading="lazy" alt="CrabSlicer with a model of a crab on the bed of a Voron, settings on the left, and buttons to move, turn and arrange it">
+                <div class="spots" aria-hidden="true">
+                  <label for="view-preview" style="left: 8.2%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-printer" style="left: 15.5%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-preview" style="left: 90.7%; top: 93.4%; width: 7.8%; height: 4.6%"></label>
+                </div>
+              </div>
+              <figcaption>Place your models on the bed, and choose the printer, filament and settings.</figcaption>
+            </figure>
+            <figure data-view="preview">
+              <div class="picture">
+                <img src="../images/app.jpg" width="2400" height="1500" loading="lazy" alt="The crab printed halfway in the preview, with the time and filament of each type of line on the right">
+                <div class="spots" aria-hidden="true">
+                  <label for="view-prepare" style="left: 0.9%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-printer" style="left: 15.5%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-simulation" style="left: 48.4%; top: 5.5%; width: 5.7%; height: 6.0%"></label>
+                  <label for="view-file" style="left: 54.2%; top: 5.5%; width: 4.7%; height: 6.0%"></label>
+                  <label for="view-printer" style="left: 93.1%; top: 93.4%; width: 5.3%; height: 4.6%"></label>
+                </div>
+              </div>
+              <figcaption>See every line that will be printed, layer by layer, and what takes the time.</figcaption>
+            </figure>
+            <figure data-view="simulation">
+              <div class="picture">
+                <img src="../images/app-simulation.jpg" width="2400" height="1500" loading="lazy" alt="The nozzle at work on a wall of the crab, with its speed, flow and place at that moment on the right">
+                <div class="spots" aria-hidden="true">
+                  <label for="view-prepare" style="left: 0.9%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-preview" style="left: 8.2%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-printer" style="left: 15.5%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-preview" style="left: 48.4%; top: 5.5%; width: 5.7%; height: 6.0%"></label>
+                  <label for="view-file" style="left: 58.9%; top: 5.5%; width: 4.6%; height: 6.0%"></label>
+                  <label for="view-printer" style="left: 93.1%; top: 91.4%; width: 5.3%; height: 4.7%"></label>
+                </div>
+              </div>
+              <figcaption>Play the print move by move, with the speed and flow at each moment.</figcaption>
+            </figure>
+            <figure data-view="file">
+              <div class="picture">
+                <img src="../images/app-file.jpg" width="2400" height="1500" loading="lazy" alt="The G-code beside the crab, with what each line does in words, and the line that the nozzle is at marked">
+                <div class="spots" aria-hidden="true">
+                  <label for="view-prepare" style="left: 0.9%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-preview" style="left: 8.2%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-printer" style="left: 15.5%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-preview" style="left: 48.4%; top: 5.5%; width: 5.7%; height: 6.0%"></label>
+                  <label for="view-simulation" style="left: 58.9%; top: 5.5%; width: 4.6%; height: 6.0%"></label>
+                  <label for="view-simulation" style="left: 39.7%; top: 17.1%; width: 2.0%; height: 3.2%"></label>
+                  <label for="view-printer" style="left: 93.1%; top: 91.4%; width: 5.3%; height: 4.7%"></label>
+                </div>
+              </div>
+              <figcaption>Read the G&#8209;code, with what each line does in plain words.</figcaption>
+            </figure>
+            <figure data-view="printer">
+              <div class="picture">
+                <img src="../images/app-printer.jpg" width="2400" height="1500" loading="lazy" alt="Four printers in a list, two of them printing. The crab is shown as far as it is printed, with the temperatures, and about 20 minutes left">
+                <div class="spots" aria-hidden="true">
+                  <label for="view-prepare" style="left: 0.9%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                  <label for="view-preview" style="left: 8.2%; top: 5.5%; width: 6.9%; height: 9.0%"></label>
+                </div>
+              </div>
+              <figcaption>Print on the printers on your network that run Klipper or OctoPrint, and follow them. Those in the picture are made up.</figcaption>
+            </figure>
+          </div>
+        </fieldset>
+        <script>
+          // Browsers would scroll up to the button that a label belongs to.
+          for (const spot of document.querySelectorAll('.spots label')) {
+            spot.addEventListener('click', (event) => {
+              event.preventDefault();
+              spot.control.checked = true;
+              spot.control.focus({ preventScroll: true });
+            });
+          }
+        </script>
       </section>
 
       <section class="dark" id="build">

@@ -107,7 +107,35 @@ thead { border-bottom: 2px solid #1f2530; }
 .systems > div { padding: 28px; border-radius: 14px; background: #dde2ea; }
 .systems .works { background: #fff; }
 .systems h2 { margin-bottom: 8px; font-size: 26px; letter-spacing: 0; }
-.shot { width: 100%; height: auto; margin-top: 56px; border-radius: 14px; }
+
+/* The pictures of the app to click through, on the download page */
+.tour { min-width: 0; margin: 56px 0 0; padding: 0; border: 0; }
+.tour legend { margin-bottom: 16px; padding: 0; font-size: 26px; font-weight: 800; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
+.choices label { position: relative; padding: 9px 18px; border-radius: 8px; background: #dde2ea; font-weight: 500; cursor: pointer; }
+.choices label:hover { background: #cdd4e0; }
+.choices label:has(:checked) { background: #1f2530; color: #fff; }
+.choices label:has(:focus-visible) { outline: 3px solid #f0693b; outline-offset: 3px; }
+.choices input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.views { display: grid; }
+.views figure { grid-area: 1 / 1; min-width: 0; margin: 0; visibility: hidden; }
+.views figcaption { margin-top: 16px; }
+.tour:has(#view-prepare:checked) [data-view=prepare],
+.tour:has(#view-preview:checked) [data-view=preview],
+.tour:has(#view-simulation:checked) [data-view=simulation],
+.tour:has(#view-file:checked) [data-view=file],
+.tour:has(#view-printer:checked) [data-view=printer] { visibility: visible; }
+.picture { position: relative; overflow: hidden; border-radius: 14px; }
+.picture img { width: 100%; height: auto; }
+.spots label { position: absolute; border-radius: 6px; cursor: pointer; }
+.spots label:hover { background: #ffffff1f; }
+
+/* Too small to read as a whole there, so it shows the middle, without the buttons. */
+@media (max-width: 700px) {
+  .picture img { height: 110vw; object-fit: cover; object-position: 62% 50%; }
+  [data-view=file] img, [data-view=printer] img { object-position: 2% 50%; }
+  .spots { display: none; }
+}
 
 /* The projects on the ecosystem page */
 .project { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 24px 56px; padding-block: 48px; border-top: 1px solid #c3cad6; }
