@@ -2,8 +2,7 @@
 // Ported from OrcaSlicer 2.4.2: PrintObject.cpp (detect_surfaces_type).
 
 use crabslicer_clipper::{
-    ClipError, Corner, FillRule, Operation, clip_to_regions, offset_contours, offset_one_to_regions, offset_to_regions,
-    offset_twice,
+    ClipError, Corner, FillRule, Operation, clip_to_regions, offset_polygons, offset_to_regions, offset_twice,
 };
 use crabslicer_geometry::{Polygon, Region, Scale};
 
@@ -176,7 +175,7 @@ fn split_layer(
 fn without_crack(bottom: Vec<Surface>, crack: &Region, narrow: f32) -> Result<Vec<Surface>, ClipError> {
     let corner = Corner::default();
 
-    if !offset_one_to_regions(crack, -narrow, corner)?.is_empty() {
+    if !offset_to_regions(std::slice::from_ref(crack), -narrow, corner)?.is_empty() {
         return Ok(bottom);
     }
 
@@ -190,7 +189,7 @@ fn without_crack(bottom: Vec<Surface>, crack: &Region, narrow: f32) -> Result<Ve
         }
     }
 
-    let around = offset_one_to_regions(crack, narrow, corner)?;
+    let around = offset_to_regions(std::slice::from_ref(crack), narrow, corner)?;
     let mut result = Vec::new();
 
     for Surface { kind, region } in &bottom {
@@ -227,7 +226,7 @@ fn add_second_bridge(
             continue;
         }
 
-        let below = offset_contours(below, SAFETY_OFFSET, corner)?;
+        let below = offset_polygons(below, SAFETY_OFFSET, corner)?;
         let over = clip_to_regions(Operation::Intersection, surface.region.polygons(), &below, FillRule::NonZero)?;
         let mut bridge = offset_to_regions(&offset_to_regions(&over, -walls, corner)?, walls, corner)?;
 
@@ -259,7 +258,7 @@ fn subtract<'a>(
 }
 
 fn subtract_safely(subject: &[Region], clip: &[Region]) -> Result<Vec<Region>, ClipError> {
-    let clip = offset_contours(clip.iter().flat_map(Region::polygons), SAFETY_OFFSET, Corner::default())?;
+    let clip = offset_polygons(clip.iter().flat_map(Region::polygons), SAFETY_OFFSET, Corner::default())?;
 
     subtract(subject.iter().flat_map(Region::polygons), &clip)
 }

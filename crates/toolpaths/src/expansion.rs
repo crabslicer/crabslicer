@@ -4,7 +4,7 @@
 //! Grows regions into others beside them, step by step like a wave, so that it goes round corners and not through gaps.
 
 use crabslicer_clipper::{
-    ClipError, Corner, End, FillRule, Operation, Spot, clip, offset_contours, offset_outline,
+    ClipError, Corner, End, FillRule, Operation, Spot, clip, offset_polygon, offset_polygons,
     offset_polygons_to_regions, trace_inside, trim_to_bounds, unite, widen_path,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
@@ -80,7 +80,7 @@ pub(crate) fn find_seeds(sources: &[Region], targets: &[Region], growth: &Growth
         for (index, polygon) in region.polygons().enumerate() {
             let distance = if index == 0 { growth.first } else { -growth.first };
 
-            for moved in offset_outline(polygon, distance, Corner::Square)? {
+            for moved in offset_polygon(polygon, distance, Corner::Square)? {
                 let closed = moved.points.iter().chain(moved.points.first()).copied().collect::<Vec<Point>>();
                 outlines.push((closed, mark));
             }
@@ -220,7 +220,7 @@ pub(crate) fn grow_seeds(
         let mut wave = within(&wave)?;
 
         for _ in 0..growth.more_steps {
-            wave = within(&offset_contours(&wave, growth.step, corner)?)?;
+            wave = within(&offset_polygons(&wave, growth.step, corner)?)?;
         }
 
         result.extend(wave.into_iter().map(|area| Grown { source, target, area }));

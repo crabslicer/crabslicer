@@ -5,7 +5,7 @@
 
 use std::f64::consts::PI;
 
-use crabslicer_clipper::{ClipError, Corner, offset_outline, simplify_to_polygons};
+use crabslicer_clipper::{ClipError, Corner, offset_polygon, simplify_to_polygons};
 use crabslicer_geometry::{Point, Polygon, Region, Scale, math, path_length};
 use crabslicer_toolpaths::Flow;
 
@@ -53,7 +53,7 @@ pub fn make_skirt(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Sc
         distance += scale.scaled(spacing.into()) as f32;
 
         let corner = Corner::Round((scale.scaled(ROUNDNESS) as f32).into());
-        let grown = offset_outline(&hull, distance, corner)?;
+        let grown = offset_polygon(&hull, distance, corner)?;
         let Some(outline) = grown.into_iter().next() else {
             break;
         };
@@ -72,7 +72,7 @@ pub fn make_skirt(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Sc
 
     let half = 0.5 * scale.scaled(spacing.into()) as f32;
     let corner = Corner::Round((scale.scaled(ROUNDNESS) as f32).into());
-    let outline = offset_outline(&hull, distance + half, corner)?;
+    let outline = offset_polygon(&hull, distance + half, corner)?;
 
     Ok(SkirtLines { loops, outline: outline.into_iter().flat_map(|outline| outline.points).collect() })
 }

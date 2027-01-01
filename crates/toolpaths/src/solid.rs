@@ -7,7 +7,7 @@
 use std::f64::consts::PI;
 
 use crabslicer_clipper::{
-    ClipError, Corner, FillRule, Operation, clip, clip_to_regions, cut_paths, offset, offset_contours, offset_polygons,
+    ClipError, Corner, FillRule, Operation, clip, clip_to_regions, cut_paths, offset, offset_polygons,
     offset_polygons_to_regions, offset_to_regions, offset_twice, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, math};
@@ -225,7 +225,7 @@ pub(crate) fn add_shells(
     }
 
     let inside = polygons_of(areas, is_inside);
-    let mut solid = intersection(&shells.solid, &offset_contours(&inside, SAFETY_OFFSET, corner)?)?;
+    let mut solid = intersection(&shells.solid, &offset_polygons(&inside, SAFETY_OFFSET, corner)?)?;
     solid.append(&mut difference(&inside, &shells.inside)?);
 
     if solid.is_empty() {

@@ -3,6 +3,8 @@
 //! Clips and offsets random polygons that cross themselves and each other, with every setting, and finds the tops,
 //! bottoms and walls of layers made of them.
 //!
+//! All kinds of cases are compared, or only the kinds with the numbers given: see `KINDS`.
+//!
 //! Without the `system-math` feature a few in a million differ, by a point rounded the other way.
 
 use std::fmt::Write;
@@ -28,7 +30,7 @@ const CASES_PER_ROUND: usize = 5000;
 
 const KINDS: [&str; 11] = [
     "paths",
-    "strictly simple",
+    "with points on straight sides",
     "tree",
     "open paths",
     "offset",
@@ -253,8 +255,12 @@ fn regions_of(tree: &Tree, node: &Node, regions: &mut Vec<Region>) {
 }
 
 fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
+    if case.kind < 4 {
+        return clip_directly(case);
+    }
+
     if case.kind < 8 {
-        return Ok(clip(case)?.into_iter().map(|region| (PLAIN.to_owned(), region)).collect());
+        return Ok(plain(offset_regions(case)?).collect());
     }
 
     // The same layer below and above another one.
@@ -285,36 +291,43 @@ fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     Ok(layers.into_iter().flatten().map(named).collect())
 }
 
-fn clip(case: &Case) -> Result<Vec<Region>, ClipError> {
+fn plain(regions: Vec<Region>) -> impl Iterator<Item = (String, Region)> {
+    regions.into_iter().map(|region| (PLAIN.to_owned(), region))
+}
+
+fn clip_directly(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     let (operation, rule) = (OPERATIONS[case.operation], RULES[case.rule]);
+    let mut clipper = Clipper::new();
+    let subject = case.subject.iter().map(|polygon| &polygon.points[..]);
 
-    if case.kind < 4 {
-        let mut clipper = Clipper::new();
-        let subject = case.subject.iter().map(|polygon| &polygon.points[..]);
-
-        if case.kind == 1 {
-            clipper = clipper.strictly_simple();
-        }
-
-        if case.kind == 3 {
-            clipper.add_open(subject);
-        } else {
-            clipper.add(subject, Role::Subject);
-        }
-
-        clipper.add(case.clip.iter().map(|polygon| &polygon.points[..]), Role::Clip);
-
-        if case.kind < 2 {
-            return Ok(without_holes(clipper.execute(operation, rule)?.into_iter().map(Polygon::new).collect()));
-        }
-
-        let tree = clipper.execute_tree(operation, rule)?;
-        let mut regions = Vec::new();
-        tree.roots.iter().for_each(|&root| regions_of(&tree, &tree.nodes[root], &mut regions));
-
-        return Ok(regions);
+    if case.kind == 1 {
+        clipper = clipper.keeping_collinear();
     }
 
+    if case.kind == 3 {
+        clipper.add_open(subject);
+    } else {
+        clipper.add(subject, Role::Subject);
+    }
+
+    clipper.add(case.clip.iter().map(|polygon| &polygon.points[..]), Role::Clip);
+
+    let to_polygons = |paths: Vec<Vec<Point>>| without_holes(paths.into_iter().map(Polygon::new).collect());
+
+    if case.kind < 2 {
+        return Ok(plain(to_polygons(clipper.execute(operation, rule)?)).collect());
+    }
+
+    let tree = clipper.execute_tree(operation, rule)?;
+    let mut regions = Vec::new();
+    tree.roots.iter().for_each(|&root| regions_of(&tree, &tree.nodes[root], &mut regions));
+    let lines = to_polygons(tree.open).into_iter().map(|line| ("line".to_owned(), line));
+
+    Ok(plain(regions).chain(lines).collect())
+}
+
+fn offset_regions(case: &Case) -> Result<Vec<Region>, ClipError> {
+    let rule = RULES[case.rule];
     let corner = [Corner::Square, Corner::Round(case.limit), Corner::Miter(case.limit)][case.corner];
     let regions = unite(&case.subject, rule)?;
     let [first, second] = case.deltas;
@@ -332,6 +345,7 @@ fn clip(case: &Case) -> Result<Vec<Region>, ClipError> {
 
 #[derive(Default)]
 struct Tally {
+    cases: usize,
     areas: usize,
     identical: usize,
     reordered: usize,
@@ -339,11 +353,16 @@ struct Tally {
     different: [usize; KINDS.len()],
 }
 
-fn compare_round(reference: &Path, round: usize) -> Result<Tally, Failure> {
+fn compare_round(reference: &Path, round: usize, kinds: &[usize]) -> Result<Tally, Failure> {
     let mut random = Random(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(2 * round as u64 + 1));
     let mut tally = Tally::default();
 
-    let cases: Vec<Case> = (0..CASES_PER_ROUND).map(|_| random.case()).collect();
+    let cases: Vec<Case> = (0..CASES_PER_ROUND)
+        .map(|_| random.case())
+        .filter(|case| kinds.is_empty() || kinds.contains(&case.kind))
+        .collect();
+    tally.cases = cases.len();
+
     let job = std::env::temp_dir().join(format!("crabslicer-conformance-clip-{}-{round}", std::process::id()));
     std::fs::write(&job, encode(&cases))?;
 
@@ -387,12 +406,13 @@ fn compare_round(reference: &Path, round: usize) -> Result<Tally, Failure> {
     Ok(tally)
 }
 
-pub fn compare(reference: &Path, rounds: &str) -> Result<bool, Failure> {
+pub fn compare(reference: &Path, rounds: &str, kinds: &[&str]) -> Result<bool, Failure> {
+    let kinds: Vec<usize> = kinds.iter().map(|kind| kind.parse()).collect::<Result<_, _>>()?;
     let rounds: usize = rounds.parse()?;
     let next = AtomicUsize::new(0);
     let work = || {
         std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|&round| round < rounds))
-            .map(|round| compare_round(reference, round).map_err(|failure| failure.to_string()))
+            .map(|round| compare_round(reference, round, &kinds).map_err(|failure| failure.to_string()))
             .collect::<Result<Vec<Tally>, String>>()
     };
 
@@ -411,7 +431,7 @@ pub fn compare(reference: &Path, rounds: &str) -> Result<bool, Failure> {
     println!(
         "{} cases, {areas} areas\n{} identical, {} the same but in another order, \
          {} that neither can resolve, {different} different",
-        rounds * CASES_PER_ROUND,
+        sum(|tally| tally.cases),
         sum(|tally| tally.identical),
         sum(|tally| tally.reordered),
         sum(|tally| tally.both_failed),

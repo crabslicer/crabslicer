@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: ClipperUtils.cpp and ExPolygon.cpp's simplify().
+// Ported from OrcaSlicer 2.5.5: ClipperUtils.cpp, ClipperZUtils.cpp and ExPolygon.cpp's simplify().
 
 //! Unites, intersects, subtracts and offsets polygons, with whole-number coordinates.
 //!
@@ -8,10 +8,12 @@
 
 mod engine;
 mod offset;
+mod ring;
 
 use crabslicer_geometry::{Bounds, Point, Polygon, Region};
 
 use engine::{Sweep, Width};
+use ring::Rectangle;
 
 pub use engine::{ClipError, Clipper, FillRule, Node, Operation, Role, Spot, Tree};
 pub use offset::{Corner, End};
@@ -26,28 +28,64 @@ fn to_polygons(paths: Paths) -> Vec<Polygon> {
     paths.into_iter().map(Polygon::new).collect()
 }
 
-fn unite_to_tree(paths: &Paths, rule: FillRule) -> Result<Tree, ClipError> {
-    let mut clipper = Clipper::new();
-    clipper.add(paths.iter().map(Vec::as_slice), Role::Subject);
-    clipper.execute_tree(Operation::Union, rule)
-}
-
 /// An outline, its holes, and then the islands in those as regions of their own.
+///
+/// A ring may be at the wrong level of the tree. So the way it runs decides what it is: clockwise ones are holes, and
+/// those that are not in an outline are given to the one around them afterwards.
 fn to_regions(mut tree: Tree) -> Vec<Region> {
-    let mut regions = Vec::new();
-    let mut pending: Vec<usize> = tree.roots.iter().rev().copied().collect();
+    let mut regions: Vec<Region> = Vec::new();
+    let mut stray_holes = Vec::new();
+    // With each ring, the region whose outline it is in.
+    let mut pending: Vec<(usize, Option<usize>)> = tree.roots.iter().rev().map(|&root| (root, None)).collect();
 
-    while let Some(outline) = pending.pop() {
-        let holes = std::mem::take(&mut tree.nodes[outline].children);
-        let mut take = |node: usize| Polygon::new(std::mem::take(&mut tree.nodes[node].points));
-        regions.push(Region::new(take(outline), holes.iter().map(|&hole| take(hole)).collect()));
+    while let Some((node, parent)) = pending.pop() {
+        let Node { points, children } = std::mem::take(&mut tree.nodes[node]);
+        let area = ring::area(&points);
+        let polygon = Polygon::new(points);
+        let mut inside = None;
 
-        for &hole in holes.iter().rev() {
-            pending.extend(tree.nodes[hole].children.iter().rev());
+        match parent {
+            Some(parent) if area <= 0.0 => regions[parent].holes.push(polygon),
+            None if area < 0.0 => stray_holes.push((polygon, -area)),
+            _ => {
+                inside = Some(regions.len());
+                regions.push(Region::new(polygon, Vec::new()));
+            }
         }
+
+        pending.extend(children.iter().rev().map(|&child| (child, inside)));
+    }
+
+    if !stray_holes.is_empty() {
+        attach_holes(&mut regions, stray_holes);
     }
 
     regions
+}
+
+/// Gives each hole to the smallest outline around it. One with nothing around it becomes a region as it is.
+fn attach_holes(regions: &mut Vec<Region>, holes: Vec<(Polygon, f64)>) {
+    /// Rounding may put a hole this far outside.
+    const SLACK: i64 = 100;
+
+    let mut outlines: Vec<(usize, Rectangle, f64)> = regions
+        .iter()
+        .enumerate()
+        .map(|(index, Region { outline, .. })| (index, Rectangle::of(&outline.points).grown(SLACK), outline.area()))
+        .collect();
+    outlines.sort_by(|a, b| a.2.total_cmp(&b.2));
+
+    for (hole, area) in holes {
+        let bounds = Rectangle::of(&hole.points);
+        let around = outlines.iter().find(|&&(index, outline_bounds, outline_area)| {
+            outline_area > area && outline_bounds.contains(bounds) && ring::encloses(&regions[index].outline, &hole)
+        });
+
+        match around {
+            Some(&(index, ..)) => regions[index].holes.push(hole),
+            None => regions.push(Region::new(hole, Vec::new())),
+        }
+    }
 }
 
 /// Combines `subject` with `clip`, giving outlines counter-clockwise and holes clockwise.
@@ -75,28 +113,12 @@ pub fn clip_to_regions<'a>(
     clipper.add(slices(subject), Role::Subject);
     clipper.add(slices(clip), Role::Clip);
 
-    // Finding what lies in what is very slow while edges still overlap, so that waits for a second pass.
-    let paths = clipper.execute(operation, rule)?;
-
-    Ok(to_regions(unite_to_tree(&paths, rule)?))
+    Ok(to_regions(clipper.execute_tree(operation, rule)?))
 }
 
 /// The solid areas that `polygons` make up.
 pub fn unite<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, rule: FillRule) -> Result<Vec<Region>, ClipError> {
     clip_to_regions(Operation::Union, polygons, [], rule)
-}
-
-/// Every node before those in it.
-fn in_order<P>(mut tree: Tree<P>) -> Vec<Vec<P>> {
-    let mut result = Vec::new();
-    let mut pending: Vec<usize> = tree.roots.iter().rev().copied().collect();
-
-    while let Some(node) = pending.pop() {
-        result.push(std::mem::take(&mut tree.nodes[node].points));
-        pending.extend(tree.nodes[node].children.iter().rev());
-    }
-
-    result
 }
 
 /// The parts of open paths inside `clip` (`Intersection`) or outside it (`Difference`). A part may run either way.
@@ -109,7 +131,7 @@ pub fn cut_paths<'a, 'b>(
     clipper.add_open(paths);
     clipper.add(slices(clip), Role::Clip);
 
-    Ok(in_order(clipper.execute_tree(operation, FillRule::NonZero)?))
+    Ok(clipper.execute_all(operation, FillRule::NonZero)?.1)
 }
 
 /// Parts of paths whose points tell where they are from.
@@ -136,9 +158,9 @@ pub fn trace_inside<'a, 'b>(
     clip.into_iter().for_each(|(polygon, mark)| clipper.add_path(&polygon.points, mark, Role::Clip, true));
     paths.into_iter().for_each(|(path, mark)| clipper.add_path(path, mark, Role::Subject, false));
 
-    let (tree, crossings) = clipper.execute_marked(Operation::Intersection, FillRule::NonZero)?;
+    let ((_, paths), crossings) = clipper.execute_marked(Operation::Intersection, FillRule::NonZero)?;
 
-    Ok(Traced { paths: in_order(tree), crossings })
+    Ok(Traced { paths, crossings })
 }
 
 /// The parts of one open path inside `clip` or outside it, with how wide it is at each point.
@@ -152,8 +174,8 @@ pub fn cut_wide_path<'a>(
     clipper.add_marked(path, |index| Width(widths[index]), Role::Subject, false);
     clip.into_iter().for_each(|polygon| clipper.add_path(&polygon.points, Width(0), Role::Clip, true));
 
-    let (tree, _) = clipper.execute_marked(operation, FillRule::NonZero)?;
-    let parts = in_order(tree).into_iter().map(|part| {
+    let ((_, parts), _) = clipper.execute_marked(operation, FillRule::NonZero)?;
+    let parts = parts.into_iter().map(|part| {
         let with_width = |spot: Spot<Width>| {
             let point = Point::from(spot);
             // A corner of what cuts it has no width.
@@ -299,117 +321,25 @@ pub fn trim_to_bounds<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, bound
     polygons.into_iter().map(trim).filter(|polygon| !polygon.points.is_empty()).collect()
 }
 
-/// Adds the offset of one region to `result`, and gives whether anything was left of it.
-fn offset_region(region: &Region, delta: f32, corner: Corner, result: &mut Paths) -> Result<bool, ClipError> {
-    let delta = f64::from(delta);
-    let mut outlines = offset::offset_contour(&region.outline.points, delta, corner)?;
-
-    if outlines.is_empty() {
-        return Ok(false);
-    }
-
-    let mut holes = Paths::new();
-
-    for hole in &region.holes {
-        holes.append(&mut offset::offset_contour(&hole.points, -delta, corner)?);
-    }
-
-    if delta < 0.0 && !holes.is_empty() {
-        // A hole that grew may reach beyond the outline.
-        let mut clipper = Clipper::new();
-        clipper.add(outlines.iter().map(Vec::as_slice), Role::Subject);
-        clipper.add(holes.iter().map(Vec::as_slice), Role::Clip);
-        outlines = clipper.execute(Operation::Difference, FillRule::NonZero)?;
-
-        if outlines.is_empty() {
-            return Ok(false);
-        }
-
-        holes.clear();
-    }
-
-    holes.iter_mut().for_each(|hole| hole.reverse());
-    result.append(&mut outlines);
-    result.append(&mut holes);
-
-    Ok(true)
-}
-
-/// Offsets each region by itself, and counts those with something left.
-fn offset_each(regions: &[Region], delta: f32, corner: Corner) -> Result<(Paths, usize), ClipError> {
-    let mut result = Paths::new();
-    let mut count = 0;
-
-    for region in regions {
-        count += usize::from(offset_region(region, delta, corner, &mut result)?);
-    }
-
-    Ok((result, count))
-}
-
-fn offset_paths(regions: &[Region], delta: f32, corner: Corner) -> Result<Paths, ClipError> {
-    let (paths, count) = offset_each(regions, delta, corner)?;
-
-    // Only regions that grew can have met.
-    if count < 2 || delta <= 0.0 {
-        return Ok(paths);
-    }
-
-    let mut clipper = Clipper::new();
-    clipper.add(paths.iter().map(Vec::as_slice), Role::Subject);
-    clipper.execute(Operation::Union, FillRule::NonZero)
-}
-
 /// Grows (or shrinks, when `delta` is negative) regions that do not overlap.
 pub fn offset(regions: &[Region], delta: f32, corner: Corner) -> Result<Vec<Polygon>, ClipError> {
-    Ok(to_polygons(offset_paths(regions, delta, corner)?))
+    Ok(to_polygons(offset::offset_regions(regions, delta, corner)?.paths()?))
 }
 
 /// As [`offset`], but tells which hole is in which outline.
 pub fn offset_to_regions(regions: &[Region], delta: f32, corner: Corner) -> Result<Vec<Region>, ClipError> {
-    let (paths, _) = offset_each(regions, delta, corner)?;
-
-    Ok(to_regions(unite_to_tree(&paths, FillRule::NonZero)?))
+    Ok(to_regions(offset::offset_regions(regions, delta, corner)?.tree()?))
 }
 
-/// As [`offset_to_regions`], for one region. Where the result overlaps itself, it is left empty.
-pub fn offset_one_to_regions(region: &Region, delta: f32, corner: Corner) -> Result<Vec<Region>, ClipError> {
-    let mut paths = Paths::new();
-    offset_region(region, delta, corner, &mut paths)?;
-
-    Ok(to_regions(unite_to_tree(&paths, FillRule::EvenOdd)?))
-}
-
-/// Offsets every contour by itself, holes the other way, and leaves the results as they are, overlaps and all.
-pub fn offset_contours<'a>(
-    polygons: impl IntoIterator<Item = &'a Polygon>,
-    delta: f32,
-    corner: Corner,
-) -> Result<Vec<Polygon>, ClipError> {
-    let paths = slices(polygons).map(<[Point]>::to_vec).collect::<Paths>();
-
-    Ok(to_polygons(offset::offset_each(&paths, delta, corner)?))
-}
-
-/// Offsets one contour, taken as solid whichever way it runs. The results run counter-clockwise.
-pub fn offset_outline(polygon: &Polygon, delta: f32, corner: Corner) -> Result<Vec<Polygon>, ClipError> {
-    Ok(to_polygons(offset::offset_contour(&polygon.points, delta.into(), corner)?))
-}
-
-/// Gives an open path a width of twice `delta`. With round ends, one that ends where it starts becomes a ring.
-pub fn widen_path(path: &[Point], delta: f32, corner: Corner, end: End) -> Result<Vec<Polygon>, ClipError> {
-    Ok(to_polygons(offset::offset_path(path, delta.into(), corner, end)?))
-}
-
-/// Offsets every contour by itself, holes the other way, and unites the results.
+/// Offsets contours, holes the other way: a contour is a hole if it runs clockwise.
 pub fn offset_polygons<'a>(
     polygons: impl IntoIterator<Item = &'a Polygon>,
     delta: f32,
     corner: Corner,
 ) -> Result<Vec<Polygon>, ClipError> {
-    let paths = slices(polygons).map(<[Point]>::to_vec).collect::<Paths>();
+    let paths: Vec<&[Point]> = slices(polygons).collect();
 
-    Ok(to_polygons(offset::offset_united(&paths, delta, corner)?))
+    Ok(to_polygons(offset::offset_contours(paths, delta, corner)?.paths()?))
 }
 
 /// As [`offset_polygons`], but tells which hole is in which outline.
@@ -418,16 +348,26 @@ pub fn offset_polygons_to_regions<'a>(
     delta: f32,
     corner: Corner,
 ) -> Result<Vec<Region>, ClipError> {
-    let paths = slices(polygons).map(<[Point]>::to_vec).collect::<Paths>();
+    let paths: Vec<&[Point]> = slices(polygons).collect();
 
-    Ok(to_regions(offset::offset_tree(&paths, delta, corner)?))
+    Ok(to_regions(offset::offset_contours(paths, delta, corner)?.tree()?))
+}
+
+/// Offsets one contour. If it runs clockwise, it moves the other way, as a hole, and stays clockwise.
+pub fn offset_polygon(polygon: &Polygon, delta: f32, corner: Corner) -> Result<Vec<Polygon>, ClipError> {
+    Ok(to_polygons(offset::offset_contour(&polygon.points, delta, corner)?.paths()?))
+}
+
+/// Gives an open path a width of twice `delta`.
+pub fn widen_path(path: &[Point], delta: f32, corner: Corner, end: End) -> Result<Vec<Polygon>, ClipError> {
+    Ok(to_polygons(offset::offset_open(path, delta, corner, end)?.paths()?))
 }
 
 /// Offsets twice. Out and then in closes narrow gaps; in and then out removes narrow parts.
 pub fn offset_twice(regions: &[Region], first: f32, second: f32, corner: Corner) -> Result<Vec<Region>, ClipError> {
-    let paths = offset_paths(regions, first, corner)?;
+    let paths = offset::offset_regions(regions, first, corner)?.paths()?;
 
-    Ok(to_regions(offset::offset_tree(&paths, second, corner)?))
+    Ok(to_regions(offset::offset_contours(paths.iter().map(Vec::as_slice), second, corner)?.tree()?))
 }
 
 /// Leaves out points within `tolerance` of the contours without them, and mends what then crosses itself.
@@ -439,8 +379,5 @@ pub fn simplify(region: &Region, tolerance: f64) -> Result<Vec<Region>, ClipErro
 pub fn simplify_to_polygons(region: &Region, tolerance: f64) -> Result<Vec<Polygon>, ClipError> {
     let simple: Vec<Polygon> = region.polygons().map(|polygon| polygon.simplified(tolerance)).collect();
 
-    let mut clipper = Clipper::new().strictly_simple();
-    clipper.add(slices(&simple), Role::Subject);
-
-    Ok(to_polygons(clipper.execute(Operation::Union, FillRule::NonZero)?))
+    clip(Operation::Union, &simple, [], FillRule::NonZero)
 }

@@ -8,9 +8,3 @@
 #undef __ARM_FEATURE_FMA
 #define vfmaq_n_f32(sum, a, b) vaddq_f32(sum, vmulq_n_f32(a, b))
 #endif
-
-// A number that fits no integer becomes the smallest one on x86 and the nearest one on ARM. C++ allows either.
-inline long long x86_to_integer(double value)
-{
-    return value >= -9223372036854775808.0 && value < 9223372036854775808.0 ? (long long) value : -9223372036854775807LL - 1;
-}

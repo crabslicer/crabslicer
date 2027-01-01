@@ -6,7 +6,7 @@ OrcaSlicer is licensed under the GNU Affero General Public License, version 3. I
 which is based on PrusaSlicer by Prusa Research, which is based on Slic3r by Alessandro Ranellucci and the RepRap
 community. Each ported file names the OrcaSlicer files it comes from.
 
-crates/clipper is ported from OrcaSlicer's changed copy of Clipper 6.4.2, copyright Angus Johnson 2010-2017
+crates/clipper is ported from OrcaSlicer's changed copy of Clipper2 2.0.1, copyright Angus Johnson 2010-2025
 (https://www.angusj.com), under the Boost Software License 1.0: see LICENSES/BSL-1.0.txt.
 
 crates/voronoi is ported from Boost.Polygon 1.90 (https://www.boost.org), copyright Andrii Sydorchuk 2010-2012, under the

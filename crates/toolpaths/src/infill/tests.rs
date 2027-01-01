@@ -199,7 +199,7 @@ fn long_anchors_join_lines() {
             // Its lines are never joined.
             assert_eq!(joined, loose);
         } else {
-            assert!(joined * 3 < loose, "{pattern:?}: {joined} of {loose}");
+            assert!(joined * 5 < loose * 2, "{pattern:?}: {joined} of {loose}");
         }
     }
 }

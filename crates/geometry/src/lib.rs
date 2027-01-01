@@ -164,6 +164,11 @@ impl Polygon {
         self.place_of(point) != Place::Outside
     }
 
+    /// As [`Self::contains`], but not for one on a side.
+    pub fn surrounds(&self, point: Point) -> bool {
+        self.place_of(point) == Place::Inside
+    }
+
     fn place_of(&self, point: Point) -> Place {
         if self.points.len() < 3 {
             return Place::Outside;

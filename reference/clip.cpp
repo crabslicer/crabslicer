@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <boost/log/core.hpp>
+#include <tbb/global_control.h>
 #include <clipper2/clipper.h>
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
@@ -101,6 +102,9 @@ int main()
 {
     // The log would go to standard output, among the results.
     boost::log::core::get()->set_logging_enabled(false);
+
+    // A forked process has none of the other threads, and would wait for them without end.
+    tbb::global_control one_thread(tbb::global_control::max_allowed_parallelism, 1);
 
     for (size_t cases = count(); cases > 0; -- cases) {
         int   kind   = int(number());

@@ -2,8 +2,8 @@
 // Ported from OrcaSlicer 2.4.2: PerimeterGenerator.cpp (process_classic and what it calls).
 
 use crabslicer_clipper::{
-    ClipError, Corner, FillRule, Operation, cut_contours, cut_paths, offset, offset_one_to_regions, offset_polygons,
-    offset_to_regions, offset_twice, simplify, simplify_to_polygons, trim_to_bounds, unite,
+    ClipError, Corner, FillRule, Operation, cut_contours, cut_paths, offset, offset_polygons, offset_to_regions,
+    offset_twice, simplify, simplify_to_polygons, trim_to_bounds, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 
@@ -596,9 +596,9 @@ impl<'a> Layer<'a> {
 
             if is_narrow && region.area() < small_area {
                 let width = self.narrow.scaled_width(scale) as f64;
-                small.append(&mut offset_one_to_regions(region, -((width / 2.0) as f32), corner)?);
+                small.append(&mut offset_to_regions(one, -((width / 2.0) as f32), corner)?);
             } else {
-                wide.append(&mut offset_one_to_regions(region, -((width / 2.0) as f32), corner)?);
+                wide.append(&mut offset_to_regions(one, -((width / 2.0) as f32), corner)?);
             }
         }
 

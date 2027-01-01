@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: deps_src/clipper/clipper.cpp, which is Angus Johnson's Clipper 6.4.2
-// (https://www.angusj.com, Boost Software License 1.0) with changes by the Slic3r and PrusaSlicer authors.
+// Ported from OrcaSlicer 2.5.5: clipper.engine.cpp, clipper.engine.h and clipper.core.h in deps_src/clipper2, which are
+// Angus Johnson's Clipper2 2.0.1 (https://www.angusj.com, Boost Software License 1.0), and ClipperZUtils.
 
 //! Unites, intersects and subtracts polygons, by Vatti's algorithm.
 //!
@@ -8,14 +8,19 @@
 //! crosses are the *active* edges, kept from left to right. Where an edge starts, ends or crosses another, its winding
 //! count says whether it bounds the result, and if so a point is added to an output ring.
 //!
-//! The original links edges, points and rings with pointers. Here they are numbers into three lists. The steps, and
-//! their order, are the original's, because the order decides where each ring of the result starts.
+//! The original links edges, points and rings with pointers. Here they are numbers into lists. The steps, and their
+//! order, are the original's, because the order decides where each ring of the result starts.
 
 use std::collections::BinaryHeap;
 use std::fmt;
 use std::ops::{Index, IndexMut};
 
-use crabslicer_geometry::{Bounds, Point};
+use crabslicer_geometry::Point;
+
+use crate::ring::{
+    Place, Rectangle, area_of_triangle, closest_on, cross, cross_to, distance_to_line, do_cross, is_path_in_path,
+    turns_back,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -45,7 +50,7 @@ pub enum Role {
 pub enum ClipError {
     /// The sweep met polygons it could not resolve.
     Failed,
-    /// A coordinate is beyond ±2^62.
+    /// A coordinate is beyond ±2^61.
     OutOfRange,
 }
 
@@ -59,29 +64,23 @@ impl fmt::Display for ClipError {
 }
 
 impl std::error::Error for ClipError {}
+
 /// Rings by what they lie in: the outermost, their holes, the islands in those, and so on.
+///
+/// Now and then a ring is beside the one it lies in instead of under it. The way it runs tells: holes run clockwise.
 #[derive(Clone, Debug, Default)]
 pub struct Tree<P = Point> {
     pub nodes: Vec<Node<P>>,
-    /// The outermost rings, and open paths, as numbers into `nodes`.
+    /// The outermost rings, as numbers into `nodes`.
     pub roots: Vec<usize>,
+    /// What is left of open paths, which lie in nothing.
+    pub open: Vec<Vec<P>>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Node<P = Point> {
     pub points: Vec<P>,
     pub children: Vec<usize>,
-    pub is_open: bool,
-}
-
-impl<P: Default> Tree<P> {
-    /// Takes away the frame that was added around everything, leaving what was in it.
-    pub(crate) fn remove_outermost(&mut self) {
-        self.roots = match self.roots[..] {
-            [only] => std::mem::take(&mut self.nodes[only].children),
-            _ => Vec::new(),
-        };
-    }
 }
 
 /// A point that tells which contour it is from, or where two crossed.
@@ -93,12 +92,12 @@ pub struct Spot<M> {
 }
 
 impl<M: Mark> Spot<M> {
-    fn new(x: i64, y: i64) -> Self {
+    pub(crate) fn new(x: i64, y: i64) -> Self {
         Self { x, y, mark: M::default() }
     }
 
     /// Whether both are in the same place, whatever their marks.
-    fn is_at(self, other: Self) -> bool {
+    pub(crate) fn is_at(self, other: Self) -> bool {
         (self.x, self.y) == (other.x, other.y)
     }
 }
@@ -177,13 +176,13 @@ pub type Clipper = Sweep<()>;
 type Id = u32;
 const NONE: Id = u32::MAX;
 
-/// An edge that bounds no output ring.
-const UNASSIGNED: i32 = -1;
-/// The edge that would close an open path.
-const SKIP: i32 = -2;
-/// The slope of a horizontal edge.
-const HORIZONTAL: f64 = -1.0e40;
-const MAX_COORDINATE: i64 = 0x3FFF_FFFF_FFFF_FFFF;
+/// Sums and differences of two coordinates still fit.
+pub(crate) const MAX_COORDINATE: i64 = i64::MAX / 4;
+
+pub(crate) fn is_in_range(points: &[Point]) -> bool {
+    let is_near = |value: i64| (-MAX_COORDINATE..=MAX_COORDINATE).contains(&value);
+    points.iter().all(|point| is_near(point.x) && is_near(point.y))
+}
 
 struct Arena<T>(Vec<T>);
 
@@ -191,10 +190,6 @@ impl<T> Arena<T> {
     fn push(&mut self, value: T) -> Id {
         self.0.push(value);
         self.0.len() as Id - 1
-    }
-
-    fn ids(&self) -> std::ops::Range<Id> {
-        0..self.0.len() as Id
     }
 }
 
@@ -212,8 +207,36 @@ impl<T> IndexMut<Id> for Arena<T> {
     }
 }
 
+/// A point of the input.
+#[derive(Clone, Copy)]
+struct Vertex<M> {
+    point: Spot<M>,
+    next: Id,
+    prev: Id,
+    starts_open: bool,
+    ends_open: bool,
+    is_maximum: bool,
+    is_minimum: bool,
+}
+
+impl<M> Vertex<M> {
+    fn is_open_end(&self) -> bool {
+        self.starts_open || self.ends_open
+    }
+}
+
+/// Where two bounds start, the bottom of a valley.
+#[derive(Clone, Copy)]
+struct Minimum {
+    vertex: Id,
+    role: Role,
+    is_open: bool,
+}
+
+/// The neighbour that an edge runs along with. Neither bounds the result meanwhile.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
+enum Joined {
+    No,
     Left,
     Right,
 }
@@ -221,85 +244,64 @@ enum Side {
 #[derive(Clone, Copy)]
 struct Edge<M> {
     bottom: Spot<M>,
-    current: Spot<M>,
     top: Spot<M>,
-    /// Change of x for each y, or `HORIZONTAL`.
+    /// Where it crosses the sweep line.
+    x: i64,
+    /// Change of x for each y. A horizontal edge has the smallest number when it heads right, else the largest.
     slope: f64,
-    role: Role,
-    side: Side,
-    /// 1 or -1 by direction; 0 for an open path.
-    wind_delta: i32,
-    wind_count: i32,
+    /// 1 or -1, by whether it runs upwards in the input.
+    direction: i32,
+    wind: i32,
     /// The winding count of the other role's polygons.
-    wind_count2: i32,
+    other_wind: i32,
     /// The output ring this edge bounds.
-    out: i32,
-    next: Id,
+    ring: Id,
     prev: Id,
-    /// The edge that follows this one upwards.
-    next_in_bound: Id,
-    next_active: Id,
-    prev_active: Id,
-    next_sorted: Id,
-    prev_sorted: Id,
+    next: Id,
+    sorted_prev: Id,
+    sorted_next: Id,
+    /// Where the next run of sorted edges starts.
+    jump: Id,
+    /// The input point at its top.
+    vertex: Id,
+    minimum: Id,
+    role: Role,
+    is_open: bool,
+    is_left: bool,
+    joined: Joined,
 }
 
 impl<M: Mark> Edge<M> {
-    fn new(point: Spot<M>, role: Role, next: Id, prev: Id) -> Self {
-        Self {
-            bottom: Spot::default(),
-            current: point,
-            top: Spot::default(),
-            slope: 0.0,
-            role,
-            side: Side::Left,
-            wind_delta: 0,
-            wind_count: 0,
-            wind_count2: 0,
-            out: UNASSIGNED,
-            next,
-            prev,
-            next_in_bound: NONE,
-            next_active: NONE,
-            prev_active: NONE,
-            next_sorted: NONE,
-            prev_sorted: NONE,
-        }
+    fn is_horizontal(&self) -> bool {
+        self.top.y == self.bottom.y
     }
 
-    fn is_horizontal(&self) -> bool {
-        self.slope == HORIZONTAL
+    fn bounds_result(&self) -> bool {
+        self.ring != NONE
     }
 
     fn x_at(&self, y: i64) -> i64 {
-        if y == self.top.y {
+        if y == self.top.y || self.top.x == self.bottom.x {
             self.top.x
+        } else if y == self.bottom.y {
+            self.bottom.x
         } else {
-            self.bottom.x.wrapping_add(round(self.slope * (y - self.bottom.y) as f64))
+            self.bottom.x.wrapping_add((self.slope * (y - self.bottom.y) as f64).round_ties_even() as i64)
         }
     }
 
-    /// So that a horizontal edge starts where the edge below it ends.
-    fn reverse_horizontal(&mut self) {
-        std::mem::swap(&mut self.top.x, &mut self.bottom.x);
-        std::mem::swap(&mut self.top.mark, &mut self.bottom.mark);
-    }
+    fn set_slope(&mut self) {
+        let (bottom, top) = (self.bottom, self.top);
+        let height = (top.y - bottom.y) as f64;
 
-    fn is_maximum(&self, y: i64) -> bool {
-        self.top.y == y && self.next_in_bound == NONE
+        self.slope = if height != 0.0 {
+            (top.x - bottom.x) as f64 / height
+        } else if top.x > bottom.x {
+            -f64::MAX
+        } else {
+            f64::MAX
+        };
     }
-
-    fn is_intermediate(&self, y: i64) -> bool {
-        self.top.y == y && self.next_in_bound != NONE
-    }
-}
-
-/// Where two bounds start, the bottom of a valley.
-#[derive(Clone, Copy)]
-struct LocalMinimum {
-    y: i64,
-    left: Id,
-    right: Id,
 }
 
 #[derive(Clone, Copy)]
@@ -311,146 +313,69 @@ struct Crossing<M> {
 
 #[derive(Clone, Copy)]
 struct OutPoint<M> {
-    ring: Id,
     point: Spot<M>,
     next: Id,
     prev: Id,
+    ring: Id,
+    /// Whether a horizontal run starts here.
+    starts_run: bool,
 }
 
-struct Ring {
-    /// Itself, or the ring it was joined to.
-    id: Id,
-    is_hole: bool,
-    is_open: bool,
-    /// The ring to the left when this one began, which contains it or shares its container.
-    first_left: Id,
+struct Ring<M> {
+    /// The ring it may lie in.
+    owner: Id,
+    front: Id,
+    back: Id,
     points: Id,
-    bottom: Id,
+    node: Option<usize>,
+    /// Rings that were once one with this.
+    splits: Option<Vec<Id>>,
+    /// The ring whose owner was last looked for among the splits, so that none is visited twice.
+    searched_for: Id,
+    bounds: Rectangle,
+    path: Vec<Spot<M>>,
+    is_open: bool,
 }
 
-/// Two points where rings share an edge, to be joined once the sweep is done.
+/// Output points beside each other at one height, where rings may have to be joined.
 #[derive(Clone, Copy)]
-struct Join<M> {
-    first: Id,
-    second: Id,
-    offset: Spot<M>,
+struct Run {
+    left: Id,
+    right: Id,
+    is_left_to_right: bool,
 }
 
-/// Rounds 0.5 up to 1 and -0.5 up to 0.
-///
-/// What does not fit becomes the smallest number, as on x86. This happens: a horizontal edge that is left among the
-/// active ones gets a place of about 1e40. C++ leaves the result open, and ARM's is the largest number.
-pub(crate) fn round(value: f64) -> i64 {
-    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+/// What is left of the polygons and of the open paths.
+type Parts<P> = (Vec<Vec<P>>, Vec<Vec<P>>);
 
-    let rounded = if value == 0.499_999_999_999_999_94 { 0.0 } else { (value + 0.5).floor() };
+/// The same, and the marks of the pairs that crossed.
+type Traced<M> = (Parts<Spot<M>>, Vec<(M, M)>);
 
-    if (-LIMIT..LIMIT).contains(&rounded) { rounded as i64 } else { i64::MIN }
-}
-
-/// Whether dy1/dx1 equals dy2/dx2, exactly.
-fn slopes_equal(dx1: i64, dy1: i64, dx2: i64, dy2: i64) -> bool {
-    let left = dy1 as f64 * dx2 as f64;
-    let right = dx1 as f64 * dy2 as f64;
-
-    // Nearly all are further apart than rounding explains, which spares the slow exact product.
-    if (left - right).abs() > (left.abs() + right.abs()) * 1e-15 {
-        return false;
-    }
-
-    dy1 as i128 * dx2 as i128 == dx1 as i128 * dy2 as i128
-}
-
-fn are_collinear<M: Mark>(a: Spot<M>, b: Spot<M>, c: Spot<M>) -> bool {
-    are_parallel(a, b, b, c)
-}
-
-fn are_parallel<M: Mark>(a: Spot<M>, b: Spot<M>, c: Spot<M>, d: Spot<M>) -> bool {
-    slopes_equal(a.x.wrapping_sub(b.x), a.y.wrapping_sub(b.y), c.x.wrapping_sub(d.x), c.y.wrapping_sub(d.y))
-}
-
-fn slope_between<M: Mark>(a: Spot<M>, b: Spot<M>) -> f64 {
-    if a.y == b.y { HORIZONTAL } else { (b.x - a.x) as f64 / (b.y - a.y) as f64 }
-}
-
-fn is_between<M: Mark>(a: Spot<M>, middle: Spot<M>, b: Spot<M>) -> bool {
-    if a.is_at(b) || a.is_at(middle) || b.is_at(middle) {
-        false
-    } else if a.x != b.x {
-        (middle.x > a.x) == (middle.x < b.x)
-    } else {
-        (middle.y > a.y) == (middle.y < b.y)
-    }
-}
-
-fn spans_overlap(a1: i64, a2: i64, b1: i64, b2: i64) -> bool {
-    a1.min(a2) < b1.max(b2) && b1.min(b2) < a1.max(a2)
-}
-
-fn crossing_point<M: Mark>(first: &Edge<M>, second: &Edge<M>) -> Spot<M> {
-    if first.slope == second.slope {
-        let y = first.current.y;
-        return Spot::new(first.x_at(y), y);
-    }
-
-    let beside = |x: i64, other: &Edge<M>| {
-        if other.is_horizontal() {
-            other.bottom.y
-        } else {
-            round(x as f64 / other.slope + other.bottom.y as f64 - other.bottom.x as f64 / other.slope)
-        }
-    };
-
-    let mut point = if first.slope == 0.0 {
-        Spot::new(first.bottom.x, beside(first.bottom.x, second))
-    } else if second.slope == 0.0 {
-        Spot::new(second.bottom.x, beside(second.bottom.x, first))
-    } else {
-        let b1 = first.bottom.x as f64 - first.bottom.y as f64 * first.slope;
-        let b2 = second.bottom.x as f64 - second.bottom.y as f64 * second.slope;
-        let q = (b2 - b1) / (first.slope - second.slope);
-        let x = if first.slope.abs() < second.slope.abs() { first.slope * q + b1 } else { second.slope * q + b2 };
-
-        Spot::new(round(x), round(q))
-    };
-
-    if point.y < first.top.y || point.y < second.top.y {
-        point.y = first.top.y.max(second.top.y);
-        point.x = if first.slope.abs() < second.slope.abs() { first } else { second }.x_at(point.y);
-    }
-
-    // Not below the line that sweeps.
-    if point.y > first.current.y {
-        point.y = first.current.y;
-        point.x = if first.slope.abs() > second.slope.abs() { second } else { first }.x_at(point.y);
-    }
-
-    point
-}
-
-/// Clips polygons once: add them, then ask for the result as rings or as a tree.
+/// Polygons to clip, whose points carry marks.
 pub struct Sweep<M> {
+    vertices: Arena<Vertex<M>>,
+    minima: Arena<Minimum>,
     edges: Arena<Edge<M>>,
-    minima: Vec<LocalMinimum>,
     points: Arena<OutPoint<M>>,
-    rings: Arena<Ring>,
-    joins: Vec<Join<M>>,
-    /// Horizontal edges that may turn out to be shared.
-    ghost_joins: Vec<Join<M>>,
-    crossings: Vec<Crossing<M>>,
-    marked_crossings: Crossings<M>,
-    /// The heights at which the sweep stops next.
+    rings: Arena<Ring<M>>,
+    /// The leftmost active edge.
+    first: Id,
+    /// The first sorted edge, or the first horizontal one that waits.
+    first_sorted: Id,
+    next_minimum: Id,
     scanlines: BinaryHeap<i64>,
-    maxima: Vec<i64>,
-    active: Id,
-    sorted: Id,
+    crossings: Vec<Crossing<M>>,
+    runs: Vec<Run>,
+    joins: Vec<(Id, Id)>,
+    marks: Vec<(M, M)>,
+    bottom_y: i64,
     operation: Operation,
-    subject_rule: FillRule,
-    clip_rule: FillRule,
-    is_out_of_range: bool,
-    wants_tree: bool,
-    reverses: bool,
-    strictly_simple: bool,
+    rule: FillRule,
+    makes_tree: bool,
+    has_open_paths: bool,
+    keeps_collinear: bool,
+    is_reversed: bool,
+    error: Option<ClipError>,
 }
 
 impl<M: Mark> Default for Sweep<M> {
@@ -459,527 +384,269 @@ impl<M: Mark> Default for Sweep<M> {
     }
 }
 
-impl Clipper {
-    /// Adds closed polygons.
+impl Sweep<()> {
+    /// Adds closed contours. Those with fewer than three points are left out.
     pub fn add<'a>(&mut self, paths: impl IntoIterator<Item = &'a [Point]>, role: Role) {
         paths.into_iter().for_each(|path| self.add_path(path, (), role, true));
     }
 
-    /// Adds open paths, which can only be cut, not cut others.
+    /// Adds open paths, which are cut but do not enclose anything.
     pub fn add_open<'a>(&mut self, paths: impl IntoIterator<Item = &'a [Point]>) {
         paths.into_iter().for_each(|path| self.add_path(path, (), Role::Subject, false));
     }
 
-    pub fn execute(mut self, operation: Operation, rule: FillRule) -> Result<Vec<Vec<Point>>, ClipError> {
-        self.sweep(operation, rule, false)?;
-
-        Ok(self
-            .rings
-            .ids()
-            .map(|ring| self.ring_points(ring))
-            .filter(|points: &Vec<Point>| points.len() >= 2)
-            .collect())
+    /// The outlines and holes of the result, which run opposite ways.
+    pub fn execute(self, operation: Operation, rule: FillRule) -> Result<Vec<Vec<Point>>, ClipError> {
+        Ok(self.execute_all(operation, rule)?.0)
     }
 
-    pub fn execute_tree(mut self, operation: Operation, rule: FillRule) -> Result<Tree, ClipError> {
-        self.sweep(operation, rule, true)?;
+    /// What is left of the polygons and, apart from them, of the open paths.
+    pub fn execute_all(self, operation: Operation, rule: FillRule) -> Result<Parts<Point>, ClipError> {
+        let ((closed, open), _) = self.execute_marked(operation, rule)?;
+        Ok((without_marks(closed), without_marks(open)))
+    }
 
-        Ok(self.build_tree())
+    /// The result with every ring under the one it lies in.
+    pub fn execute_tree(mut self, operation: Operation, rule: FillRule) -> Result<Tree, ClipError> {
+        self.run(operation, rule, true)?;
+        let Tree { nodes, roots, open } = self.build_tree()?;
+        let nodes = nodes.into_iter().map(|node| Node { points: to_points(node.points), children: node.children });
+
+        Ok(Tree { nodes: nodes.collect(), roots, open: without_marks(open) })
     }
 }
 
-/// The marks of the two contours at each crossing.
-pub(crate) type Crossings<M> = Vec<(M, M)>;
+fn to_points<M>(path: Vec<Spot<M>>) -> Vec<Point> {
+    path.into_iter().map(Point::from).collect()
+}
+
+fn without_marks<M>(paths: Vec<Vec<Spot<M>>>) -> Vec<Vec<Point>> {
+    paths.into_iter().map(to_points).collect()
+}
 
 impl<M: Mark> Sweep<M> {
     pub fn new() -> Self {
         Self {
+            vertices: Arena(Vec::new()),
+            minima: Arena(Vec::new()),
             edges: Arena(Vec::new()),
-            minima: Vec::new(),
             points: Arena(Vec::new()),
             rings: Arena(Vec::new()),
-            joins: Vec::new(),
-            ghost_joins: Vec::new(),
-            crossings: Vec::new(),
-            marked_crossings: Vec::new(),
+            first: NONE,
+            first_sorted: NONE,
+            next_minimum: 0,
             scanlines: BinaryHeap::new(),
-            maxima: Vec::new(),
-            active: NONE,
-            sorted: NONE,
+            crossings: Vec::new(),
+            runs: Vec::new(),
+            joins: Vec::new(),
+            marks: Vec::new(),
+            bottom_y: 0,
             operation: Operation::Union,
-            subject_rule: FillRule::NonZero,
-            clip_rule: FillRule::NonZero,
-            is_out_of_range: false,
-            wants_tree: false,
-            reverses: false,
-            strictly_simple: false,
+            rule: FillRule::NonZero,
+            makes_tree: false,
+            has_open_paths: false,
+            keeps_collinear: false,
+            is_reversed: false,
+            error: None,
         }
     }
 
-    /// Outlines come out clockwise and holes counter-clockwise.
+    /// Keeps points in the middle of straight sides.
+    pub fn keeping_collinear(mut self) -> Self {
+        self.keeps_collinear = true;
+        self
+    }
+
+    /// Makes outlines run clockwise and holes counter-clockwise.
     pub fn reversed(mut self) -> Self {
-        self.reverses = true;
+        self.is_reversed = true;
         self
     }
 
-    /// Splits rings that touch themselves. Slow for long ones.
-    pub fn strictly_simple(mut self) -> Self {
-        self.strictly_simple = true;
-        self
+    pub fn add_path(&mut self, points: &[Point], mark: M, role: Role, is_closed: bool) {
+        self.add_marked(points, |_| mark, role, is_closed);
     }
 
-    /// The parts of the paths, each as the points it runs through.
-    pub(crate) fn execute_marked(
-        mut self,
-        operation: Operation,
-        rule: FillRule,
-    ) -> Result<(Tree<Spot<M>>, Crossings<M>), ClipError> {
-        self.sweep(operation, rule, true)?;
-        let tree = self.build_tree();
-
-        Ok((tree, self.marked_crossings))
-    }
-
-    // ---- Input ----
-
-    pub(crate) fn add_path(&mut self, path: &[Point], mark: M, role: Role, is_closed: bool) {
-        self.add_marked(path, |_| mark, role, is_closed);
-    }
-
-    /// Adds a path with a mark for each of its points.
-    pub(crate) fn add_marked(&mut self, path: &[Point], mark: impl Fn(usize) -> M, role: Role, is_closed: bool) {
-        let mut count = path.len();
-
-        while is_closed && count > 1 && path[count - 1] == path[0] {
-            count -= 1;
-        }
-
-        while count > 1 && path[count - 1] == path[count - 2] {
-            count -= 1;
-        }
-
-        if count < if is_closed { 3 } else { 2 } {
+    /// Adds a path whose points each have a mark.
+    pub fn add_marked(&mut self, points: &[Point], mark: impl Fn(usize) -> M, role: Role, is_closed: bool) {
+        if !is_in_range(points) {
+            self.error = Some(ClipError::OutOfRange);
             return;
         }
 
-        let path = &path[..count];
+        self.has_open_paths |= !is_closed;
 
-        if path.iter().any(|point| point.x.saturating_abs().max(point.y.saturating_abs()) > MAX_COORDINATE) {
-            self.is_out_of_range = true;
+        let first = self.vertices.0.len() as Id;
+
+        for (index, &Point { x, y }) in points.iter().enumerate() {
+            let point = Spot { x, y, mark: mark(index) };
+
+            if index > 0 && self.vertices.0.last().is_some_and(|last| last.point.is_at(point)) {
+                continue;
+            }
+
+            let id = self.vertices.0.len() as Id;
+            self.vertices.push(Vertex {
+                point,
+                next: id + 1,
+                prev: id.wrapping_sub(1),
+                starts_open: false,
+                ends_open: false,
+                is_maximum: false,
+                is_minimum: false,
+            });
+        }
+
+        let count = self.vertices.0.len() as Id - first;
+
+        if count < 2 || count == 2 && is_closed {
+            self.vertices.0.truncate(first as usize);
             return;
         }
 
-        let base = self.edges.0.len() as Id;
-        let last = count as Id - 1;
+        let mut last = first + count - 1;
 
-        for (index, &point) in (0..).zip(path) {
-            let mark = mark(index as usize);
-            let next = if index == last { 0 } else { index + 1 };
-            let prev = if index == 0 { last } else { index - 1 };
-            let point = Spot { x: point.x, y: point.y, mark };
-            self.edges.push(Edge::new(point, role, base + next, base + prev));
+        if is_closed && self.vertices[last].point.is_at(self.vertices[first].point) {
+            last -= 1;
         }
 
-        if !self.add_bounds(base, is_closed) {
-            self.edges.0.truncate(base as usize);
+        self.vertices[last].next = first;
+        self.vertices[first].prev = last;
+        self.find_minima(first, role, !is_closed);
+    }
+
+    fn find_minima(&mut self, first: Id, role: Role, is_open: bool) {
+        let first_y = self.vertices[first].point.y;
+        let was_going_up;
+
+        if is_open {
+            let mut vertex = self.vertices[first].next;
+
+            while vertex != first && self.vertices[vertex].point.y == first_y {
+                vertex = self.vertices[vertex].next;
+            }
+
+            was_going_up = self.vertices[vertex].point.y <= first_y;
+            self.vertices[first].starts_open = true;
+
+            if was_going_up {
+                self.add_minimum(first, role, true);
+            } else {
+                self.vertices[first].is_maximum = true;
+            }
+        } else {
+            let mut vertex = self.vertices[first].prev;
+
+            while vertex != first && self.vertices[vertex].point.y == first_y {
+                vertex = self.vertices[vertex].prev;
+            }
+
+            // Only open paths can be flat.
+            if vertex == first {
+                return;
+            }
+
+            was_going_up = self.vertices[vertex].point.y > first_y;
+        }
+
+        let mut is_going_up = was_going_up;
+        let mut before = first;
+        let mut vertex = self.vertices[first].next;
+
+        while vertex != first {
+            let (y, y_before) = (self.vertices[vertex].point.y, self.vertices[before].point.y);
+
+            if y > y_before && is_going_up {
+                self.vertices[before].is_maximum = true;
+                is_going_up = false;
+            } else if y < y_before && !is_going_up {
+                is_going_up = true;
+                self.add_minimum(before, role, is_open);
+            }
+
+            before = vertex;
+            vertex = self.vertices[vertex].next;
+        }
+
+        if is_open {
+            self.vertices[before].ends_open = true;
+
+            if is_going_up {
+                self.vertices[before].is_maximum = true;
+            } else {
+                self.add_minimum(before, role, is_open);
+            }
+        } else if is_going_up != was_going_up {
+            if was_going_up {
+                self.add_minimum(before, role, false);
+            } else {
+                self.vertices[before].is_maximum = true;
+            }
         }
     }
 
-    fn remove_edge(&mut self, edge: Id) -> Id {
-        let Edge { next, prev, .. } = self.edges[edge];
-        self.edges[prev].next = next;
-        self.edges[next].prev = prev;
-
-        next
-    }
-
-    fn add_bounds(&mut self, base: Id, is_closed: bool) -> bool {
-        let mut start = base;
-        let mut edge = base;
-        let mut stop = base;
-
-        // Remove repeated points and, in a closed path, those between two others in line.
-        loop {
-            let Edge { next, prev, current, .. } = self.edges[edge];
-
-            if current.is_at(self.edges[next].current) && (is_closed || next != start) {
-                if edge == next {
-                    break;
-                }
-
-                if edge == start {
-                    start = next;
-                }
-
-                edge = self.remove_edge(edge);
-                stop = edge;
-                continue;
-            }
-
-            if prev == next {
-                break;
-            }
-
-            if is_closed && are_collinear(self.edges[prev].current, current, self.edges[next].current) {
-                if edge == start {
-                    start = next;
-                }
-
-                edge = self.remove_edge(edge);
-                edge = self.edges[edge].prev;
-                stop = edge;
-                continue;
-            }
-
-            edge = next;
-
-            if edge == stop || (!is_closed && self.edges[edge].next == start) {
-                break;
-            }
-        }
-
-        let Edge { next, prev, .. } = self.edges[edge];
-
-        if if is_closed { prev == next } else { edge == next } {
-            return false;
-        }
-
-        if !is_closed {
-            let closing = self.edges[start].prev;
-            self.edges[closing].out = SKIP;
-        }
-
-        let mut is_flat = true;
-        edge = start;
-
-        loop {
-            let next = self.edges[edge].next;
-            let (from, to) = (self.edges[edge].current, self.edges[next].current);
-            let (bottom, top) = if from.y >= to.y { (from, to) } else { (to, from) };
-
-            self.edges[edge].bottom = bottom;
-            self.edges[edge].top = top;
-            self.edges[edge].slope = slope_between(bottom, top);
-            edge = next;
-
-            if self.edges[edge].current.y != self.edges[start].current.y {
-                is_flat = false;
-            }
-
-            if edge == start {
-                break;
-            }
-        }
-
-        if is_flat {
-            if is_closed {
-                return false;
-            }
-
-            self.add_flat_path(edge);
-            return true;
-        }
-
-        // An open path may end where it starts.
-        let prev = self.edges[edge].prev;
-
-        if self.edges[prev].bottom.is_at(self.edges[prev].top) {
-            edge = self.edges[edge].next;
-        }
-
-        let mut first_minimum = NONE;
-
-        loop {
-            edge = self.next_local_minimum(edge);
-
-            if edge == first_minimum {
-                break;
-            }
-
-            if first_minimum == NONE {
-                first_minimum = edge;
-            }
-
-            // This edge and the one before meet in a valley. Their slopes say which is on the left.
-            let prev = self.edges[edge].prev;
-            let left_is_forward = self.edges[edge].slope >= self.edges[prev].slope;
-            let (left, right) = if left_is_forward { (edge, prev) } else { (prev, edge) };
-            let mut minimum = LocalMinimum { y: self.edges[edge].bottom.y, left, right };
-
-            self.edges[left].wind_delta = match () {
-                _ if !is_closed => 0,
-                _ if self.edges[left].next == right => -1,
-                _ => 1,
-            };
-            self.edges[right].wind_delta = -self.edges[left].wind_delta;
-
-            let after_left = self.process_whole_bound(left, left_is_forward);
-            let after_right = self.process_whole_bound(right, !left_is_forward);
-
-            if self.edges[left].out == SKIP {
-                minimum.left = NONE;
-            } else if self.edges[right].out == SKIP {
-                minimum.right = NONE;
-            }
-
-            self.minima.push(minimum);
-            edge = if left_is_forward { after_left } else { after_right };
-        }
-
-        true
-    }
-
-    fn add_flat_path(&mut self, start: Id) {
-        let mut edge = start;
-        let prev = self.edges[edge].prev;
-        self.edges[prev].out = SKIP;
-        self.edges[edge].side = Side::Right;
-        self.edges[edge].wind_delta = 0;
-
-        loop {
-            let Edge { next, prev, bottom, .. } = self.edges[edge];
-
-            if bottom.x != self.edges[prev].top.x {
-                self.edges[edge].reverse_horizontal();
-            }
-
-            if self.edges[next].out == SKIP {
-                break;
-            }
-
-            self.edges[edge].next_in_bound = next;
-            edge = next;
-        }
-
-        self.minima.push(LocalMinimum { y: self.edges[start].bottom.y, left: NONE, right: start });
-    }
-
-    fn next_local_minimum(&self, mut edge: Id) -> Id {
-        let edges = &self.edges;
-        let is_horizontal = |edge: Id| edges[edge].is_horizontal();
-
-        loop {
-            while !edges[edge].bottom.is_at(edges[edges[edge].prev].bottom)
-                || edges[edge].current.is_at(edges[edge].top)
-            {
-                edge = edges[edge].next;
-            }
-
-            if !is_horizontal(edge) && !is_horizontal(edges[edge].prev) {
-                return edge;
-            }
-
-            while is_horizontal(edges[edge].prev) {
-                edge = edges[edge].prev;
-            }
-
-            let first = edge;
-
-            while is_horizontal(edge) {
-                edge = edges[edge].next;
-            }
-
-            // A step on the way up, not a valley.
-            if edges[edge].top.y == edges[edges[edge].prev].bottom.y {
-                continue;
-            }
-
-            return if edges[edges[first].prev].bottom.x < edges[edge].bottom.x { first } else { edge };
+    fn add_minimum(&mut self, vertex: Id, role: Role, is_open: bool) {
+        if !self.vertices[vertex].is_minimum {
+            self.vertices[vertex].is_minimum = true;
+            self.minima.push(Minimum { vertex, role, is_open });
         }
     }
 
-    fn step(&self, edge: Id, forward: bool) -> Id {
-        if forward { self.edges[edge].next } else { self.edges[edge].prev }
+    /// As `execute_all`, with the marks of the points and of the pairs that crossed.
+    pub fn execute_marked(mut self, operation: Operation, rule: FillRule) -> Result<Traced<M>, ClipError> {
+        self.run(operation, rule, false)?;
+        let parts = self.build_paths();
+
+        Ok((parts, self.marks))
     }
 
-    fn process_whole_bound(&mut self, edge: Id, forward: bool) -> Id {
-        let after = self.process_bound(edge, forward);
+    fn run(&mut self, operation: Operation, rule: FillRule, makes_tree: bool) -> Result<(), ClipError> {
+        (self.operation, self.rule, self.makes_tree) = (operation, rule, makes_tree);
 
-        if self.edges[after].out == SKIP { self.process_bound(after, forward) } else { after }
-    }
-
-    /// Links the edges upwards from a valley. Gives the first edge that is no longer on the way up.
-    fn process_bound(&mut self, start: Id, forward: bool) -> Id {
-        let mut edge = start;
-        let mut result = start;
-
-        if self.edges[edge].out == SKIP {
-            // There may be more edges beyond the one that is skipped, which then need a minimum of their own.
-            while self.edges[edge].top.y == self.edges[self.step(edge, forward)].bottom.y {
-                edge = self.step(edge, forward);
-            }
-
-            while edge != result && self.edges[edge].is_horizontal() {
-                edge = self.step(edge, !forward);
-            }
-
-            if edge == result {
-                return self.step(edge, forward);
-            }
-
-            edge = self.step(result, forward);
-            self.edges[edge].wind_delta = 0;
-
-            let minimum = LocalMinimum { y: self.edges[edge].bottom.y, left: NONE, right: edge };
-            result = self.process_bound(edge, forward);
-            self.minima.push(minimum);
-
-            return result;
+        if let Some(error) = self.error {
+            return Err(error);
         }
 
-        if self.edges[edge].is_horizontal() {
-            // In an open path this may follow a skipped edge. Horizontal edges may also go left before going right.
-            let before = self.edges[self.step(edge, !forward)];
-            let x = self.edges[edge].bottom.x;
+        let vertices = &self.vertices;
+        let place = |minimum: &Minimum| vertices[minimum.vertex].point;
+        self.minima.0.sort_by_key(|minimum| (-place(minimum).y, place(minimum).x));
+        self.scanlines.extend(self.minima.0.iter().map(|minimum| place(minimum).y));
 
-            if before.bottom.x != x && !(before.is_horizontal() && before.top.x == x) {
-                self.edges[edge].reverse_horizontal();
-            }
-        }
-
-        while {
-            let ahead = &self.edges[self.step(result, forward)];
-            self.edges[result].top.y == ahead.bottom.y && ahead.out != SKIP
-        } {
-            result = self.step(result, forward);
-        }
-
-        let ahead = self.edges[self.step(result, forward)];
-
-        if self.edges[result].is_horizontal() && ahead.out != SKIP {
-            // A horizontal edge at the top belongs to the bound that reaches its left end.
-            let mut horizontal = result;
-
-            while self.edges[self.step(horizontal, !forward)].is_horizontal() {
-                horizontal = self.step(horizontal, !forward);
-            }
-
-            let before = self.step(horizontal, !forward);
-            let before_x = self.edges[before].top.x;
-
-            if before_x > ahead.top.x || (!forward && before_x == ahead.top.x) {
-                result = before;
-            }
-        }
-
-        loop {
-            if edge != result {
-                self.edges[edge].next_in_bound = self.step(edge, forward);
-            }
-
-            if edge != start && self.edges[edge].is_horizontal() {
-                let below = self.step(edge, !forward);
-
-                if self.edges[edge].bottom.x != self.edges[below].top.x {
-                    self.edges[edge].reverse_horizontal();
-                }
-            }
-
-            if edge == result {
-                return self.step(result, forward);
-            }
-
-            edge = self.step(edge, forward);
-        }
-    }
-
-    /// What the closed polygons added so far cover, or a single point at the origin when there are none.
-    pub(crate) fn bounds(&self) -> Bounds {
-        let mut bounds: Option<Bounds> = None;
-
-        for minimum in &self.minima {
-            for mut edge in [minimum.left, minimum.right] {
-                while edge != NONE {
-                    let Edge { bottom, top, next_in_bound, .. } = self.edges[edge];
-                    let bounds = bounds.get_or_insert(Bounds { min: bottom.into(), max: bottom.into() });
-
-                    for point in [bottom, top] {
-                        bounds.min = Point::new(bounds.min.x.min(point.x), bounds.min.y.min(point.y));
-                        bounds.max = Point::new(bounds.max.x.max(point.x), bounds.max.y.max(point.y));
-                    }
-
-                    edge = next_in_bound;
-                }
-            }
-        }
-
-        bounds.unwrap_or(Bounds { min: Point::default(), max: Point::default() })
-    }
-
-    // ---- The sweep ----
-
-    fn sweep(&mut self, operation: Operation, rule: FillRule, wants_tree: bool) -> Result<(), ClipError> {
-        if self.is_out_of_range {
-            return Err(ClipError::OutOfRange);
-        }
-
-        self.operation = operation;
-        self.subject_rule = rule;
-        self.clip_rule = rule;
-        self.wants_tree = wants_tree;
-
-        // Where minima are equally high, the first added is taken last.
-        self.minima.sort_by_key(|minimum| minimum.y);
-
-        for index in 0..self.minima.len() {
-            let LocalMinimum { y, left, right } = self.minima[index];
-            self.scanlines.push(y);
-
-            for (edge, side) in [(left, Side::Left), (right, Side::Right)] {
-                if edge != NONE {
-                    let edge = &mut self.edges[edge];
-                    edge.current = edge.bottom;
-                    edge.side = side;
-                    edge.out = UNASSIGNED;
-                }
-            }
-        }
-
-        let Some(mut bottom) = self.pop_scanline() else {
+        let Some(mut y) = self.pop_scanline() else {
             return Ok(());
         };
 
-        loop {
-            self.insert_minima(bottom);
-            self.process_horizontals();
-            self.ghost_joins.clear();
+        while self.error.is_none() {
+            self.start_edges(y);
+            self.do_horizontals();
 
-            let Some(top) = self.pop_scanline() else {
-                break;
-            };
+            if !self.runs.is_empty() {
+                self.pair_runs();
+                self.runs.clear();
+            }
 
-            self.process_crossings(top)?;
-            self.process_top(top)?;
-            bottom = top;
+            self.bottom_y = y;
 
-            if self.scanlines.is_empty() && self.minima.is_empty() {
-                break;
+            match self.pop_scanline() {
+                Some(next) => y = next,
+                None => break,
+            }
+
+            if self.find_crossings(y) {
+                self.do_crossings();
+            }
+
+            self.do_tops(y);
+            self.do_horizontals();
+        }
+
+        match self.error {
+            Some(error) => Err(error),
+            None => {
+                self.join_runs();
+                Ok(())
             }
         }
-
-        for ring in self.rings.ids() {
-            if self.rings[ring].points != NONE && !self.rings[ring].is_open {
-                self.fix_direction(ring);
-            }
-        }
-
-        self.join_common_edges();
-
-        for ring in self.rings.ids() {
-            if self.rings[ring].points != NONE {
-                if self.rings[ring].is_open {
-                    self.clean_open_ring(ring);
-                } else {
-                    self.clean_ring(ring);
-                }
-            }
-        }
-
-        if self.strictly_simple {
-            self.split_touching_rings();
-        }
-
-        Ok(())
     }
 
     fn pop_scanline(&mut self) -> Option<i64> {
@@ -992,1301 +659,522 @@ impl<M: Mark> Sweep<M> {
         Some(y)
     }
 
-    fn insert_minima(&mut self, bottom: i64) {
-        while let Some(&LocalMinimum { y, left, right }) = self.minima.last() {
-            if y != bottom {
+    fn fail(&mut self) {
+        self.error = Some(ClipError::Failed);
+    }
+
+    // ---- Edges ----
+
+    fn next_vertex(&self, edge: Id) -> Id {
+        let edge = &self.edges[edge];
+        let vertex = &self.vertices[edge.vertex];
+        if edge.direction > 0 { vertex.next } else { vertex.prev }
+    }
+
+    fn next_point(&self, edge: Id) -> Spot<M> {
+        self.vertices[self.next_vertex(edge)].point
+    }
+
+    /// The top of the other edge that starts where this one does.
+    fn other_top(&self, edge: Id) -> Spot<M> {
+        let edge = &self.edges[edge];
+        let vertex = &self.vertices[edge.vertex];
+        let vertex = if edge.direction > 0 { self.vertices[vertex.prev].prev } else { self.vertices[vertex.next].next };
+        self.vertices[vertex].point
+    }
+
+    fn is_maximum(&self, edge: Id) -> bool {
+        self.vertices[self.edges[edge].vertex].is_maximum
+    }
+
+    fn is_open_end(&self, edge: Id) -> bool {
+        self.vertices[self.edges[edge].vertex].is_open_end()
+    }
+
+    fn is_front(&self, edge: Id) -> bool {
+        self.rings[self.edges[edge].ring].front == edge
+    }
+
+    /// The nearest edge to the left that bounds the result.
+    fn bounding_before(&self, edge: Id) -> Id {
+        let mut before = self.edges[edge].prev;
+
+        while before != NONE && (self.edges[before].is_open || !self.edges[before].bounds_result()) {
+            before = self.edges[before].prev;
+        }
+
+        before
+    }
+
+    /// Where a horizontal edge and those that follow it at the same height end, if that is a maximum.
+    fn level_maximum(&self, edge: Id) -> Id {
+        let Edge { vertex: mut id, direction, is_open, .. } = self.edges[edge];
+
+        loop {
+            let vertex = &self.vertices[id];
+            let next = if direction > 0 { vertex.next } else { vertex.prev };
+
+            if self.vertices[next].point.y != vertex.point.y || is_open && (vertex.ends_open || vertex.is_maximum) {
                 break;
             }
 
-            self.minima.pop();
-            let mut started = NONE;
-
-            if left == NONE || right == NONE {
-                let only = if left == NONE { right } else { left };
-                self.insert_active(only, NONE);
-                self.set_winding_count(only);
-
-                if self.is_contributing(only) {
-                    self.add_point(only, self.edges[only].bottom);
-                }
-            } else {
-                self.insert_active(left, NONE);
-                self.insert_active(right, left);
-                self.set_winding_count(left);
-                self.edges[right].wind_count = self.edges[left].wind_count;
-                self.edges[right].wind_count2 = self.edges[left].wind_count2;
-
-                if self.is_contributing(left) {
-                    started = self.start_ring(left, right, self.edges[left].bottom);
-                }
-            }
-
-            if left != NONE {
-                self.scanlines.push(self.edges[left].top.y);
-            }
-
-            if right != NONE {
-                let Edge { top, next_in_bound, .. } = self.edges[right];
-
-                if self.edges[right].is_horizontal() {
-                    self.push_sorted(right);
-
-                    if next_in_bound != NONE {
-                        self.scanlines.push(self.edges[next_in_bound].top.y);
-                    }
-                } else {
-                    self.scanlines.push(top.y);
-                }
-            }
-
-            if left == NONE || right == NONE {
-                continue;
-            }
-
-            self.join_at_minimum(left, right, started);
+            id = next;
         }
+
+        if self.vertices[id].is_maximum { id } else { NONE }
     }
 
-    /// Notes which edges the new ones run along, and crosses `right` with the edges between the two.
-    fn join_at_minimum(&mut self, left: Id, right: Id, started: Id) {
-        let r = self.edges[right];
+    fn contributes_closed(&self, edge: Id) -> bool {
+        let Edge { wind, other_wind, role, .. } = self.edges[edge];
 
-        if started != NONE && r.is_horizontal() && r.wind_delta != 0 {
-            for index in 0..self.ghost_joins.len() {
-                let ghost = self.ghost_joins[index];
-
-                if spans_overlap(self.points[ghost.first].point.x, ghost.offset.x, r.bottom.x, r.top.x) {
-                    self.joins.push(Join { first: ghost.first, second: started, offset: ghost.offset });
-                }
-            }
-        }
-
-        let l = self.edges[left];
-
-        if l.out >= 0 && l.prev_active != NONE {
-            let before = self.edges[l.prev_active];
-
-            if before.current.x == l.bottom.x
-                && before.out >= 0
-                && are_parallel(before.bottom, before.top, l.current, l.top)
-                && l.wind_delta != 0
-                && before.wind_delta != 0
-            {
-                let second = self.add_point(l.prev_active, l.bottom);
-                self.joins.push(Join { first: started, second, offset: l.top });
-            }
-        }
-
-        if self.edges[left].next_active == right {
-            return;
-        }
-
-        let r = self.edges[right];
-        let before = self.edges[r.prev_active];
-
-        if r.out >= 0
-            && before.out >= 0
-            && are_parallel(before.current, before.top, r.current, r.top)
-            && r.wind_delta != 0
-            && before.wind_delta != 0
-        {
-            let second = self.add_point(r.prev_active, r.bottom);
-            self.joins.push(Join { first: started, second, offset: r.top });
-        }
-
-        let mut edge = self.edges[left].next_active;
-
-        while edge != NONE && edge != right {
-            // The first is taken to be on the right above the crossing.
-            let point = self.cross(right, edge, self.edges[left].current);
-            self.edges[left].current = point;
-            edge = self.edges[edge].next_active;
-        }
-    }
-
-    fn rules(&self, role: Role) -> (FillRule, FillRule) {
-        match role {
-            Role::Subject => (self.subject_rule, self.clip_rule),
-            Role::Clip => (self.clip_rule, self.subject_rule),
-        }
-    }
-
-    fn set_winding_count(&mut self, id: Id) {
-        let mut edge = self.edges[id];
-        let (rule, other_rule) = self.rules(edge.role);
-        let mut other = edge.prev_active;
-
-        while other != NONE && (self.edges[other].role != edge.role || self.edges[other].wind_delta == 0) {
-            other = self.edges[other].prev_active;
-        }
-
-        if other == NONE {
-            edge.wind_count = match (edge.wind_delta, rule) {
-                (0, FillRule::Negative) => -1,
-                (0, _) => 1,
-                (delta, _) => delta,
-            };
-            edge.wind_count2 = 0;
-            other = self.active;
-        } else {
-            let before = self.edges[other];
-
-            edge.wind_count = if edge.wind_delta == 0 && self.operation != Operation::Union {
-                1
-            } else if rule == FillRule::EvenOdd {
-                if edge.wind_delta == 0 {
-                    let mut is_inside = true;
-                    let mut e = before.prev_active;
-
-                    while e != NONE {
-                        if self.edges[e].role == before.role && self.edges[e].wind_delta != 0 {
-                            is_inside = !is_inside;
-                        }
-
-                        e = self.edges[e].prev_active;
-                    }
-
-                    i32::from(!is_inside)
-                } else {
-                    edge.wind_delta
-                }
-            } else if before.wind_count * before.wind_delta < 0 {
-                // The edge before leaves its polygon.
-                if before.wind_count.abs() > 1 {
-                    if before.wind_delta * edge.wind_delta < 0 {
-                        before.wind_count
-                    } else {
-                        before.wind_count + edge.wind_delta
-                    }
-                } else if edge.wind_delta == 0 {
-                    1
-                } else {
-                    edge.wind_delta
-                }
-            } else if edge.wind_delta == 0 {
-                before.wind_count + if before.wind_count < 0 { -1 } else { 1 }
-            } else if before.wind_delta * edge.wind_delta < 0 {
-                before.wind_count
-            } else {
-                before.wind_count + edge.wind_delta
-            };
-
-            edge.wind_count2 = before.wind_count2;
-            other = before.next_active;
-        }
-
-        while other != id {
-            let passed = &self.edges[other];
-
-            if other_rule != FillRule::EvenOdd {
-                edge.wind_count2 += passed.wind_delta;
-            } else if passed.wind_delta != 0 {
-                edge.wind_count2 = i32::from(edge.wind_count2 == 0);
-            }
-
-            other = passed.next_active;
-        }
-
-        self.edges[id].wind_count = edge.wind_count;
-        self.edges[id].wind_count2 = edge.wind_count2;
-    }
-
-    fn is_contributing(&self, id: Id) -> bool {
-        let edge = &self.edges[id];
-        let (rule, other_rule) = self.rules(edge.role);
-
-        let is_boundary = match rule {
-            FillRule::EvenOdd => edge.wind_delta != 0 || edge.wind_count == 1,
-            FillRule::NonZero => edge.wind_count.abs() == 1,
-            FillRule::Positive => edge.wind_count == 1,
-            FillRule::Negative => edge.wind_count == -1,
+        let is_boundary = match self.rule {
+            FillRule::EvenOdd => true,
+            FillRule::NonZero => wind.abs() == 1,
+            FillRule::Positive => wind == 1,
+            FillRule::Negative => wind == -1,
         };
 
         if !is_boundary {
             return false;
         }
 
-        let is_in_other = match other_rule {
-            FillRule::EvenOdd | FillRule::NonZero => edge.wind_count2 != 0,
-            FillRule::Positive => edge.wind_count2 > 0,
-            FillRule::Negative => edge.wind_count2 < 0,
+        let is_in_other = match self.rule {
+            FillRule::Positive => other_wind > 0,
+            FillRule::Negative => other_wind < 0,
+            _ => other_wind != 0,
         };
 
         match self.operation {
             Operation::Intersection => is_in_other,
             Operation::Union => !is_in_other,
-            Operation::Difference => is_in_other == (edge.role == Role::Clip),
-            Operation::Xor => edge.wind_delta != 0 || !is_in_other,
+            Operation::Difference => is_in_other == (role == Role::Clip),
+            Operation::Xor => true,
         }
     }
 
-    /// Whether `new` belongs to the left of `edge` where both start.
-    fn is_left_of(&self, new: Id, edge: Id) -> bool {
-        let (new, edge) = (&self.edges[new], &self.edges[edge]);
+    fn contributes_open(&self, edge: Id) -> bool {
+        let Edge { wind, other_wind, .. } = self.edges[edge];
 
-        if new.current.x != edge.current.x {
-            new.current.x < edge.current.x
-        } else if new.top.y > edge.top.y {
-            new.top.x < edge.x_at(new.top.y)
+        let is_in = |wind: i32| match self.rule {
+            FillRule::Positive => wind > 0,
+            FillRule::Negative => wind < 0,
+            _ => wind != 0,
+        };
+
+        match self.operation {
+            Operation::Intersection => is_in(other_wind),
+            Operation::Union => !is_in(wind) && !is_in(other_wind),
+            _ => !is_in(other_wind),
+        }
+    }
+
+    /// An edge's winding count is the higher one of the areas on its two sides.
+    fn count_closed(&mut self, id: Id) {
+        let Edge { role, direction, .. } = self.edges[id];
+        let mut before = self.edges[id].prev;
+
+        while before != NONE && (self.edges[before].role != role || self.edges[before].is_open) {
+            before = self.edges[before].prev;
+        }
+
+        let mut wind = direction;
+        let mut other_wind = self.edges[id].other_wind;
+
+        let mut other = if before == NONE {
+            self.first
         } else {
-            edge.top.x > new.x_at(edge.top.y)
-        }
-    }
+            let neighbour = &self.edges[before];
 
-    fn insert_active(&mut self, edge: Id, after: Id) {
-        if self.active == NONE || (after == NONE && self.is_left_of(edge, self.active)) {
-            self.edges[edge].prev_active = NONE;
-            self.edges[edge].next_active = self.active;
+            if self.rule != FillRule::EvenOdd {
+                let is_outside = neighbour.wind * neighbour.direction < 0;
 
-            if self.active != NONE {
-                self.edges[self.active].prev_active = edge;
+                // Outside the polygon to the left and in no other, it is the first one's edge.
+                if !is_outside || neighbour.wind.abs() > 1 {
+                    let is_opposite = neighbour.direction * direction < 0;
+                    wind = if is_opposite { neighbour.wind } else { neighbour.wind + direction };
+                }
             }
 
-            self.active = edge;
+            other_wind = neighbour.other_wind;
+            neighbour.next
+        };
+
+        while other != id {
+            let edge = &self.edges[other];
+
+            if edge.role != role && !edge.is_open {
+                if self.rule == FillRule::EvenOdd {
+                    other_wind = i32::from(other_wind == 0);
+                } else {
+                    other_wind += edge.direction;
+                }
+            }
+
+            other = edge.next;
+        }
+
+        let edge = &mut self.edges[id];
+        (edge.wind, edge.other_wind) = (wind, other_wind);
+    }
+
+    fn count_open(&mut self, id: Id) {
+        let (mut wind, mut other_wind) = (self.edges[id].wind, self.edges[id].other_wind);
+        let is_even_odd = self.rule == FillRule::EvenOdd;
+        let mut other = self.first;
+
+        while other != id {
+            let edge = &self.edges[other];
+            let step = if is_even_odd { 1 } else { edge.direction };
+
+            if edge.role == Role::Clip {
+                other_wind += step;
+            } else if !edge.is_open {
+                wind += step;
+            }
+
+            other = edge.next;
+        }
+
+        if is_even_odd {
+            (wind, other_wind) = (wind & 1, other_wind & 1);
+        }
+
+        let edge = &mut self.edges[id];
+        (edge.wind, edge.other_wind) = (wind, other_wind);
+    }
+
+    /// Whether the new edge belongs to the right of the other one.
+    fn is_right_of(&self, resident: Id, newcomer: Id) -> bool {
+        let (old, new) = (&self.edges[resident], &self.edges[newcomer]);
+
+        if new.x != old.x {
+            return new.x > old.x;
+        }
+
+        let turn = cross(old.top, new.bottom, new.top);
+
+        if turn != 0 {
+            return turn < 0;
+        }
+
+        // They run along each other. What follows decides.
+        if !self.is_maximum(resident) && old.top.y > new.top.y {
+            return cross(new.bottom, old.top, self.next_point(resident)) <= 0;
+        }
+
+        if !self.is_maximum(newcomer) && new.top.y > old.top.y {
+            return cross(new.bottom, new.top, self.next_point(newcomer)) >= 0;
+        }
+
+        let y = new.bottom.y;
+        let start = self.vertices[self.minima[old.minimum].vertex].point.y;
+
+        if old.bottom.y != y || start != y || old.is_left != new.is_left {
+            return new.is_left;
+        }
+
+        let other_top = self.other_top(resident);
+
+        if cross(other_top, old.bottom, old.top) == 0 {
+            return true;
+        }
+
+        (cross(other_top, new.bottom, self.other_top(newcomer)) > 0) == new.is_left
+    }
+
+    fn insert_left(&mut self, id: Id) {
+        let first = self.first;
+
+        if first == NONE || !self.is_right_of(first, id) {
+            self.edges[id].prev = NONE;
+            self.edges[id].next = first;
+
+            if first != NONE {
+                self.edges[first].prev = id;
+            }
+
+            self.first = id;
             return;
         }
 
-        let mut place = if after == NONE { self.active } else { after };
+        let mut before = first;
 
         loop {
-            let next = self.edges[place].next_active;
+            let next = self.edges[before].next;
 
-            if next == NONE || self.is_left_of(edge, next) {
+            if next == NONE || !self.is_right_of(next, id) {
                 break;
             }
 
-            place = next;
+            before = next;
         }
 
-        let next = self.edges[place].next_active;
-        self.edges[edge].next_active = next;
-        self.edges[edge].prev_active = place;
-        self.edges[place].next_active = edge;
+        // Two joined edges stay together.
+        if self.edges[before].joined == Joined::Right {
+            before = self.edges[before].next;
+        }
+
+        self.insert_after(before, id);
+    }
+
+    fn insert_after(&mut self, before: Id, id: Id) {
+        let next = self.edges[before].next;
+        self.edges[id].next = next;
+        self.edges[id].prev = before;
+        self.edges[before].next = id;
 
         if next != NONE {
-            self.edges[next].prev_active = edge;
+            self.edges[next].prev = id;
         }
     }
 
-    fn remove_active(&mut self, edge: Id) {
-        let Edge { prev_active: prev, next_active: next, .. } = self.edges[edge];
+    fn new_edge(&mut self, minimum: Id, direction: i32) -> Id {
+        let Minimum { vertex, role, is_open } = self.minima[minimum];
+        let bottom = self.vertices[vertex].point;
+        let vertex = if direction > 0 { self.vertices[vertex].next } else { self.vertices[vertex].prev };
 
-        if prev == NONE && next == NONE && edge != self.active {
+        let mut edge = Edge {
+            bottom,
+            top: self.vertices[vertex].point,
+            x: bottom.x,
+            slope: 0.0,
+            direction,
+            wind: 0,
+            other_wind: 0,
+            ring: NONE,
+            prev: NONE,
+            next: NONE,
+            sorted_prev: NONE,
+            sorted_next: NONE,
+            jump: NONE,
+            vertex,
+            minimum,
+            role,
+            is_open,
+            is_left: false,
+            joined: Joined::No,
+        };
+        edge.set_slope();
+
+        self.edges.push(edge)
+    }
+
+    /// Starts the two edges of every valley at this height.
+    fn start_edges(&mut self, y: i64) {
+        while (self.next_minimum as usize) < self.minima.0.len() {
+            let minimum = self.next_minimum;
+            let vertex = self.vertices[self.minima[minimum].vertex];
+
+            if vertex.point.y != y {
+                break;
+            }
+
+            self.next_minimum += 1;
+
+            let mut left = if vertex.starts_open { NONE } else { self.new_edge(minimum, -1) };
+            let mut right = if vertex.ends_open { NONE } else { self.new_edge(minimum, 1) };
+
+            if left == NONE {
+                (left, right) = (right, NONE);
+            } else if right != NONE {
+                let (a, b) = (&self.edges[left], &self.edges[right]);
+
+                let is_swapped = if a.is_horizontal() {
+                    a.slope == -f64::MAX
+                } else if b.is_horizontal() {
+                    b.slope == f64::MAX
+                } else {
+                    a.slope < b.slope
+                };
+
+                if is_swapped {
+                    (left, right) = (right, left);
+                }
+            }
+
+            self.edges[left].is_left = true;
+            self.insert_left(left);
+
+            let contributes = if self.edges[left].is_open {
+                self.count_open(left);
+                self.contributes_open(left)
+            } else {
+                self.count_closed(left);
+                self.contributes_closed(left)
+            };
+
+            if right != NONE {
+                self.start_right(left, right, contributes);
+            } else if contributes {
+                self.start_open_path(left, self.edges[left].bottom);
+            }
+
+            self.queue(left);
+        }
+    }
+
+    fn start_right(&mut self, left: Id, right: Id, contributes: bool) {
+        let Edge { bottom, wind, other_wind, .. } = self.edges[left];
+
+        let edge = &mut self.edges[right];
+        (edge.is_left, edge.wind, edge.other_wind) = (false, wind, other_wind);
+        self.insert_after(left, right);
+
+        if contributes {
+            self.start_ring(left, right, bottom, true);
+
+            if !self.edges[left].is_horizontal() {
+                self.join_left(left, bottom, false);
+            }
+        }
+
+        loop {
+            let next = self.edges[right].next;
+
+            if next == NONE || !self.is_right_of(next, right) {
+                break;
+            }
+
+            self.cross_edges(right, next, bottom);
+            self.swap(right, next);
+        }
+
+        if !self.edges[right].is_horizontal() {
+            self.join_right(right, bottom, false);
+        }
+
+        self.queue(right);
+    }
+
+    /// Horizontal edges wait until all others at this height have started or ended.
+    fn queue(&mut self, id: Id) {
+        if self.edges[id].is_horizontal() {
+            self.push_horizontal(id);
+        } else {
+            self.scanlines.push(self.edges[id].top.y);
+        }
+    }
+
+    fn push_horizontal(&mut self, id: Id) {
+        self.edges[id].sorted_next = self.first_sorted;
+        self.first_sorted = id;
+    }
+
+    /// Swaps an edge with the one to its right.
+    fn swap(&mut self, left: Id, right: Id) {
+        let next = self.edges[right].next;
+        let prev = self.edges[left].prev;
+
+        if next != NONE {
+            self.edges[next].prev = left;
+        }
+
+        if prev == NONE {
+            self.first = right;
+        } else {
+            self.edges[prev].next = right;
+        }
+
+        (self.edges[right].prev, self.edges[right].next) = (prev, left);
+        (self.edges[left].prev, self.edges[left].next) = (right, next);
+    }
+
+    fn remove(&mut self, id: Id) {
+        let Edge { prev, next, .. } = self.edges[id];
+
+        if prev == NONE && next == NONE && id != self.first {
             return;
         }
 
-        if prev != NONE {
-            self.edges[prev].next_active = next;
+        if prev == NONE {
+            self.first = next;
         } else {
-            self.active = next;
+            self.edges[prev].next = next;
         }
 
         if next != NONE {
-            self.edges[next].prev_active = prev;
+            self.edges[next].prev = prev;
         }
-
-        self.edges[edge].prev_active = NONE;
-        self.edges[edge].next_active = NONE;
     }
 
-    fn swap_active(&mut self, a: Id, b: Id) {
-        let is_removed = |edge: &Edge<M>| edge.next_active == edge.prev_active;
+    /// Goes on with the edge that follows this one upwards.
+    fn advance(&mut self, id: Id) {
+        let vertex = self.next_vertex(id);
+        let top = self.vertices[vertex].point;
 
-        if is_removed(&self.edges[a]) || is_removed(&self.edges[b]) {
+        let edge = &mut self.edges[id];
+        edge.bottom = edge.top;
+        edge.vertex = vertex;
+        edge.top = top;
+        edge.x = edge.bottom.x;
+        edge.set_slope();
+
+        let bottom = edge.bottom;
+
+        if edge.joined != Joined::No {
+            self.split(id, bottom);
+        }
+
+        if self.edges[id].is_horizontal() {
+            if !self.edges[id].is_open {
+                self.trim_horizontal(id);
+            }
+
             return;
         }
 
-        let (a, b) = if self.edges[b].next_active == a { (b, a) } else { (a, b) };
-        let (ea, eb) = (self.edges[a], self.edges[b]);
-
-        if ea.next_active == b {
-            self.edges[b].prev_active = ea.prev_active;
-            self.edges[b].next_active = a;
-            self.edges[a].prev_active = b;
-            self.edges[a].next_active = eb.next_active;
-        } else {
-            self.edges[a].prev_active = eb.prev_active;
-            self.edges[a].next_active = eb.next_active;
-            self.edges[b].prev_active = ea.prev_active;
-            self.edges[b].next_active = ea.next_active;
-        }
-
-        for edge in [a, b] {
-            let Edge { prev_active: prev, next_active: next, .. } = self.edges[edge];
-
-            if prev != NONE {
-                self.edges[prev].next_active = edge;
-            } else {
-                self.active = edge;
-            }
-
-            if next != NONE {
-                self.edges[next].prev_active = edge;
-            }
-        }
+        self.scanlines.push(top.y);
+        self.join_left(id, bottom, false);
+        self.join_right(id, bottom, true);
     }
 
-    fn swap_sorted(&mut self, a: Id, b: Id) {
-        let is_removed = |edge: &Edge<M>| edge.next_sorted == NONE && edge.prev_sorted == NONE;
-
-        if is_removed(&self.edges[a]) || is_removed(&self.edges[b]) {
-            return;
-        }
-
-        let (a, b) = if self.edges[b].next_sorted == a { (b, a) } else { (a, b) };
-        let (ea, eb) = (self.edges[a], self.edges[b]);
-
-        if ea.next_sorted == b {
-            self.edges[b].prev_sorted = ea.prev_sorted;
-            self.edges[b].next_sorted = a;
-            self.edges[a].prev_sorted = b;
-            self.edges[a].next_sorted = eb.next_sorted;
-        } else {
-            self.edges[a].prev_sorted = eb.prev_sorted;
-            self.edges[a].next_sorted = eb.next_sorted;
-            self.edges[b].prev_sorted = ea.prev_sorted;
-            self.edges[b].next_sorted = ea.next_sorted;
-        }
-
-        for edge in [a, b] {
-            let Edge { prev_sorted: prev, next_sorted: next, .. } = self.edges[edge];
-
-            if prev != NONE {
-                self.edges[prev].next_sorted = edge;
-            } else {
-                self.sorted = edge;
-            }
-
-            if next != NONE {
-                self.edges[next].prev_sorted = edge;
-            }
-        }
-    }
-
-    fn push_sorted(&mut self, edge: Id) {
-        self.edges[edge].prev_sorted = NONE;
-        self.edges[edge].next_sorted = self.sorted;
-
-        if self.sorted != NONE {
-            self.edges[self.sorted].prev_sorted = edge;
-        }
-
-        self.sorted = edge;
-    }
-
-    /// Replaces an edge that ends with the one above it.
-    fn climb(&mut self, edge: Id) -> Id {
-        let below = self.edges[edge];
-        let id = below.next_in_bound;
-
-        if below.prev_active != NONE {
-            self.edges[below.prev_active].next_active = id;
-        } else {
-            self.active = id;
-        }
-
-        if below.next_active != NONE {
-            self.edges[below.next_active].prev_active = id;
-        }
-
-        let above = &mut self.edges[id];
-        above.out = below.out;
-        above.side = below.side;
-        above.wind_delta = below.wind_delta;
-        above.wind_count = below.wind_count;
-        above.wind_count2 = below.wind_count2;
-        above.current = above.bottom;
-        above.prev_active = below.prev_active;
-        above.next_active = below.next_active;
-
-        if !above.is_horizontal() {
-            self.scanlines.push(above.top.y);
-        }
-
-        id
-    }
-
-    /// Marks a point on both edges, unless it is marked.
-    fn marked(&mut self, mut point: Spot<M>, first: Id, second: Id) -> Spot<M> {
-        if M::IS_USED && point.mark == M::default() {
-            let (e1, e2) = (&self.edges[first], &self.edges[second]);
-            let ends = [e1.bottom, e1.top, e2.bottom, e2.top];
-
-            point.mark = match ends.iter().find(|end| end.is_at(point)) {
-                Some(end) => end.mark,
-                None => M::of_crossing(ends, point, &mut self.marked_crossings),
-            };
-        }
-
-        point
-    }
-
-    /// Two edges cross, or touch, at `point`. Above it `first` is on the right. Gives the point with its mark.
-    fn cross(&mut self, first: Id, second: Id, point: Spot<M>) -> Spot<M> {
-        let point = self.marked(point, first, second);
-        self.cross_at(first, second, point);
-
-        point
-    }
-
-    fn cross_at(&mut self, first: Id, second: Id, point: Spot<M>) {
-        let (e1, e2) = (self.edges[first], self.edges[second]);
-        let (contributes1, contributes2) = (e1.out >= 0, e2.out >= 0);
-
-        if e1.wind_delta == 0 || e2.wind_delta == 0 {
-            self.cross_open(first, second, point);
-            return;
-        }
-
-        let (rule1, other_rule1) = self.rules(e1.role);
-        let (rule2, other_rule2) = self.rules(e2.role);
-
-        let (mut count1, mut count2) = (e1.wind_count, e2.wind_count);
-        let (mut other1, mut other2) = (e1.wind_count2, e2.wind_count2);
-
-        if e1.role == e2.role {
-            if rule1 == FillRule::EvenOdd {
-                std::mem::swap(&mut count1, &mut count2);
-            } else {
-                count1 = if count1 + e2.wind_delta == 0 { -count1 } else { count1 + e2.wind_delta };
-                count2 = if count2 - e1.wind_delta == 0 { -count2 } else { count2 - e1.wind_delta };
-            }
-        } else {
-            other1 = if rule2 == FillRule::EvenOdd { i32::from(other1 == 0) } else { other1 + e2.wind_delta };
-            other2 = if rule1 == FillRule::EvenOdd { i32::from(other2 == 0) } else { other2 - e1.wind_delta };
-        }
-
-        self.edges[first].wind_count = count1;
-        self.edges[first].wind_count2 = other1;
-        self.edges[second].wind_count = count2;
-        self.edges[second].wind_count2 = other2;
-
-        let by_rule = |rule: FillRule, count: i32| match rule {
-            FillRule::Positive => count,
-            FillRule::Negative => -count,
-            FillRule::EvenOdd | FillRule::NonZero => count.abs(),
-        };
-        let (count1, count2) = (by_rule(rule1, count1), by_rule(rule2, count2));
-        let is_edge = |count: i32| count == 0 || count == 1;
-
-        if contributes1 && contributes2 {
-            if !is_edge(count1) || !is_edge(count2) || (e1.role != e2.role && self.operation != Operation::Xor) {
-                self.end_ring(first, second, point);
-            } else {
-                self.add_point(first, point);
-                self.add_point(second, point);
-                self.swap_rings(first, second);
-            }
-        } else if contributes1 {
-            if is_edge(count2) {
-                self.add_point(first, point);
-                self.swap_rings(first, second);
-            }
-        } else if contributes2 {
-            if is_edge(count1) {
-                self.add_point(second, point);
-                self.swap_rings(first, second);
-            }
-        } else if is_edge(count1) && is_edge(count2) {
-            let (other1, other2) = (by_rule(other_rule1, other1), by_rule(other_rule2, other2));
-
-            if e1.role != e2.role {
-                self.start_ring(first, second, point);
-            } else if count1 == 1 && count2 == 1 {
-                let is_start = match self.operation {
-                    Operation::Intersection => other1 > 0 && other2 > 0,
-                    Operation::Union => other1 <= 0 && other2 <= 0,
-                    Operation::Difference if e1.role == Role::Clip => other1 > 0 && other2 > 0,
-                    Operation::Difference => other1 <= 0 && other2 <= 0,
-                    Operation::Xor => true,
-                };
-
-                if is_start {
-                    self.start_ring(first, second, point);
-                }
-            } else {
-                self.edges[first].side = e2.side;
-                self.edges[second].side = e1.side;
-            }
-        }
-    }
-
-    fn swap_rings(&mut self, first: Id, second: Id) {
-        let (e1, e2) = (self.edges[first], self.edges[second]);
-        (self.edges[first].side, self.edges[first].out) = (e2.side, e2.out);
-        (self.edges[second].side, self.edges[second].out) = (e1.side, e1.out);
-    }
-
-    fn cross_open(&mut self, first: Id, second: Id, point: Spot<M>) {
-        let (e1, e2) = (self.edges[first], self.edges[second]);
-
-        if e1.wind_delta == 0 && e2.wind_delta == 0 {
-            return;
-        }
-
-        let is_union = self.operation == Operation::Union;
-        let (open, line, closed) = if e1.wind_delta == 0 { (first, e1, e2) } else { (second, e2, e1) };
-
-        let toggles = if e1.role == e2.role {
-            is_union && closed.out >= 0
-        } else {
-            closed.wind_count.abs() == 1 && (!is_union || closed.wind_count2 == 0)
-        };
-
-        if toggles {
-            self.add_point(open, point);
-
-            if line.out >= 0 {
-                self.edges[open].out = UNASSIGNED;
-            }
-        }
-    }
-
-    // ---- Horizontal edges ----
-
-    fn process_horizontals(&mut self) {
-        while self.sorted != NONE {
-            let edge = self.sorted;
-            self.sorted = self.edges[edge].next_sorted;
-
-            if self.sorted != NONE {
-                self.edges[self.sorted].prev_sorted = NONE;
-            }
-
-            self.edges[edge].next_sorted = NONE;
-            self.edges[edge].prev_sorted = NONE;
-            self.process_horizontal(edge);
-        }
-    }
-
-    fn maximum_pair(&self, edge: Id) -> Id {
-        let Edge { next, prev, top, .. } = self.edges[edge];
-        let is_pair = |other: Id| self.edges[other].top.is_at(top) && self.edges[other].next_in_bound == NONE;
-
-        [next, prev].into_iter().find(|&other| is_pair(other)).unwrap_or(NONE)
-    }
-
-    /// As `maximum_pair`, but only one that is active or horizontal.
-    fn active_maximum_pair(&self, edge: Id) -> Id {
-        let pair = self.maximum_pair(edge);
-
-        if pair == NONE {
-            return NONE;
-        }
-
-        let found = &self.edges[pair];
-
-        if found.out == SKIP || (found.next_active == found.prev_active && !found.is_horizontal()) {
-            NONE
-        } else {
-            pair
-        }
-    }
-
-    fn join_with_waiting_horizontals(&mut self, edge: Id, point: Id) {
-        let Edge { bottom, top, .. } = self.edges[edge];
-        let mut other = self.sorted;
-
-        while other != NONE {
-            let waiting = self.edges[other];
-
-            if waiting.out >= 0 && spans_overlap(bottom.x, top.x, waiting.bottom.x, waiting.top.x) {
-                self.joins.push(Join { first: self.last_point(other), second: point, offset: waiting.top });
-            }
-
-            other = waiting.next_sorted;
-        }
-    }
-
-    fn process_horizontal(&mut self, mut edge: Id) {
-        let is_open = self.edges[edge].wind_delta == 0;
-        let direction = |edge: &Edge<M>| {
-            let (from, to) = (edge.bottom.x, edge.top.x);
-            (from < to, from.min(to), from.max(to))
-        };
-        let (mut to_right, mut left, mut right) = direction(&self.edges[edge]);
-
-        let mut last = edge;
-
-        while self.edges[last].next_in_bound != NONE && self.edges[self.edges[last].next_in_bound].is_horizontal() {
-            last = self.edges[last].next_in_bound;
-        }
-
-        let pair = if self.edges[last].next_in_bound == NONE { self.maximum_pair(last) } else { NONE };
-
-        // The peaks this edge passes, in the order it does.
-        let (start_x, end_x) = (self.edges[edge].bottom.x, self.edges[last].top.x);
-        let mut passed: Vec<i64> = if to_right {
-            self.maxima.iter().rev().copied().filter(|&x| x > start_x).collect()
-        } else {
-            self.maxima.iter().copied().filter(|&x| x <= start_x).collect()
-        };
-
-        if passed.last().is_some_and(|&x| if to_right { x >= end_x } else { x <= end_x }) {
-            passed.clear();
-        }
-
-        let mut added = NONE;
+    /// Takes the horizontal edges that follow one into it.
+    fn trim_horizontal(&mut self, id: Id) {
+        let mut is_trimmed = false;
 
         loop {
-            let is_last = edge == last;
-            let next_of = |edge: &Edge<M>, to_right: bool| if to_right { edge.next_active } else { edge.prev_active };
-            let mut other = next_of(&self.edges[edge], to_right);
+            let point = self.next_point(id);
+            let Edge { bottom, top, .. } = self.edges[id];
 
-            while other != NONE {
-                let x = self.edges[other].current.x;
-
-                // A point where a peak touches this edge lets the ring be split there later.
-                while let Some(&peak) = passed.last() {
-                    if if to_right { peak >= x } else { peak <= x } {
-                        break;
-                    }
-
-                    if self.edges[edge].out >= 0 && !is_open {
-                        self.add_point(edge, Spot::new(peak, self.edges[edge].bottom.y));
-                    }
-
-                    passed.pop();
-                }
-
-                if if to_right { x > right } else { x < left } {
-                    break;
-                }
-
-                let horizontal = self.edges[edge];
-
-                // The end of a horizontal edge that goes on upwards. Smaller slopes are to the right of larger ones.
-                if x == horizontal.top.x
-                    && horizontal.next_in_bound != NONE
-                    && self.edges[other].slope < self.edges[horizontal.next_in_bound].slope
-                {
-                    break;
-                }
-
-                if horizontal.out >= 0 && !is_open {
-                    let (left, right) = if to_right { (edge, other) } else { (other, edge) };
-                    self.edges[other].current = self.marked(self.edges[other].current, left, right);
-                    added = self.add_point(edge, self.edges[other].current);
-                    self.join_with_waiting_horizontals(edge, added);
-                    self.ghost_joins.push(Join { first: added, second: NONE, offset: horizontal.bottom });
-                }
-
-                if other == pair && is_last {
-                    if self.edges[edge].out >= 0 {
-                        self.end_ring(edge, pair, horizontal.top);
-                    }
-
-                    self.remove_active(edge);
-                    self.remove_active(pair);
-                    return;
-                }
-
-                let point = Spot::new(x, horizontal.current.y);
-
-                if to_right {
-                    self.cross(edge, other, point);
-                } else {
-                    self.cross(other, edge, point);
-                }
-
-                let next = next_of(&self.edges[other], to_right);
-                self.swap_active(edge, other);
-                other = next;
-            }
-
-            let above = self.edges[edge].next_in_bound;
-
-            if above == NONE || !self.edges[above].is_horizontal() {
+            if point.y != top.y || self.keeps_collinear && (point.x < top.x) != (bottom.x < top.x) {
                 break;
             }
 
-            edge = self.climb(edge);
+            let vertex = self.next_vertex(id);
+            (self.edges[id].vertex, self.edges[id].top) = (vertex, point);
+            is_trimmed = true;
 
-            if self.edges[edge].out >= 0 {
-                self.add_point(edge, self.edges[edge].bottom);
-            }
-
-            let was_to_right = to_right;
-            (to_right, left, right) = direction(&self.edges[edge]);
-
-            if was_to_right != to_right {
-                passed.clear();
-            }
-        }
-
-        if self.edges[edge].out >= 0 && added == NONE {
-            added = self.last_point(edge);
-            self.join_with_waiting_horizontals(edge, added);
-            self.ghost_joins.push(Join { first: added, second: NONE, offset: self.edges[edge].top });
-        }
-
-        let Edge { out, top, next_in_bound, .. } = self.edges[edge];
-
-        if next_in_bound == NONE {
-            if out >= 0 {
-                self.add_point(edge, top);
-            }
-
-            self.remove_active(edge);
-        } else if out >= 0 {
-            let first = self.add_point(edge, top);
-            let edge = self.climb(edge);
-
-            if self.edges[edge].wind_delta != 0 {
-                self.join_with_neighbour(edge, first, |neighbour| neighbour.bottom);
-            }
-        } else {
-            self.climb(edge);
-        }
-    }
-
-    /// Notes a join when the edge to the left or right starts in the same point and runs the same way. Whether that is
-    /// judged from its bottom or from where it is now is up to the caller, as the two can differ by rounding.
-    fn join_with_neighbour(&mut self, edge: Id, first: Id, from: fn(&Edge<M>) -> Spot<M>) {
-        let e = self.edges[edge];
-
-        for neighbour in [e.prev_active, e.next_active] {
-            if neighbour == NONE {
-                continue;
-            }
-
-            let n = self.edges[neighbour];
-
-            if n.current.is_at(e.bottom)
-                && n.wind_delta != 0
-                && n.out >= 0
-                && n.current.y > n.top.y
-                && are_parallel(e.top, e.bottom, n.top, from(&n))
-            {
-                let second = self.add_point(neighbour, e.bottom);
-                self.joins.push(Join { first, second, offset: e.top });
-                return;
-            }
-        }
-    }
-
-    // ---- Crossings between two scanlines ----
-
-    fn process_crossings(&mut self, top: i64) -> Result<(), ClipError> {
-        if self.active == NONE {
-            return Ok(());
-        }
-
-        self.find_crossings(top);
-
-        if self.crossings.len() > 1 && !self.order_crossings() {
-            return Err(ClipError::Failed);
-        }
-
-        for index in 0..self.crossings.len() {
-            let Crossing { first, second, point } = self.crossings[index];
-            self.cross(first, second, point);
-            self.swap_active(first, second);
-        }
-
-        self.crossings.clear();
-        self.sorted = NONE;
-
-        Ok(())
-    }
-
-    fn copy_active_to_sorted(&mut self) {
-        self.sorted = self.active;
-        let mut edge = self.active;
-
-        while edge != NONE {
-            let e = &mut self.edges[edge];
-            e.prev_sorted = e.prev_active;
-            e.next_sorted = e.next_active;
-            edge = e.next_active;
-        }
-    }
-
-    /// Bubble-sorts the active edges by where they are at `top`. Each swap is a crossing.
-    fn find_crossings(&mut self, top: i64) {
-        self.copy_active_to_sorted();
-        let mut edge = self.active;
-
-        while edge != NONE {
-            let e = &mut self.edges[edge];
-            e.current.x = e.x_at(top);
-            edge = e.next_active;
-        }
-
-        loop {
-            let mut is_modified = false;
-            let mut edge = self.sorted;
-
-            while self.edges[edge].next_sorted != NONE {
-                let next = self.edges[edge].next_sorted;
-
-                if self.edges[edge].current.x > self.edges[next].current.x {
-                    let mut point = crossing_point(&self.edges[edge], &self.edges[next]);
-
-                    if point.y < top {
-                        point = Spot::new(self.edges[edge].x_at(top), top);
-                    }
-
-                    self.crossings.push(Crossing { first: edge, second: next, point });
-                    self.swap_sorted(edge, next);
-                    is_modified = true;
-                } else {
-                    edge = next;
-                }
-            }
-
-            let prev = self.edges[edge].prev_sorted;
-
-            if prev == NONE {
-                break;
-            }
-
-            self.edges[prev].next_sorted = NONE;
-
-            if !is_modified {
+            if self.is_maximum(id) {
                 break;
             }
         }
 
-        self.sorted = NONE;
-    }
-
-    /// Puts the lowest crossings first, but so that every one is between neighbours.
-    fn order_crossings(&mut self) -> bool {
-        self.copy_active_to_sorted();
-        self.crossings.sort_by_key(|crossing| std::cmp::Reverse(crossing.point.y));
-
-        for index in 0..self.crossings.len() {
-            let are_neighbours = |crossing: &Crossing<M>| {
-                let first = &self.edges[crossing.first];
-                first.next_sorted == crossing.second || first.prev_sorted == crossing.second
-            };
-
-            let Some(offset) = self.crossings[index..].iter().position(are_neighbours) else {
-                return false;
-            };
-
-            self.crossings.swap(index, index + offset);
-
-            let Crossing { first, second, .. } = self.crossings[index];
-            self.swap_sorted(first, second);
+        if is_trimmed {
+            self.edges[id].set_slope();
         }
-
-        true
-    }
-
-    // ---- The top of a scanbeam ----
-
-    fn process_top(&mut self, top: i64) -> Result<(), ClipError> {
-        let mut edge = self.active;
-
-        while edge != NONE {
-            let pair_is_horizontal = || {
-                let pair = self.active_maximum_pair(edge);
-                pair != NONE && self.edges[pair].is_horizontal()
-            };
-
-            if self.edges[edge].is_maximum(top) && !pair_is_horizontal() {
-                if self.strictly_simple {
-                    self.maxima.push(self.edges[edge].top.x);
-                }
-
-                let prev = self.edges[edge].prev_active;
-                self.process_maximum(edge)?;
-                edge = if prev == NONE { self.active } else { self.edges[prev].next_active };
-                continue;
-            }
-
-            let e = self.edges[edge];
-
-            if e.is_intermediate(top) && self.edges[e.next_in_bound].is_horizontal() {
-                edge = self.climb(edge);
-
-                if self.edges[edge].out >= 0 {
-                    self.add_point(edge, self.edges[edge].bottom);
-                }
-
-                self.push_sorted(edge);
-            } else {
-                let mark = match top {
-                    y if y == e.top.y => e.top.mark,
-                    y if y == e.bottom.y => e.bottom.mark,
-                    _ => M::default(),
-                };
-                self.edges[edge].current = Spot { x: e.x_at(top), y: top, mark };
-            }
-
-            if self.strictly_simple {
-                self.join_touching(edge);
-            }
-
-            edge = self.edges[edge].next_active;
-        }
-
-        self.maxima.sort_unstable();
-        self.process_horizontals();
-        self.maxima.clear();
-
-        edge = self.active;
-
-        while edge != NONE {
-            if self.edges[edge].is_intermediate(top) {
-                let point = if self.edges[edge].out >= 0 { self.add_point(edge, self.edges[edge].top) } else { NONE };
-                edge = self.climb(edge);
-
-                if point != NONE && self.edges[edge].wind_delta != 0 {
-                    self.join_with_neighbour(edge, point, |neighbour| neighbour.current);
-                }
-            }
-
-            edge = self.edges[edge].next_active;
-        }
-
-        Ok(())
-    }
-
-    /// Where the edge to the left touches this one, both rings get a point.
-    fn join_touching(&mut self, edge: Id) {
-        let e = self.edges[edge];
-
-        if e.prev_active == NONE || e.out < 0 || e.wind_delta == 0 {
-            return;
-        }
-
-        let before = self.edges[e.prev_active];
-
-        if before.out >= 0 && before.wind_delta != 0 && before.current.x == e.current.x {
-            let point = self.marked(e.current, e.prev_active, edge);
-            let first = self.add_point(e.prev_active, point);
-            let second = self.add_point(edge, point);
-            self.joins.push(Join { first, second, offset: point });
-        }
-    }
-
-    fn process_maximum(&mut self, edge: Id) -> Result<(), ClipError> {
-        let pair = self.active_maximum_pair(edge);
-        let top = self.edges[edge].top;
-
-        if pair == NONE {
-            if self.edges[edge].out >= 0 {
-                self.add_point(edge, top);
-            }
-
-            self.remove_active(edge);
-            return Ok(());
-        }
-
-        loop {
-            let next = self.edges[edge].next_active;
-
-            if next == NONE || next == pair {
-                break;
-            }
-
-            let top = self.cross(edge, next, self.edges[edge].top);
-            self.edges[edge].top = top;
-            self.swap_active(edge, next);
-        }
-
-        let top = self.edges[edge].top;
-        let (out, pair_out) = (self.edges[edge].out, self.edges[pair].out);
-
-        if out >= 0 && pair_out >= 0 {
-            self.end_ring(edge, pair, top);
-        } else if self.edges[edge].wind_delta == 0 {
-            for id in [edge, pair] {
-                if self.edges[id].out >= 0 {
-                    self.add_point(id, top);
-                    self.edges[id].out = UNASSIGNED;
-                }
-            }
-        } else if out != UNASSIGNED || pair_out != UNASSIGNED {
-            return Err(ClipError::Failed);
-        }
-
-        self.remove_active(edge);
-        self.remove_active(pair);
-
-        Ok(())
     }
 
     // ---- Output rings ----
 
     fn new_ring(&mut self) -> Id {
-        let id = self.rings.0.len() as Id;
-
-        self.rings.push(Ring { id, is_hole: false, is_open: false, first_left: NONE, points: NONE, bottom: NONE })
+        self.rings.push(Ring {
+            owner: NONE,
+            front: NONE,
+            back: NONE,
+            points: NONE,
+            node: None,
+            splits: None,
+            searched_for: NONE,
+            bounds: Rectangle::default(),
+            path: Vec::new(),
+            is_open: false,
+        })
     }
 
-    fn add_point(&mut self, edge: Id, point: Spot<M>) -> Id {
-        let e = self.edges[edge];
-
-        if e.out < 0 {
-            let ring = self.new_ring();
-            let id = self.points.0.len() as Id;
-            self.points.push(OutPoint { ring, point, next: id, prev: id });
-            self.rings[ring].points = id;
-            self.rings[ring].is_open = e.wind_delta == 0;
-
-            if e.wind_delta != 0 {
-                self.set_hole_state(edge, ring);
-            }
-
-            self.edges[edge].out = ring as i32;
-            return id;
-        }
-
-        // The ring's first point is its left end, and the one before that its right end.
-        let ring = e.out as Id;
-        let first = self.rings[ring].points;
-        let last = self.points[first].prev;
-        let end = if e.side == Side::Left { first } else { last };
-
-        if self.points[end].point.is_at(point) {
-            return end;
-        }
-
-        let id = self.points.push(OutPoint { ring, point, next: first, prev: last });
-        self.points[last].next = id;
-        self.points[first].prev = id;
-
-        if e.side == Side::Left {
-            self.rings[ring].points = id;
-        }
-
-        id
-    }
-
-    fn last_point(&self, edge: Id) -> Id {
-        let first = self.rings[self.edges[edge].out as Id].points;
-
-        if self.edges[edge].side == Side::Left { first } else { self.points[first].prev }
-    }
-
-    fn set_hole_state(&mut self, edge: Id, ring: Id) {
-        let mut other = self.edges[edge].prev_active;
-        let mut container = UNASSIGNED;
-
-        while other != NONE {
-            let Edge { out, wind_delta, prev_active, .. } = self.edges[other];
-
-            if out >= 0 && wind_delta != 0 {
-                if container == UNASSIGNED {
-                    container = out;
-                } else if container == out {
-                    container = UNASSIGNED;
-                }
-            }
-
-            other = prev_active;
-        }
-
-        if container != UNASSIGNED {
-            self.rings[ring].first_left = container as Id;
-            self.rings[ring].is_hole = !self.rings[container as Id].is_hole;
-        }
-    }
-
-    /// Starts a ring where two edges part.
-    fn start_ring(&mut self, first: Id, second: Id, point: Spot<M>) -> Id {
-        let (e1, e2) = (self.edges[first], self.edges[second]);
-        let (left, right) = if e2.is_horizontal() || e1.slope > e2.slope { (first, second) } else { (second, first) };
-
-        let added = self.add_point(left, point);
-        self.edges[right].out = self.edges[left].out;
-        self.edges[left].side = Side::Left;
-        self.edges[right].side = Side::Right;
-
-        let e = self.edges[left];
-        let prev = if e.prev_active == right { self.edges[right].prev_active } else { e.prev_active };
-
-        if prev == NONE {
-            return added;
-        }
-
-        let before = self.edges[prev];
-
-        if before.out >= 0 && before.top.y < point.y && e.top.y < point.y {
-            let (before_x, x) = (before.x_at(point.y), e.x_at(point.y));
-
-            if before_x == x
-                && e.wind_delta != 0
-                && before.wind_delta != 0
-                && are_parallel(Spot::new(before_x, point.y), before.top, Spot::new(x, point.y), e.top)
-            {
-                let second = self.add_point(prev, point);
-                self.joins.push(Join { first: added, second, offset: e.top });
-            }
-        }
-
-        added
-    }
-
-    /// Two edges meet and end: this closes a ring, or joins two.
-    fn end_ring(&mut self, first: Id, second: Id, point: Spot<M>) {
-        self.add_point(first, point);
-
-        if self.edges[second].wind_delta == 0 {
-            self.add_point(second, point);
-        }
-
-        let (out1, out2) = (self.edges[first].out, self.edges[second].out);
-
-        if out1 == out2 {
-            self.edges[first].out = UNASSIGNED;
-            self.edges[second].out = UNASSIGNED;
-        } else if out1 < out2 {
-            self.append_ring(first, second);
-        } else {
-            self.append_ring(second, first);
-        }
-    }
-
-    fn is_right_of(&self, ring: Id, other: Id) -> bool {
-        let mut container = self.rings[ring].first_left;
-
-        while container != NONE {
-            if container == other {
-                return true;
-            }
-
-            container = self.rings[container].first_left;
-        }
-
-        false
-    }
-
-    /// Which of two parts of a ring knows best whether it is a hole.
-    fn hole_state_ring(&mut self, ring1: Id, ring2: Id) -> Id {
-        if self.is_right_of(ring1, ring2) {
-            return ring2;
-        }
-
-        if self.is_right_of(ring2, ring1) {
-            return ring1;
-        }
-
-        for ring in [ring1, ring2] {
-            if self.rings[ring].bottom == NONE {
-                self.rings[ring].bottom = self.bottom_point(self.rings[ring].points);
-            }
-        }
-
-        let (b1, b2) = (self.rings[ring1].bottom, self.rings[ring2].bottom);
-        let (p1, p2) = (self.points[b1], self.points[b2]);
-
-        let is_first = if p1.point.y != p2.point.y {
-            p1.point.y > p2.point.y
-        } else if p1.point.x != p2.point.x {
-            p1.point.x < p2.point.x
-        } else if p1.next == b1 {
-            false
-        } else {
-            p2.next == b2 || self.first_is_bottom(b1, b2)
-        };
-
-        if is_first { ring1 } else { ring2 }
-    }
-
-    fn bottom_point(&self, start: Id) -> Id {
-        let points = &self.points;
-        let mut best = start;
-        let mut same = NONE;
-        let mut id = points[start].next;
-
-        while id != best {
-            let (p, b) = (points[id], points[best].point);
-
-            if p.point.y > b.y || (p.point.y == b.y && p.point.x < b.x) {
-                best = id;
-                same = NONE;
-            } else if p.point.is_at(b) && p.next != best && p.prev != best {
-                same = id;
-            }
-
-            id = p.next;
-        }
-
-        if same != NONE {
-            while same != id {
-                if !self.first_is_bottom(id, same) {
-                    best = same;
-                }
-
-                same = points[same].next;
-
-                while !points[same].point.is_at(points[best].point) {
-                    same = points[same].next;
-                }
-            }
-        }
-
-        best
-    }
-
-    /// Of two points in the same place, whether the first has the flatter edges.
-    fn first_is_bottom(&self, first: Id, second: Id) -> bool {
-        let slopes = |start: Id| {
-            let from = self.points[start].point;
-            let steepness = |step: fn(&OutPoint<M>) -> Id| {
-                let mut id = step(&self.points[start]);
-
-                while self.points[id].point.is_at(from) && id != start {
-                    id = step(&self.points[id]);
-                }
-
-                slope_between(from, self.points[id].point).abs()
-            };
-
-            (steepness(|point| point.prev), steepness(|point| point.next))
-        };
-
-        let (prev1, next1) = slopes(first);
-        let (prev2, next2) = slopes(second);
-
-        if prev1.max(next1) == prev2.max(next2) && prev1.min(next1) == prev2.min(next2) {
-            self.area(first) > 0.0
-        } else {
-            (prev1 >= prev2 && prev1 >= next2) || (next1 >= prev2 && next1 >= next2)
-        }
-    }
-
-    fn area(&self, start: Id) -> f64 {
-        let mut doubled = 0.0;
-        let mut id = start;
-
-        loop {
-            let OutPoint { point, next, prev, .. } = self.points[id];
-            let before = self.points[prev].point;
-            doubled += (before.x + point.x) as f64 * (before.y - point.y) as f64;
-            id = next;
-
-            if id == start {
-                return doubled * 0.5;
-            }
-        }
-    }
-
-    fn reverse_links(&mut self, start: Id) {
-        let mut id = start;
-
-        loop {
-            let point = &mut self.points[id];
-            std::mem::swap(&mut point.next, &mut point.prev);
-            id = point.prev;
-
-            if id == start {
-                return;
-            }
-        }
-    }
-
-    fn fix_direction(&mut self, ring: Id) {
-        let Ring { points, is_hole, .. } = self.rings[ring];
-
-        if (is_hole ^ self.reverses) == (self.area(points) > 0.0) {
-            self.reverse_links(points);
-        }
+    /// A point linked only to itself.
+    fn new_point(&mut self, point: Spot<M>, ring: Id) -> Id {
+        let id = self.points.0.len() as Id;
+        self.points.push(OutPoint { point, next: id, prev: id, ring, starts_run: false })
     }
 
     fn link(&mut self, before: Id, after: Id) {
@@ -2294,644 +1182,1634 @@ impl<M: Mark> Sweep<M> {
         self.points[after].prev = before;
     }
 
-    fn append_ring(&mut self, first: Id, second: Id) {
-        let (e1, e2) = (self.edges[first], self.edges[second]);
-        let (ring1, ring2) = (e1.out as Id, e2.out as Id);
-        let hole_state = self.hole_state_ring(ring1, ring2);
-
-        let left1 = self.rings[ring1].points;
-        let right1 = self.points[left1].prev;
-        let left2 = self.rings[ring2].points;
-        let right2 = self.points[left2].prev;
-
-        if e1.side == e2.side {
-            self.reverse_links(left2);
-            self.link(left2, left1);
-            self.link(right1, right2);
-        } else {
-            self.link(right2, left1);
-            self.link(right1, left2);
-        }
-
-        if e1.side == Side::Left {
-            self.rings[ring1].points = if e2.side == Side::Left { right2 } else { left2 };
-        }
-
-        self.rings[ring1].bottom = NONE;
-
-        if hole_state == ring2 {
-            if self.rings[ring2].first_left != ring1 {
-                self.rings[ring1].first_left = self.rings[ring2].first_left;
-            }
-
-            self.rings[ring1].is_hole = self.rings[ring2].is_hole;
-        }
-
-        self.rings[ring2].points = NONE;
-        self.rings[ring2].bottom = NONE;
-        self.rings[ring2].first_left = ring1;
-
-        self.edges[first].out = UNASSIGNED;
-        self.edges[second].out = UNASSIGNED;
-
-        let mut edge = self.active;
-
-        while edge != NONE {
-            if self.edges[edge].out == e2.out {
-                self.edges[edge].out = e1.out;
-                self.edges[edge].side = e1.side;
-                break;
-            }
-
-            edge = self.edges[edge].next_active;
-        }
-
-        self.rings[ring2].id = self.rings[ring1].id;
+    fn next(&self, point: Id) -> Id {
+        self.points[point].next
     }
 
-    // ---- After the sweep ----
+    fn prev(&self, point: Id) -> Id {
+        self.points[point].prev
+    }
 
-    fn final_ring(&self, mut ring: Id) -> Id {
-        while self.rings[ring].id != ring {
-            ring = self.rings[ring].id;
+    fn at(&self, point: Id) -> Spot<M> {
+        self.points[point].point
+    }
+
+    /// The ring itself, or the one it became part of.
+    fn real_ring(&self, mut ring: Id) -> Id {
+        while ring != NONE && self.rings[ring].points == NONE {
+            ring = self.rings[ring].owner;
         }
 
         ring
     }
 
-    fn duplicate(&mut self, point: Id, after: bool) -> Id {
-        let original = self.points[point];
-        let (prev, next) = if after { (point, original.next) } else { (original.prev, point) };
-        let id = self.points.push(OutPoint { prev, next, ..original });
-        self.points[prev].next = id;
-        self.points[next].prev = id;
-
-        id
-    }
-
-    /// Joins two rings, or splits one, where they share an edge.
-    fn join_points(&mut self, join: &mut Join<M>, is_same_ring: bool) -> bool {
-        let (mut op1, mut op2) = (join.first, join.second);
-        let at = |clipper: &Self, id: Id| clipper.points[id].point;
-        let is_horizontal = at(self, op1).y == join.offset.y;
-
-        if is_horizontal && at(self, op1).is_at(join.offset) && at(self, op2).is_at(join.offset) {
-            // Edges that touch without running along each other.
-            if !is_same_ring {
-                return false;
-            }
-
-            let goes_down = |start: Id| {
-                let mut id = self.points[start].next;
-
-                while id != start && at(self, id).is_at(join.offset) {
-                    id = self.points[id].next;
-                }
-
-                at(self, id).y > join.offset.y
-            };
-
-            let (down1, down2) = (goes_down(op1), goes_down(op2));
-
-            if down1 == down2 {
-                return false;
-            }
-
-            join.second = self.reconnect(op1, op2, down1);
-            return true;
+    fn is_owned_by(&self, mut ring: Id, owner: Id) -> bool {
+        while ring != NONE && ring != owner {
+            ring = self.rings[ring].owner;
         }
 
-        if is_horizontal {
-            // The points may be anywhere on the horizontal edges, so find both ends of each.
-            let y1 = at(self, op1).y;
-            let mut end1 = op1;
+        ring != NONE
+    }
 
-            while at(self, self.points[op1].prev).y == y1
-                && self.points[op1].prev != end1
-                && self.points[op1].prev != op2
-            {
-                op1 = self.points[op1].prev;
-            }
+    fn set_owner(&mut self, ring: Id, owner: Id) {
+        self.rings[owner].owner = self.real_ring(self.rings[owner].owner);
 
-            while at(self, self.points[end1].next).y == y1
-                && self.points[end1].next != op1
-                && self.points[end1].next != op2
-            {
-                end1 = self.points[end1].next;
-            }
+        if self.is_owned_by(owner, ring) {
+            self.rings[owner].owner = self.rings[ring].owner;
+        }
 
-            if self.points[end1].next == op1 || self.points[end1].next == op2 {
-                return false;
-            }
+        self.rings[ring].owner = owner;
+    }
 
-            let y2 = at(self, op2).y;
-            let mut end2 = op2;
+    fn set_sides(&mut self, ring: Id, front: Id, back: Id) {
+        (self.rings[ring].front, self.rings[ring].back) = (front, back);
+    }
 
-            while at(self, self.points[op2].prev).y == y2
-                && self.points[op2].prev != end2
-                && self.points[op2].prev != end1
-            {
-                op2 = self.points[op2].prev;
-            }
+    fn swap_sides(&mut self, ring: Id) {
+        let next = self.next(self.rings[ring].points);
+        let ring = &mut self.rings[ring];
+        std::mem::swap(&mut ring.front, &mut ring.back);
+        ring.points = next;
+    }
 
-            while at(self, self.points[end2].next).y == y2
-                && self.points[end2].next != op2
-                && self.points[end2].next != op1
-            {
-                end2 = self.points[end2].next;
-            }
+    /// Lets go of an edge's ring, which the edge was one side of.
+    fn leave_ring(&mut self, edge: Id) {
+        let ring = self.edges[edge].ring;
 
-            if self.points[end2].next == op2 || self.points[end2].next == op1 {
-                return false;
-            }
+        if self.rings[ring].front == edge {
+            self.rings[ring].front = NONE;
+        } else {
+            self.rings[ring].back = NONE;
+        }
 
-            let (p1, q1, p2, q2) = (at(self, op1), at(self, end1), at(self, op2), at(self, end2));
-            let left = p1.x.min(q1.x).max(p2.x.min(q2.x));
-            let right = p1.x.max(q1.x).min(p2.x.max(q2.x));
+        self.edges[edge].ring = NONE;
+    }
 
-            if left >= right {
-                return false;
-            }
+    fn start_ring(&mut self, left: Id, right: Id, point: Spot<M>, is_new: bool) -> Id {
+        let ring = self.new_ring();
+        self.edges[left].ring = ring;
+        self.edges[right].ring = ring;
 
-            // Joining leaves a spike to clean up. The points this join keeps must not be on its side, as other joins
-            // may need them.
-            let overlap = left..=right;
-            let (point, discards_left) = if overlap.contains(&p1.x) {
-                (p1, p1.x > q1.x)
-            } else if overlap.contains(&p2.x) {
-                (p2, p2.x > q2.x)
-            } else if overlap.contains(&q1.x) {
-                (q1, q1.x > p1.x)
+        let is_left_front = if self.edges[left].is_open {
+            self.rings[ring].is_open = true;
+            self.edges[left].direction > 0
+        } else {
+            let before = self.bounding_before(left);
+
+            if before == NONE {
+                is_new
             } else {
-                (q2, q2.x > p2.x)
-            };
+                if self.makes_tree {
+                    self.set_owner(ring, self.edges[before].ring);
+                }
 
-            (join.first, join.second) = (op1, op2);
-            return self.join_horizontal((op1, p1.x <= q1.x), (op2, p2.x <= q2.x), point, discards_left);
-        }
-
-        let (Some((end1, reverse1)), Some((end2, reverse2))) =
-            (self.shared_end(op1, join.offset), self.shared_end(op2, join.offset))
-        else {
-            return false;
+                self.is_front(before) != is_new
+            }
         };
 
-        if end1 == op1 || end2 == op2 || end1 == end2 || (is_same_ring && reverse1 == reverse2) {
-            return false;
-        }
-
-        join.second = self.reconnect(op1, op2, reverse1);
-        true
-    }
-
-    /// The other end of the edge from `start` towards `offset`, and whether it is behind.
-    fn shared_end(&self, start: Id, offset: Spot<M>) -> Option<(Id, bool)> {
-        let from = self.points[start].point;
-
-        [false, true].into_iter().find_map(|backwards| {
-            let step = |id: Id| if backwards { self.points[id].prev } else { self.points[id].next };
-            let mut id = step(start);
-
-            while self.points[id].point.is_at(from) && id != start {
-                id = step(id);
-            }
-
-            let to = self.points[id].point;
-            let is_shared = to.y <= from.y && are_collinear(from, to, offset);
-
-            is_shared.then_some((id, backwards))
-        })
-    }
-
-    /// Cuts both rings at the points and connects each with the other. Gives the start of the second result.
-    fn reconnect(&mut self, op1: Id, op2: Id, reversed: bool) -> Id {
-        let copy1 = self.duplicate(op1, !reversed);
-        let copy2 = self.duplicate(op2, reversed);
-
-        if reversed {
-            self.link(op2, op1);
-            self.link(copy1, copy2);
+        if is_left_front {
+            self.set_sides(ring, left, right);
         } else {
-            self.link(op1, op2);
-            self.link(copy2, copy1);
+            self.set_sides(ring, right, left);
         }
 
-        copy1
+        let point = self.new_point(point, ring);
+        self.rings[ring].points = point;
+        point
     }
 
-    fn join_horizontal(
-        &mut self,
-        (op1, to_right1): (Id, bool),
-        (op2, to_right2): (Id, bool),
-        point: Spot<M>,
-        discards_left: bool,
-    ) -> bool {
-        if to_right1 == to_right2 {
-            return false;
-        }
+    fn start_open_path(&mut self, edge: Id, point: Spot<M>) -> Id {
+        let ring = self.new_ring();
+        self.rings[ring].is_open = true;
 
-        let (op1, copy1) = self.cut_horizontal(op1, to_right1, point, discards_left);
-        let (op2, copy2) = self.cut_horizontal(op2, to_right2, point, discards_left);
-
-        if to_right1 == discards_left {
-            self.link(op2, op1);
-            self.link(copy1, copy2);
+        if self.edges[edge].direction > 0 {
+            self.set_sides(ring, edge, NONE);
         } else {
-            self.link(op1, op2);
-            self.link(copy2, copy1);
+            self.set_sides(ring, NONE, edge);
         }
 
-        true
+        self.edges[edge].ring = ring;
+
+        let point = self.new_point(point, ring);
+        self.rings[ring].points = point;
+        point
     }
 
-    /// Finds or makes a point at `at` on a horizontal edge, and doubles it.
-    fn cut_horizontal(&mut self, mut id: Id, to_right: bool, at: Spot<M>, discards_left: bool) -> (Id, Id) {
-        loop {
-            let OutPoint { point, next, .. } = self.points[id];
-            let ahead = self.points[next].point;
-            let is_before =
-                if to_right { ahead.x <= at.x && ahead.x >= point.x } else { ahead.x >= at.x && ahead.x <= point.x };
-
-            if !is_before || ahead.y != at.y {
-                break;
-            }
-
-            id = next;
-        }
-
-        if discards_left == to_right && self.points[id].point.x != at.x {
-            id = self.points[id].next;
-        }
-
-        let after = discards_left != to_right;
-        let mut copy = self.duplicate(id, after);
-
-        if !self.points[copy].point.is_at(at) {
-            id = copy;
-            self.points[id].point = at;
-            copy = self.duplicate(id, after);
-        }
-
-        (id, copy)
-    }
-
-    fn join_common_edges(&mut self) {
-        for mut join in std::mem::take(&mut self.joins) {
-            let ring1 = self.final_ring(self.points[join.first].ring);
-            let ring2 = self.final_ring(self.points[join.second].ring);
-            let is_usable = |ring: &Ring| ring.points != NONE && !ring.is_open;
-
-            if !is_usable(&self.rings[ring1]) || !is_usable(&self.rings[ring2]) {
-                continue;
-            }
-
-            let hole_state = if ring1 == ring2 { ring1 } else { self.hole_state_ring(ring1, ring2) };
-
-            if !self.join_points(&mut join, ring1 == ring2) {
-                continue;
-            }
-
-            if ring1 == ring2 {
-                self.rings[ring1].points = join.first;
-                self.rings[ring1].bottom = NONE;
-                self.adopt_split(ring1, join.second, true);
-                continue;
-            }
-
-            self.rings[ring2].points = NONE;
-            self.rings[ring2].bottom = NONE;
-            self.rings[ring2].id = self.rings[ring1].id;
-            self.rings[ring1].is_hole = self.rings[hole_state].is_hole;
-
-            if hole_state == ring2 {
-                self.rings[ring1].first_left = self.rings[ring2].first_left;
-            }
-
-            self.rings[ring2].first_left = ring1;
-
-            if self.wants_tree {
-                for ring in self.rings.ids() {
-                    if self.rings[ring].points != NONE && self.container(ring) == ring2 {
-                        self.rings[ring].first_left = ring1;
-                    }
-                }
-            }
-        }
-    }
-
-    /// A ring was split in two: works out whether one part is inside the other.
-    fn adopt_split(&mut self, ring1: Id, second_points: Id, fixes_direction: bool) {
-        let ring2 = self.new_ring();
-        self.rings[ring2].points = second_points;
-
-        let mut id = second_points;
-
-        loop {
-            self.points[id].ring = ring2;
-            id = self.points[id].prev;
-
-            if id == second_points {
-                break;
+    /// Ends the two edges of a peak. Gives the point there, unless this fails.
+    fn end_ring(&mut self, left: Id, right: Id, point: Spot<M>) -> Option<Id> {
+        for edge in [left, right] {
+            if self.edges[edge].joined != Joined::No {
+                self.split(edge, point);
             }
         }
 
-        let first_points = self.rings[ring1].points;
-        let Ring { is_hole, first_left, .. } = self.rings[ring1];
-
-        let (inner, outer) = if self.contains(first_points, second_points) {
-            self.rings[ring2].is_hole = !is_hole;
-            self.rings[ring2].first_left = ring1;
-            (ring2, ring1)
-        } else if self.contains(second_points, first_points) {
-            self.rings[ring2].is_hole = is_hole;
-            self.rings[ring1].is_hole = !is_hole;
-            self.rings[ring2].first_left = first_left;
-            self.rings[ring1].first_left = ring2;
-            (ring1, ring2)
-        } else {
-            self.rings[ring2].is_hole = is_hole;
-            self.rings[ring2].first_left = first_left;
-
-            if self.wants_tree {
-                for ring in self.rings.ids() {
-                    let points = self.rings[ring].points;
-
-                    if points != NONE && self.container(ring) == ring1 && self.contains(second_points, points) {
-                        self.rings[ring].first_left = ring2;
-                    }
-                }
-            }
-
-            return;
-        };
-
-        if self.wants_tree {
-            self.reassign_contained(inner, outer);
-        }
-
-        if fixes_direction {
-            self.fix_direction(inner);
-        }
-    }
-
-    /// The nearest ring to the left that still has points.
-    fn container(&self, ring: Id) -> Id {
-        let mut container = self.rings[ring].first_left;
-
-        while container != NONE && self.rings[container].points == NONE {
-            container = self.rings[container].first_left;
-        }
-
-        container
-    }
-
-    fn reassign_contained(&mut self, inner: Id, outer: Id) {
-        let beyond = self.rings[outer].first_left;
-        let (inner_points, outer_points) = (self.rings[inner].points, self.rings[outer].points);
-
-        for ring in self.rings.ids() {
-            let points = self.rings[ring].points;
-
-            if points == NONE || ring == outer || ring == inner {
-                continue;
-            }
-
-            if ![beyond, inner, outer].contains(&self.container(ring)) {
-                continue;
-            }
-
-            if self.contains(inner_points, points) {
-                self.rings[ring].first_left = inner;
-            } else if self.contains(outer_points, points) {
-                self.rings[ring].first_left = outer;
-            } else if [inner, outer].contains(&self.rings[ring].first_left) {
-                self.rings[ring].first_left = beyond;
-            }
-        }
-    }
-
-    /// Whether one ring lies in another, given that they do not cross.
-    fn contains(&self, outer: Id, inner: Id) -> bool {
-        let mut id = inner;
-
-        loop {
-            if let Some(is_inside) = self.is_inside(self.points[id].point, outer) {
-                return is_inside;
-            }
-
-            id = self.points[id].next;
-
-            if id == inner {
-                return true;
-            }
-        }
-    }
-
-    /// Nothing when the point is on the ring.
-    fn is_inside(&self, point: Spot<M>, ring: Id) -> Option<bool> {
-        let mut is_inside = false;
-        let mut id = ring;
-
-        loop {
-            let next = self.points[id].next;
-            let (a, b) = (self.points[id].point, self.points[next].point);
-
-            if b.y == point.y && (b.x == point.x || (a.y == point.y && (b.x > point.x) == (a.x < point.x))) {
+        if self.is_front(left) == self.is_front(right) {
+            if self.is_open_end(left) {
+                self.swap_sides(self.edges[left].ring);
+            } else if self.is_open_end(right) {
+                self.swap_sides(self.edges[right].ring);
+            } else {
+                self.fail();
                 return None;
             }
+        }
 
-            if (a.y < point.y) != (b.y < point.y) {
-                if a.x >= point.x && b.x > point.x {
-                    is_inside = !is_inside;
-                } else if a.x >= point.x || b.x > point.x {
-                    let cross = (a.x - point.x) as f64 * (b.y - point.y) as f64
-                        - (b.x - point.x) as f64 * (a.y - point.y) as f64;
+        let result = self.add_point(left, point);
+        let (ring, other) = (self.edges[left].ring, self.edges[right].ring);
 
-                    if cross == 0.0 {
-                        return None;
-                    }
+        if ring == other {
+            self.rings[ring].points = result;
 
-                    if (cross > 0.0) == (b.y > a.y) {
-                        is_inside = !is_inside;
-                    }
+            if self.makes_tree {
+                let before = self.bounding_before(left);
+
+                if before == NONE {
+                    self.rings[ring].owner = NONE;
+                } else {
+                    self.set_owner(ring, self.edges[before].ring);
                 }
             }
 
-            id = next;
+            let Ring { front, back, .. } = self.rings[ring];
+            self.edges[front].ring = NONE;
+            self.edges[back].ring = NONE;
+            self.set_sides(ring, NONE, NONE);
 
-            if id == ring {
-                return Some(is_inside);
+            let owner = self.rings[ring].owner;
+
+            if owner != NONE && self.rings[owner].front == NONE {
+                self.rings[ring].owner = self.real_ring(owner);
+            }
+        } else {
+            let is_left_kept = if self.edges[left].is_open { self.edges[left].direction < 0 } else { ring < other };
+
+            if is_left_kept {
+                self.join_rings(left, right);
+            } else {
+                self.join_rings(right, left);
             }
         }
+
+        Some(result)
     }
 
-    fn unlink(&mut self, id: Id) -> Id {
-        let OutPoint { prev, next, .. } = self.points[id];
-        self.link(prev, next);
+    /// Adds the points of the second edge's ring to the first one's.
+    fn join_rings(&mut self, edge: Id, other: Id) {
+        let (kept, emptied) = (self.edges[edge].ring, self.edges[other].ring);
+        let (start, other_start) = (self.rings[kept].points, self.rings[emptied].points);
+        let (end, other_end) = (self.next(start), self.next(other_start));
 
-        prev
+        self.link(start, other_end);
+        self.link(other_start, end);
+
+        if self.is_front(edge) {
+            let front = self.rings[emptied].front;
+            self.rings[kept].points = other_start;
+            self.rings[kept].front = front;
+
+            if front != NONE {
+                self.edges[front].ring = kept;
+            }
+        } else {
+            let back = self.rings[emptied].back;
+            self.rings[kept].back = back;
+
+            if back != NONE {
+                self.edges[back].ring = kept;
+            }
+        }
+
+        self.set_sides(emptied, NONE, NONE);
+        self.rings[emptied].points = NONE;
+
+        if self.is_open_end(edge) {
+            self.rings[emptied].points = self.rings[kept].points;
+            self.rings[kept].points = NONE;
+        } else {
+            self.set_owner(emptied, kept);
+        }
+
+        self.edges[edge].ring = NONE;
+        self.edges[other].ring = NONE;
     }
 
-    fn clean_open_ring(&mut self, ring: Id) {
-        let mut id = self.rings[ring].points;
-        let mut last = self.points[id].prev;
+    /// Adds a point to an edge's ring, on the edge's side. Gives the point that was there already, if one was.
+    fn add_point(&mut self, edge: Id, point: Spot<M>) -> Id {
+        let ring = self.edges[edge].ring;
+        let is_front = self.is_front(edge);
+        let front = self.rings[ring].points;
+        let back = self.next(front);
+        let neighbour = if is_front { front } else { back };
 
-        while id != last {
-            id = self.points[id].next;
-            let prev = self.points[id].prev;
+        if self.at(neighbour).is_at(point) {
+            return neighbour;
+        }
 
-            if self.points[id].point.is_at(self.points[prev].point) {
-                if id == last {
-                    last = prev;
+        let new = self.new_point(point, ring);
+        self.link(new, back);
+        self.link(front, new);
+
+        if is_front {
+            self.rings[ring].points = new;
+        }
+
+        new
+    }
+
+    /// The point this edge added last.
+    fn last_point(&self, edge: Id) -> Id {
+        let points = self.rings[self.edges[edge].ring].points;
+        if self.is_front(edge) { points } else { self.next(points) }
+    }
+
+    fn swap_rings(&mut self, a: Id, b: Id) {
+        let (ring, other) = (self.edges[a].ring, self.edges[b].ring);
+
+        if ring == other {
+            let ring = &mut self.rings[ring];
+            std::mem::swap(&mut ring.front, &mut ring.back);
+            return;
+        }
+
+        for (ring, from, to) in [(ring, a, b), (other, b, a)] {
+            if ring != NONE {
+                let ring = &mut self.rings[ring];
+                let side = if ring.front == from { &mut ring.front } else { &mut ring.back };
+                *side = to;
+            }
+        }
+
+        (self.edges[a].ring, self.edges[b].ring) = (other, ring);
+    }
+
+    // ---- Crossings ----
+
+    /// Gives an output point its mark, where two edges cross.
+    fn mark(&mut self, point: Id, a: Id, b: Id) {
+        if !M::IS_USED {
+            return;
+        }
+
+        // Ends of the subject's edge come first.
+        let (a, b) = if self.edges[a].role == Role::Subject { (a, b) } else { (b, a) };
+        let (a, b) = (&self.edges[a], &self.edges[b]);
+        let ends = [a.bottom, a.top, b.bottom, b.top];
+        let Spot { x, y, .. } = self.at(point);
+        let place = Spot::new(x, y);
+
+        self.points[point].point.mark = match ends.iter().find(|end| end.is_at(place)) {
+            Some(end) => end.mark,
+            None => M::of_crossing(ends, place, &mut self.marks),
+        };
+    }
+
+    /// Where the open path crosses a polygon, it starts or ends.
+    fn cross_open(&mut self, open: Id, closed: Id, point: Spot<M>) {
+        if self.edges[closed].joined != Joined::No {
+            self.split(closed, point);
+        }
+
+        let Edge { wind, role, .. } = self.edges[closed];
+
+        let is_boundary = match self.rule {
+            FillRule::Positive => wind == 1,
+            FillRule::Negative => wind == -1,
+            _ => wind.abs() == 1,
+        };
+
+        let is_ignored = match self.operation {
+            Operation::Union => !self.edges[closed].bounds_result(),
+            _ => role == Role::Subject,
+        };
+
+        if !is_boundary || is_ignored {
+            return;
+        }
+
+        let result = if self.edges[open].bounds_result() {
+            let result = self.add_point(open, point);
+            self.leave_ring(open);
+            result
+        } else {
+            let start = self.vertices[self.minima[self.edges[open].minimum].vertex];
+
+            // At the bottom of a valley, its other side may have started already.
+            if point.is_at(start.point) && !start.is_open_end() {
+                let other = self.other_side(open);
+
+                if other != NONE && self.edges[other].bounds_result() {
+                    let ring = self.edges[other].ring;
+                    self.edges[open].ring = ring;
+
+                    if self.edges[open].direction > 0 {
+                        self.set_sides(ring, open, other);
+                    } else {
+                        self.set_sides(ring, other, open);
+                    }
+
+                    return;
+                }
+            }
+
+            self.start_open_path(open, point)
+        };
+
+        self.mark(result, open, closed);
+    }
+
+    /// The other edge from the same valley, if it is still near.
+    fn other_side(&self, id: Id) -> Id {
+        let Edge { minimum, bottom, .. } = self.edges[id];
+
+        for step in [|edge: &Edge<M>| edge.next, |edge: &Edge<M>| edge.prev] {
+            let mut other = step(&self.edges[id]);
+
+            while other != NONE {
+                let edge = &self.edges[other];
+
+                if edge.minimum == minimum {
+                    return other;
                 }
 
-                id = self.unlink(id);
+                if !edge.is_horizontal() && !bottom.is_at(edge.bottom) {
+                    break;
+                }
+
+                other = step(edge);
             }
         }
 
-        if id == self.points[id].prev {
-            self.rings[ring].points = NONE;
+        NONE
+    }
+
+    fn cross_edges(&mut self, a: Id, b: Id, point: Spot<M>) {
+        if self.has_open_paths {
+            match (self.edges[a].is_open, self.edges[b].is_open) {
+                (true, true) => return,
+                (true, false) => return self.cross_open(a, b, point),
+                (false, true) => return self.cross_open(b, a, point),
+                (false, false) => {}
+            }
+        }
+
+        for edge in [a, b] {
+            if self.edges[edge].joined != Joined::No {
+                self.split(edge, point);
+            }
+        }
+
+        self.cross_winds(a, b);
+
+        let (first, second) = (self.edges[a], self.edges[b]);
+        let is_same_role = first.role == second.role;
+
+        let depth = |wind: i32| match self.rule {
+            FillRule::Positive => wind,
+            FillRule::Negative => -wind,
+            _ => wind.abs(),
+        };
+        let (wind, other_wind) = (depth(first.wind), depth(second.wind));
+        let is_shallow = |wind: i32| wind == 0 || wind == 1;
+
+        if !first.bounds_result() && !is_shallow(wind) || !second.bounds_result() && !is_shallow(other_wind) {
+            return;
+        }
+
+        match (first.bounds_result(), second.bounds_result()) {
+            (true, true) => {
+                let is_peak =
+                    !is_shallow(wind) || !is_shallow(other_wind) || !is_same_role && self.operation != Operation::Xor;
+
+                if is_peak {
+                    if let Some(point) = self.end_ring(a, b, point) {
+                        self.mark(point, a, b);
+                    }
+                } else if self.is_front(a) || first.ring == second.ring {
+                    // Polygons that only touch at a point are kept apart.
+                    let end = self.end_ring(a, b, point);
+                    let start = self.start_ring(a, b, point, false);
+
+                    if let Some(end) = end {
+                        self.mark(end, a, b);
+                    }
+
+                    self.mark(start, a, b);
+                } else {
+                    let point_a = self.add_point(a, point);
+                    let point_b = self.add_point(b, point);
+                    self.mark(point_a, a, b);
+                    self.mark(point_b, a, b);
+                    self.swap_rings(a, b);
+                }
+            }
+            (true, false) | (false, true) => {
+                let point = self.add_point(if first.bounds_result() { a } else { b }, point);
+                self.mark(point, a, b);
+                self.swap_rings(a, b);
+            }
+            (false, false) => {
+                let is_in_other = depth(first.other_wind) > 0 && depth(second.other_wind) > 0;
+                let is_out_of_other = depth(first.other_wind) <= 0 && depth(second.other_wind) <= 0;
+
+                let is_start = !is_same_role
+                    || wind == 1
+                        && other_wind == 1
+                        && match self.operation {
+                            Operation::Union => is_out_of_other,
+                            Operation::Difference if first.role == Role::Clip => is_in_other,
+                            Operation::Difference => is_out_of_other,
+                            Operation::Xor => true,
+                            Operation::Intersection => is_in_other,
+                        };
+
+                if is_start {
+                    let point = self.start_ring(a, b, point, false);
+                    self.mark(point, a, b);
+                }
+            }
         }
     }
 
-    /// Removes repeated points and those between two others in line.
-    fn clean_ring(&mut self, ring: Id) {
-        self.rings[ring].bottom = NONE;
-        let mut id = self.rings[ring].points;
-        let mut last_kept = NONE;
+    /// Changes the winding counts of two edges for having changed places.
+    fn cross_winds(&mut self, a: Id, b: Id) {
+        let (first, second) = (self.edges[a], self.edges[b]);
+        let is_even_odd = self.rule == FillRule::EvenOdd;
+        let toggled = |wind: i32| i32::from(wind == 0);
+        let moved = |wind: i32, step: i32| if wind + step == 0 { -wind } else { wind + step };
+
+        if first.role != second.role {
+            let (wind, other_wind) = if is_even_odd {
+                (toggled(first.other_wind), toggled(second.other_wind))
+            } else {
+                (first.other_wind + second.direction, second.other_wind - first.direction)
+            };
+            (self.edges[a].other_wind, self.edges[b].other_wind) = (wind, other_wind);
+        } else {
+            let (wind, other_wind) = if is_even_odd {
+                (second.wind, first.wind)
+            } else {
+                (moved(first.wind, second.direction), moved(second.wind, -first.direction))
+            };
+            (self.edges[a].wind, self.edges[b].wind) = (wind, other_wind);
+        }
+    }
+
+    /// Sorts the active edges by where they will be at `y`, and notes every two that change places: a merge sort, in
+    /// which only neighbours do.
+    fn find_crossings(&mut self, y: i64) -> bool {
+        if self.first == NONE || self.edges[self.first].next == NONE {
+            return false;
+        }
+
+        let mut id = self.first;
+        self.first_sorted = id;
+
+        while id != NONE {
+            let edge = &mut self.edges[id];
+            (edge.sorted_prev, edge.sorted_next, edge.jump) = (edge.prev, edge.next, edge.next);
+            edge.x = edge.x_at(y);
+            id = edge.next;
+        }
+
+        let mut left = self.first_sorted;
+
+        while left != NONE && self.edges[left].jump != NONE {
+            let mut base_before = NONE;
+
+            while left != NONE && self.edges[left].jump != NONE {
+                let mut base = left;
+                let mut right = self.edges[left].jump;
+                let mut left_end = right;
+                let right_end = self.edges[right].jump;
+                self.edges[left].jump = right_end;
+
+                while left != left_end && right != right_end {
+                    if self.edges[right].x >= self.edges[left].x {
+                        left = self.edges[left].sorted_next;
+                        continue;
+                    }
+
+                    let mut passed = self.edges[right].sorted_prev;
+
+                    loop {
+                        self.add_crossing(passed, right, y);
+
+                        if passed == left {
+                            break;
+                        }
+
+                        passed = self.edges[passed].sorted_prev;
+                    }
+
+                    let moved = right;
+                    right = self.take_sorted(moved);
+                    left_end = right;
+                    self.insert_sorted(moved, left);
+
+                    if left == base {
+                        base = moved;
+                        self.edges[base].jump = right_end;
+
+                        if base_before == NONE {
+                            self.first_sorted = base;
+                        } else {
+                            self.edges[base_before].jump = base;
+                        }
+                    }
+                }
+
+                base_before = base;
+                left = right_end;
+            }
+
+            left = self.first_sorted;
+        }
+
+        !self.crossings.is_empty()
+    }
+
+    fn take_sorted(&mut self, id: Id) -> Id {
+        let Edge { sorted_prev, sorted_next, .. } = self.edges[id];
+
+        if sorted_next != NONE {
+            self.edges[sorted_next].sorted_prev = sorted_prev;
+        }
+
+        self.edges[sorted_prev].sorted_next = sorted_next;
+        sorted_next
+    }
+
+    fn insert_sorted(&mut self, id: Id, next: Id) {
+        let prev = self.edges[next].sorted_prev;
+        self.edges[id].sorted_prev = prev;
+
+        if prev != NONE {
+            self.edges[prev].sorted_next = id;
+        }
+
+        self.edges[id].sorted_next = next;
+        self.edges[next].sorted_prev = id;
+    }
+
+    fn add_crossing(&mut self, first: Id, second: Id, top_y: i64) {
+        let (a, b) = (&self.edges[first], &self.edges[second]);
+        let mut point = cross_to([a.bottom, a.top], [b.bottom, b.top]).unwrap_or_else(|| Spot::new(a.x, top_y));
+
+        // Rounding may put it outside the two scanlines.
+        if point.y > self.bottom_y || point.y < top_y {
+            let (slope, other_slope) = (a.slope.abs(), b.slope.abs());
+
+            if slope > 100.0 && (other_slope <= 100.0 || slope > other_slope) {
+                point = closest_on(point, a.bottom, a.top);
+            } else if other_slope > 100.0 {
+                point = closest_on(point, b.bottom, b.top);
+            } else {
+                point.y = if point.y < top_y { top_y } else { self.bottom_y };
+                point.x = if slope < other_slope { a.x_at(point.y) } else { b.x_at(point.y) };
+            }
+        }
+
+        self.crossings.push(Crossing { first, second, point });
+    }
+
+    fn do_crossings(&mut self) {
+        let mut crossings = std::mem::take(&mut self.crossings);
+        crossings.sort_by_key(|crossing| (-crossing.point.y, crossing.point.x));
+
+        for index in 0..crossings.len() {
+            // Only neighbours can change places, so one that is not ready waits for a later one.
+            let is_ready = |crossing: &Crossing<M>| {
+                let edge = &self.edges[crossing.first];
+                edge.next == crossing.second || edge.prev == crossing.second
+            };
+
+            let Some(ahead) = crossings[index..].iter().position(is_ready) else {
+                self.fail();
+                break;
+            };
+
+            crossings.swap(index, index + ahead);
+            let Crossing { first, second, point } = crossings[index];
+
+            self.cross_edges(first, second, point);
+            self.swap(first, second);
+            self.edges[first].x = point.x;
+            self.edges[second].x = point.x;
+            self.join_left(second, point, true);
+            self.join_right(first, point, true);
+        }
+
+        crossings.clear();
+        self.crossings = crossings;
+    }
+
+    // ---- Horizontal edges ----
+
+    fn do_horizontals(&mut self) {
+        while self.first_sorted != NONE {
+            let id = self.first_sorted;
+            self.first_sorted = self.edges[id].sorted_next;
+            self.do_horizontal(id);
+        }
+    }
+
+    /// The left and right ends, and whether it heads right.
+    fn horizontal_span(&self, id: Id, maximum: Id) -> (i64, i64, bool) {
+        let Edge { bottom, top, x, next, .. } = self.edges[id];
+
+        if bottom.x == top.x {
+            let mut other = next;
+
+            while other != NONE && self.edges[other].vertex != maximum {
+                other = self.edges[other].next;
+            }
+
+            (x, x, other != NONE)
+        } else if x < top.x {
+            (x, top.x, true)
+        } else {
+            (top.x, x, false)
+        }
+    }
+
+    fn start_run(&mut self, point: Id) {
+        if !self.rings[self.points[point].ring].is_open {
+            self.runs.push(Run { left: point, right: NONE, is_left_to_right: true });
+        }
+    }
+
+    fn do_horizontal(&mut self, id: Id) {
+        let is_open = self.edges[id].is_open;
+        let y = self.edges[id].bottom.y;
+        let maximum = self.level_maximum(id);
+        let (mut left, mut right, mut heads_right) = self.horizontal_span(id, maximum);
+
+        if self.edges[id].bounds_result() {
+            let Edge { x, bottom, .. } = self.edges[id];
+            let point = self.add_point(id, Spot { x, y, mark: bottom.mark });
+            self.start_run(point);
+        }
 
         loop {
-            let OutPoint { point, prev, next, .. } = self.points[id];
+            loop {
+                let other = if heads_right { self.edges[id].next } else { self.edges[id].prev };
 
-            if prev == id || prev == next {
-                self.rings[ring].points = NONE;
+                if other == NONE {
+                    break;
+                }
+
+                if self.edges[other].vertex == maximum {
+                    self.end_horizontal(id, other, maximum, heads_right);
+                    return;
+                }
+
+                // One that ends in a peak goes on until it meets the peak's other side.
+                if maximum != self.edges[id].vertex || self.is_open_end(id) {
+                    let x = self.edges[other].x;
+
+                    if heads_right && x > right || !heads_right && x < left || self.ends_before(id, other, heads_right)
+                    {
+                        break;
+                    }
+                }
+
+                let point = Spot::new(self.edges[other].x, y);
+
+                if heads_right {
+                    self.cross_edges(id, other, point);
+                    self.swap(id, other);
+                    self.join_left(other, point, false);
+                } else {
+                    self.cross_edges(other, id, point);
+                    self.swap(other, id);
+                    self.join_right(other, point, false);
+                }
+
+                self.edges[id].x = self.edges[other].x;
+
+                if self.edges[id].bounds_result() {
+                    self.start_run(self.last_point(id));
+                }
+            }
+
+            let top = self.edges[id].top;
+
+            if is_open && self.is_open_end(id) {
+                if self.edges[id].bounds_result() {
+                    self.add_point(id, top);
+                    self.leave_ring(id);
+                }
+
+                self.remove(id);
                 return;
             }
 
-            let (before, after) = (self.points[prev].point, self.points[next].point);
-
-            if point.is_at(after)
-                || point.is_at(before)
-                || (are_collinear(before, point, after) && (!self.strictly_simple || !is_between(before, point, after)))
-            {
-                last_kept = NONE;
-                id = self.unlink(id);
-            } else if id == last_kept {
+            if self.next_point(id).y != top.y {
                 break;
-            } else {
-                if last_kept == NONE {
-                    last_kept = id;
-                }
+            }
 
-                id = next;
+            if self.edges[id].bounds_result() {
+                self.add_point(id, top);
+            }
+
+            self.advance(id);
+            (left, right, heads_right) = self.horizontal_span(id, maximum);
+        }
+
+        if self.edges[id].bounds_result() {
+            let point = self.add_point(id, self.edges[id].top);
+            self.start_run(point);
+        }
+
+        self.advance(id);
+    }
+
+    /// Whether a horizontal edge turns upwards before it crosses the other one.
+    fn ends_before(&self, id: Id, other: Id, heads_right: bool) -> bool {
+        let edge = &self.edges[other];
+
+        if edge.x != self.edges[id].top.x || edge.is_horizontal() {
+            return false;
+        }
+
+        let point = self.next_point(id);
+        let x = edge.x_at(point.y);
+
+        // An open path goes on over a polygon's edge that it touches.
+        let is_cut = edge.is_open && edge.role != self.edges[id].role && !edge.bounds_result();
+
+        match heads_right {
+            true => x > point.x || !is_cut && x == point.x,
+            false => x < point.x || !is_cut && x == point.x,
+        }
+    }
+
+    fn end_horizontal(&mut self, id: Id, other: Id, maximum: Id, heads_right: bool) {
+        if self.edges[id].bounds_result() {
+            if self.edges[other].joined != Joined::No {
+                self.split(other, self.edges[other].top);
+            }
+
+            while self.edges[id].vertex != maximum {
+                self.add_point(id, self.edges[id].top);
+                self.advance(id);
+            }
+
+            let top = self.edges[id].top;
+
+            if heads_right {
+                self.end_ring(id, other, top);
+            } else {
+                self.end_ring(other, id, top);
             }
         }
 
-        self.rings[ring].points = id;
+        self.remove(other);
+        self.remove(id);
     }
 
-    /// Splits every ring that passes through the same point twice.
-    fn split_touching_rings(&mut self) {
-        let mut ring = 0;
+    // ---- Tops ----
 
-        while ring < self.rings.0.len() as Id {
-            let mut id = self.rings[ring].points;
+    fn do_tops(&mut self, y: i64) {
+        self.first_sorted = NONE;
+        let mut id = self.first;
 
-            if id == NONE || self.rings[ring].is_open {
-                ring += 1;
+        while id != NONE {
+            let top = self.edges[id].top;
+
+            if top.y == y {
+                self.edges[id].x = top.x;
+
+                if self.is_maximum(id) {
+                    id = self.do_maximum(id);
+                    continue;
+                }
+
+                if self.edges[id].bounds_result() {
+                    self.add_point(id, top);
+                }
+
+                self.advance(id);
+
+                if self.edges[id].is_horizontal() {
+                    self.push_horizontal(id);
+                }
+            } else {
+                self.edges[id].x = self.edges[id].x_at(y);
+            }
+
+            id = self.edges[id].next;
+        }
+    }
+
+    /// Ends an edge at a peak, and gives the next one to look at.
+    fn do_maximum(&mut self, id: Id) -> Id {
+        let Edge { prev, top, vertex, is_open, .. } = self.edges[id];
+        let mut next = self.edges[id].next;
+
+        if self.is_open_end(id) {
+            if self.edges[id].bounds_result() {
+                self.add_point(id, top);
+            }
+
+            if !self.edges[id].is_horizontal() {
+                if self.edges[id].bounds_result() {
+                    self.leave_ring(id);
+                }
+
+                self.remove(id);
+            }
+
+            return next;
+        }
+
+        let mut other = next;
+
+        while other != NONE && self.edges[other].vertex != vertex {
+            other = self.edges[other].next;
+        }
+
+        // The other side is horizontal.
+        if other == NONE {
+            return next;
+        }
+
+        if self.edges[id].joined != Joined::No {
+            self.split(id, top);
+        }
+
+        if self.edges[other].joined != Joined::No {
+            self.split(other, self.edges[other].top);
+        }
+
+        while next != other {
+            self.cross_edges(id, next, top);
+            self.swap(id, next);
+            next = self.edges[id].next;
+        }
+
+        if self.edges[id].bounds_result() {
+            self.end_ring(id, other, top);
+        }
+
+        if is_open {
+            self.remove(other);
+            self.remove(id);
+        } else {
+            self.remove(id);
+            self.remove(other);
+        }
+
+        if prev == NONE { self.first } else { self.edges[prev].next }
+    }
+
+    // ---- Edges along each other ----
+
+    /// Parts two edges that ran along each other.
+    fn split(&mut self, id: Id, point: Spot<M>) {
+        let (left, right) =
+            if self.edges[id].joined == Joined::Right { (id, self.edges[id].next) } else { (self.edges[id].prev, id) };
+
+        self.edges[left].joined = Joined::No;
+        self.edges[right].joined = Joined::No;
+        self.start_ring(left, right, point, true);
+    }
+
+    fn join_left(&mut self, id: Id, point: Spot<M>, is_crossing: bool) {
+        let prev = self.edges[id].prev;
+
+        if prev != NONE && self.are_together(id, prev, point, is_crossing.then_some(0.25)) {
+            self.join(prev, id, point);
+        }
+    }
+
+    fn join_right(&mut self, id: Id, point: Spot<M>, is_crossing: bool) {
+        let next = self.edges[id].next;
+
+        if next != NONE && self.are_together(id, next, point, is_crossing.then_some(0.35)) {
+            self.join(id, next, point);
+        }
+    }
+
+    /// Whether two neighbours run along each other from here upwards. With `slack`, the other one may pass the point
+    /// at that squared distance.
+    fn are_together(&self, id: Id, other: Id, point: Spot<M>, slack: Option<f64>) -> bool {
+        let (edge, other) = (&self.edges[id], &self.edges[other]);
+
+        if [edge, other].iter().any(|edge| !edge.bounds_result() || edge.is_horizontal() || edge.is_open) {
+            return false;
+        }
+
+        // Too short to matter.
+        if (point.y < edge.top.y + 2 || point.y < other.top.y + 2)
+            && (edge.bottom.y > point.y || other.bottom.y > point.y)
+        {
+            return false;
+        }
+
+        let is_near = match slack {
+            Some(slack) => distance_to_line(point, other.bottom, other.top) <= slack,
+            None => edge.x == other.x,
+        };
+
+        is_near && cross(edge.top, point, other.top) == 0
+    }
+
+    fn join(&mut self, left: Id, right: Id, point: Spot<M>) {
+        match self.edges[left].ring.cmp(&self.edges[right].ring) {
+            std::cmp::Ordering::Equal => {
+                self.end_ring(left, right, point);
+            }
+            std::cmp::Ordering::Less => self.join_rings(left, right),
+            std::cmp::Ordering::Greater => self.join_rings(right, left),
+        }
+
+        self.edges[left].joined = Joined::Right;
+        self.edges[right].joined = Joined::Left;
+    }
+
+    // ---- Horizontal runs ----
+
+    /// Finds how far the points beside a run's start are at the same height. Gives whether the run is of use.
+    fn stretch_run(&mut self, run: &mut Run) -> bool {
+        let start = run.left;
+        let ring = self.real_ring(self.points[start].ring);
+        let y = self.at(start).y;
+        let (mut before, mut after) = (start, start);
+
+        if self.rings[ring].front != NONE {
+            let first = self.rings[ring].points;
+            let last = self.next(first);
+
+            while before != last && self.at(self.prev(before)).y == y {
+                before = self.prev(before);
+            }
+
+            while after != first && self.at(self.next(after)).y == y {
+                after = self.next(after);
+            }
+        } else {
+            while self.prev(before) != after && self.at(self.prev(before)).y == y {
+                before = self.prev(before);
+            }
+
+            while self.next(after) != before && self.at(self.next(after)).y == y {
+                after = self.next(after);
+            }
+        }
+
+        let (x, other_x) = (self.at(before).x, self.at(after).x);
+
+        if x != other_x {
+            let is_left_to_right = x < other_x;
+            let (left, right) = if is_left_to_right { (before, after) } else { (after, before) };
+            *run = Run { left, right, is_left_to_right };
+
+            if !self.points[left].starts_run {
+                self.points[left].starts_run = true;
+                return true;
+            }
+        }
+
+        run.right = NONE;
+        false
+    }
+
+    /// Finds the runs at this height that overlap and head opposite ways. Their rings are joined at the end.
+    fn pair_runs(&mut self) {
+        let mut runs = std::mem::take(&mut self.runs);
+        runs.retain_mut(|run| self.stretch_run(run));
+        runs.sort_by_key(|run| self.at(run.left).x);
+
+        for index in 0..runs.len() {
+            for other in index + 1..runs.len() {
+                let (a, b) = (runs[index], runs[other]);
+
+                if self.at(b.left).x >= self.at(a.right).x
+                    || a.is_left_to_right == b.is_left_to_right
+                    || self.at(b.right).x <= self.at(a.left).x
+                {
+                    continue;
+                }
+
+                let y = self.at(a.left).y;
+                let (forward, backward) = (Self::next as fn(&Self, Id) -> Id, Self::prev as fn(&Self, Id) -> Id);
+                let (step_a, step_b) = if a.is_left_to_right { (forward, backward) } else { (backward, forward) };
+
+                let left_a = self.follow(a.left, y, self.at(b.left).x, step_a);
+                let left_b = self.follow(b.left, y, self.at(left_a).x, step_b);
+                (runs[index].left, runs[other].left) = (left_a, left_b);
+
+                let (from, to) = if a.is_left_to_right { (left_a, left_b) } else { (left_b, left_a) };
+                let join = (self.double(from, true), self.double(to, false));
+                self.joins.push(join);
+            }
+        }
+    }
+
+    /// The last point that way at the same height and not beyond `x`.
+    fn follow(&self, mut point: Id, y: i64, x: i64, step: impl Fn(&Self, Id) -> Id) -> Id {
+        loop {
+            let next = step(self, point);
+
+            if self.at(next).y != y || self.at(next).x > x {
+                return point;
+            }
+
+            point = next;
+        }
+    }
+
+    /// Adds a copy of a point, after or before it.
+    fn double(&mut self, point: Id, is_after: bool) -> Id {
+        let OutPoint { point: place, next, prev, ring, .. } = self.points[point];
+        let copy = self.new_point(place, ring);
+        let (before, after) = if is_after { (point, next) } else { (prev, point) };
+
+        self.link(before, copy);
+        self.link(copy, after);
+        copy
+    }
+
+    fn claim_points(&mut self, ring: Id) {
+        let first = self.rings[ring].points;
+        let mut point = first;
+
+        loop {
+            self.points[point].ring = ring;
+            point = self.next(point);
+
+            if point == first {
+                break;
+            }
+        }
+    }
+
+    fn join_runs(&mut self) {
+        for (point, other) in std::mem::take(&mut self.joins) {
+            let ring = self.real_ring(self.points[point].ring);
+            let other_ring = self.real_ring(self.points[other].ring);
+            let (after, before) = (self.next(point), self.prev(other));
+
+            self.link(point, other);
+            self.link(before, after);
+
+            if ring != other_ring {
+                self.rings[other_ring].points = NONE;
+
+                if self.makes_tree {
+                    self.set_owner(other_ring, ring);
+                    self.move_splits(other_ring, ring);
+                } else {
+                    self.rings[other_ring].owner = ring;
+                }
+
                 continue;
             }
 
-            loop {
-                let mut other = self.points[id].next;
+            // Joining a ring to itself makes two of it.
+            let new = self.new_ring();
+            self.rings[new].points = after;
+            self.claim_points(new);
 
-                while other != self.rings[ring].points {
-                    let (a, b) = (self.points[id], self.points[other]);
+            if self.points[self.rings[ring].points].ring == new {
+                self.rings[ring].points = point;
+                self.points[point].ring = ring;
+            }
 
-                    if a.point.is_at(b.point) && b.next != id && b.prev != id {
-                        self.link(b.prev, id);
-                        self.link(a.prev, other);
-                        self.rings[ring].points = id;
-                        self.adopt_split(ring, other, false);
-                        other = id;
-                    }
+            self.rings[new].owner = ring;
 
-                    other = self.points[other].next;
+            if self.makes_tree {
+                let (points, new_points) = (self.rings[ring].points, self.rings[new].points);
+
+                if self.is_ring_in_ring(points, new_points) {
+                    self.rings[ring].points = new_points;
+                    self.rings[new].points = points;
+                    self.claim_points(ring);
+                    self.claim_points(new);
+                } else if !self.is_ring_in_ring(new_points, points) {
+                    self.rings[new].owner = self.rings[ring].owner;
                 }
 
-                id = self.points[id].next;
+                self.rings[ring].splits.get_or_insert_default().push(new);
+            }
+        }
+    }
 
-                if id == self.rings[ring].points {
-                    break;
+    fn move_splits(&mut self, from: Id, to: Id) {
+        if let Some(splits) = &mut self.rings[from].splits {
+            let splits = std::mem::take(splits);
+            let moved = splits.into_iter().filter(|&split| split != to);
+            self.rings[to].splits.get_or_insert_default().extend(moved);
+        }
+    }
+
+    // ---- Cleaning rings ----
+
+    fn is_tiny_triangle(&self, point: Id) -> bool {
+        let OutPoint { point: here, next, prev, .. } = self.points[point];
+        let (after, before) = (self.at(next), self.at(prev));
+        let are_close = |a: Spot<M>, b: Spot<M>| (a.x - b.x).abs() < 2 && (a.y - b.y).abs() < 2;
+
+        self.next(next) == prev && (are_close(before, after) || are_close(here, after) || are_close(here, before))
+    }
+
+    fn is_ring(&self, point: Id) -> bool {
+        let OutPoint { next, prev, .. } = self.points[point];
+        next != point && next != prev && !self.is_tiny_triangle(point)
+    }
+
+    /// Takes away points in the middle of straight sides, and mends where the ring crosses itself.
+    fn clean(&mut self, ring: Id) {
+        let ring = self.real_ring(ring);
+
+        if ring == NONE || self.rings[ring].is_open {
+            return;
+        }
+
+        let mut start = self.rings[ring].points;
+
+        if !self.is_ring(start) {
+            self.rings[ring].points = NONE;
+            return;
+        }
+
+        let mut point = start;
+
+        loop {
+            let OutPoint { next, prev, .. } = self.points[point];
+            let (before, here, after) = (self.at(prev), self.at(point), self.at(next));
+
+            let is_idle = cross(before, here, after) == 0
+                && (here.is_at(before)
+                    || here.is_at(after)
+                    || !self.keeps_collinear
+                    || turns_back(before, here, after));
+
+            if is_idle {
+                if point == self.rings[ring].points {
+                    self.rings[ring].points = prev;
                 }
+
+                self.link(prev, next);
+                point = next;
+
+                if !self.is_ring(point) {
+                    self.rings[ring].points = NONE;
+                    return;
+                }
+
+                start = point;
+                continue;
+            }
+
+            point = next;
+
+            if point == start {
+                break;
+            }
+        }
+
+        self.part_crossings(ring);
+    }
+
+    /// Makes a ring whose sides cross into several that do not.
+    fn part_crossings(&mut self, ring: Id) {
+        let mut point = self.rings[ring].points;
+        let is_triangle = |sweep: &Self, point: Id| sweep.prev(point) == sweep.next(sweep.next(point));
+
+        // Triangles cannot cross themselves.
+        if is_triangle(self, point) {
+            return;
+        }
+
+        loop {
+            let prev = self.prev(point);
+            let next = self.next(point);
+            let second = self.next(next);
+            let third = self.next(second);
+            let side = [self.at(prev), self.at(point)];
+
+            if !do_cross(side, [self.at(next), self.at(second)]) {
+                point = next;
+            } else if do_cross(side, [self.at(second), self.at(third)]) {
+                // The side before crosses two in a row: a tiny spike.
+                let copy = self.double(point, false);
+                self.points[copy].point = self.at(second);
+            } else {
+                let first = self.rings[ring].points;
+
+                if point == first || next == first {
+                    self.rings[ring].points = self.prev(first);
+                }
+
+                self.part_crossing(ring, point);
+                point = self.rings[ring].points;
+
+                if point == NONE || is_triangle(self, point) {
+                    return;
+                }
+
+                continue;
+            }
+
+            if point == self.rings[ring].points {
+                return;
+            }
+        }
+    }
+
+    /// Cuts off the side after `point`, whose neighbours cross.
+    fn part_crossing(&mut self, ring: Id, point: Id) {
+        let (before, next) = (self.prev(point), self.next(point));
+        let after = self.next(next);
+        self.rings[ring].points = before;
+
+        let ends = [before, point, next, after].map(|point| self.at(point));
+        let mut place = cross_to([ends[0], ends[1]], [ends[2], ends[3]]).unwrap_or_default();
+
+        if M::IS_USED && !ends.iter().any(|end| end.is_at(place)) {
+            place.mark = M::of_crossing(ends, place, &mut self.marks);
+        }
+
+        let area = self.area(before);
+
+        if area.abs() < 2.0 {
+            self.rings[ring].points = NONE;
+            return;
+        }
+
+        let cut_area = area_of_triangle(place, ends[1], ends[2]);
+
+        if place.is_at(ends[0]) || place.is_at(ends[3]) {
+            self.link(before, after);
+        } else {
+            let corner = self.new_point(place, self.points[before].ring);
+            self.link(before, corner);
+            self.link(corner, after);
+        }
+
+        // The ring's area is from before the cut, so the signs are only the same if what is cut off is larger than the
+        // rest, or if there are more crossings.
+        if cut_area.abs() < 1.0 || cut_area.abs() <= area.abs() && (cut_area > 0.0) != (area > 0.0) {
+            return;
+        }
+
+        let new = self.new_ring();
+        self.rings[new].owner = self.rings[ring].owner;
+        self.points[point].ring = new;
+        self.points[next].ring = new;
+
+        let corner = self.new_point(place, new);
+        self.link(next, corner);
+        self.link(corner, point);
+        self.rings[new].points = corner;
+
+        if self.makes_tree {
+            let (holder, split) = if self.is_ring_in_ring(before, corner) { (new, ring) } else { (ring, new) };
+            self.rings[holder].splits.get_or_insert_default().push(split);
+        }
+    }
+
+    fn area(&self, first: Id) -> f64 {
+        let mut sum = 0.0;
+        let mut point = first;
+
+        loop {
+            let OutPoint { point: here, next, prev, .. } = self.points[point];
+            let before = self.at(prev);
+            sum += (before.y + here.y) as f64 * (before.x - here.x) as f64;
+            point = next;
+
+            if point == first {
+                return sum * 0.5;
+            }
+        }
+    }
+
+    // ---- What lies in what ----
+
+    /// Goes round until two points in a row, leaving out those on the other ring, say the same. Tiny crossings that
+    /// rounding causes do not matter then.
+    fn is_ring_in_ring(&self, inner: Id, outer: Id) -> bool {
+        let mut place = Place::On;
+        let mut point = inner;
+
+        loop {
+            match self.place_in(self.at(point), outer) {
+                Place::On => {}
+                found if found == place => return found == Place::Inside,
+                found => place = found,
+            }
+
+            point = self.next(point);
+
+            if point == inner {
+                break;
+            }
+        }
+
+        is_path_in_path(&self.cleaned(inner), &self.cleaned(outer))
+    }
+
+    fn place_in(&self, spot: Spot<M>, mut first: Id) -> Place {
+        if first == self.next(first) || self.prev(first) == self.next(first) {
+            return Place::Outside;
+        }
+
+        let start = first;
+
+        while self.at(first).y == spot.y {
+            first = self.next(first);
+
+            if first == start {
+                return Place::Outside;
+            }
+        }
+
+        let was_above = self.at(first).y < spot.y;
+        let (mut is_above, mut is_inside) = (was_above, false);
+        let mut point = self.next(first);
+
+        while point != first {
+            while point != first && if is_above { self.at(point).y < spot.y } else { self.at(point).y > spot.y } {
+                point = self.next(point);
+            }
+
+            if point == first {
+                break;
+            }
+
+            let (here, before) = (self.at(point), self.at(self.prev(point)));
+
+            if here.y == spot.y {
+                if here.x == spot.x || here.y == before.y && (spot.x < before.x) != (spot.x < here.x) {
+                    return Place::On;
+                }
+
+                point = self.next(point);
+                continue;
+            }
+
+            if spot.x > before.x && spot.x > here.x {
+                is_inside = !is_inside;
+            } else if spot.x >= here.x || spot.x >= before.x {
+                let turn = cross(before, here, spot);
+
+                if turn == 0 {
+                    return Place::On;
+                }
+
+                is_inside ^= (turn < 0) == is_above;
+            }
+
+            is_above = !is_above;
+            point = self.next(point);
+        }
+
+        if is_above != was_above {
+            let turn = cross(self.at(self.prev(point)), self.at(point), spot);
+
+            if turn == 0 {
+                return Place::On;
+            }
+
+            is_inside ^= (turn < 0) == is_above;
+        }
+
+        if is_inside { Place::Inside } else { Place::Outside }
+    }
+
+    /// The ring without points in the middle of horizontal and vertical sides.
+    fn cleaned(&self, first: Id) -> Vec<Spot<M>> {
+        let is_idle = |before: Spot<M>, here: Spot<M>, after: Spot<M>| {
+            here.x == after.x && here.x == before.x || here.y == after.y && here.y == before.y
+        };
+
+        let mut point = first;
+
+        while self.next(point) != first && is_idle(self.at(self.prev(point)), self.at(point), self.at(self.next(point)))
+        {
+            point = self.next(point);
+        }
+
+        let mut before = self.at(point);
+        let mut result = vec![before];
+        point = self.next(point);
+
+        while point != first {
+            let here = self.at(point);
+
+            if !is_idle(before, here, self.at(self.next(point))) {
+                result.push(here);
+                before = here;
+            }
+
+            point = self.next(point);
+        }
+
+        result
+    }
+
+    /// Makes sure that the ring is clean and its bounds are known. Gives whether anything is left of it.
+    fn has_bounds(&mut self, ring: Id) -> bool {
+        if self.rings[ring].points == NONE {
+            return false;
+        }
+
+        if !self.rings[ring].bounds.is_empty() {
+            return true;
+        }
+
+        self.clean(ring);
+
+        let Some(path) = self.path_of(ring, false) else {
+            return false;
+        };
+
+        self.rings[ring].bounds = Rectangle::of(&path);
+        self.rings[ring].path = path;
+        true
+    }
+
+    fn lies_in(&mut self, ring: Id, outer: Id) -> bool {
+        self.has_bounds(outer)
+            && self.rings[outer].bounds.contains(self.rings[ring].bounds)
+            && self.is_ring_in_ring(self.rings[ring].points, self.rings[outer].points)
+    }
+
+    /// Looks for a ring that this one lies in among those that were once one with `holder`.
+    fn find_owner_in_splits(&mut self, ring: Id, holder: Id) -> bool {
+        let mut index = 0;
+
+        // More may be added meanwhile.
+        while let Some(&split) = self.rings[holder].splits.as_ref().and_then(|splits| splits.get(index)) {
+            index += 1;
+
+            if self.rings[split].points == NONE && self.rings[split].splits.is_some() {
+                if self.rings[split].searched_for == ring {
+                    continue;
+                }
+
+                self.rings[split].searched_for = ring;
+
+                if self.find_owner_in_splits(ring, split) {
+                    return true;
+                }
+            }
+
+            let split = self.real_ring(split);
+
+            if split == NONE || split == ring || self.rings[split].searched_for == ring {
+                continue;
+            }
+
+            self.rings[split].searched_for = ring;
+
+            if self.rings[split].splits.is_some() && self.find_owner_in_splits(ring, split) {
+                return true;
+            }
+
+            if !self.lies_in(ring, split) {
+                continue;
+            }
+
+            if self.is_owned_by(split, ring) {
+                self.rings[split].owner = self.rings[ring].owner;
+            }
+
+            self.rings[ring].owner = split;
+            return true;
+        }
+
+        false
+    }
+
+    fn find_owner(&mut self, ring: Id) -> Id {
+        loop {
+            let owner = self.rings[ring].owner;
+
+            if owner == NONE {
+                return NONE;
+            }
+
+            if self.rings[owner].splits.is_some() && self.find_owner_in_splits(ring, owner) {
+                return self.rings[ring].owner;
+            }
+
+            let owner = self.rings[ring].owner;
+
+            if self.lies_in(ring, owner) {
+                return owner;
+            }
+
+            self.rings[ring].owner = self.rings[owner].owner;
+        }
+    }
+
+    /// Puts a ring into the tree, after those it lies in.
+    fn place_ring(&mut self, ring: Id, tree: &mut Tree<Spot<M>>) -> Result<(), ClipError> {
+        let is_done = |sweep: &Self, ring: Id| sweep.rings[ring].node.is_some() || sweep.rings[ring].bounds.is_empty();
+
+        if is_done(self, ring) {
+            return Ok(());
+        }
+
+        let mut waiting = vec![ring];
+        let mut owner = self.find_owner(ring);
+
+        while owner != NONE && !is_done(self, owner) {
+            if waiting.len() > self.rings.0.len() {
+                return Err(ClipError::Failed);
+            }
+
+            waiting.push(owner);
+            owner = self.find_owner(owner);
+        }
+
+        while let Some(ring) = waiting.pop() {
+            let id = tree.nodes.len();
+            let owner = self.rings[ring].owner;
+            let node = if owner == NONE { None } else { self.rings[owner].node };
+
+            match node {
+                Some(node) => tree.nodes[node].children.push(id),
+                None => tree.roots.push(id),
+            }
+
+            tree.nodes.push(Node { points: std::mem::take(&mut self.rings[ring].path), children: Vec::new() });
+            self.rings[ring].node = Some(id);
+        }
+
+        Ok(())
+    }
+
+    // ---- Results ----
+
+    fn path_of(&self, ring: Id, is_open: bool) -> Option<Vec<Spot<M>>> {
+        let first = self.rings[ring].points;
+
+        if first == NONE {
+            return None;
+        }
+
+        let OutPoint { next, prev, .. } = self.points[first];
+
+        if next == first || !is_open && next == prev {
+            return None;
+        }
+
+        let step = |point: Id| if self.is_reversed { self.prev(point) } else { self.next(point) };
+        let first = if self.is_reversed { first } else { next };
+        let mut path = vec![self.at(first)];
+        let mut point = step(first);
+
+        while point != first {
+            let place = self.at(point);
+
+            if path.last().is_none_or(|last| !last.is_at(place)) {
+                path.push(place);
+            }
+
+            point = step(point);
+        }
+
+        (is_open || path.len() != 3 || !self.is_tiny_triangle(first)).then_some(path)
+    }
+
+    fn build_paths(&mut self) -> Parts<Spot<M>> {
+        let (mut closed, mut open) = (Vec::new(), Vec::new());
+        let mut ring = 0;
+
+        // Cleaning may add more.
+        while (ring as usize) < self.rings.0.len() {
+            if self.rings[ring].is_open {
+                open.extend(self.path_of(ring, true));
+            } else if self.rings[ring].points != NONE {
+                self.clean(ring);
+                closed.extend(self.path_of(ring, false));
             }
 
             ring += 1;
         }
+
+        (closed, open)
     }
 
-    // ---- The result ----
+    fn build_tree(&mut self) -> Result<Tree<Spot<M>>, ClipError> {
+        let mut tree = Tree { nodes: Vec::new(), roots: Vec::new(), open: Vec::new() };
+        let mut ring = 0;
 
-    fn ring_points<P: From<Spot<M>>>(&self, ring: Id) -> Vec<P> {
-        let first = self.rings[ring].points;
-        let mut result = Vec::new();
-
-        if first == NONE {
-            return result;
-        }
-
-        let start = self.points[first].prev;
-        let mut id = start;
-
-        loop {
-            result.push(self.points[id].point.into());
-            id = self.points[id].prev;
-
-            if id == start {
-                return result;
-            }
-        }
-    }
-
-    fn build_tree<P: Default + From<Spot<M>>>(&mut self) -> Tree<P> {
-        let mut tree = Tree { nodes: Vec::<Node<P>>::new(), roots: Vec::new() };
-        let mut node_of = vec![None; self.rings.0.len()];
-
-        for ring in self.rings.ids() {
-            let points: Vec<P> = self.ring_points(ring);
-            let Ring { is_hole, is_open, first_left, .. } = self.rings[ring];
-
-            if points.len() < if is_open { 2 } else { 3 } {
-                continue;
+        while (ring as usize) < self.rings.0.len() {
+            if self.rings[ring].is_open {
+                tree.open.extend(self.path_of(ring, true));
+            } else if self.has_bounds(ring) {
+                self.place_ring(ring, &mut tree)?;
             }
 
-            let mut container = first_left;
-
-            while container != NONE
-                && (self.rings[container].is_hole == is_hole || self.rings[container].points == NONE)
-            {
-                container = self.rings[container].first_left;
-            }
-
-            self.rings[ring].first_left = container;
-            node_of[ring as usize] = Some(tree.nodes.len());
-            tree.nodes.push(Node { points, children: Vec::new(), is_open });
+            ring += 1;
         }
 
-        for ring in self.rings.ids() {
-            let Some(node) = node_of[ring as usize] else {
-                continue;
-            };
-
-            let Ring { is_open, first_left, .. } = self.rings[ring];
-            let parent = if is_open || first_left == NONE { None } else { node_of[first_left as usize] };
-
-            match parent {
-                Some(parent) => tree.nodes[parent].children.push(node),
-                None => tree.roots.push(node),
-            }
-        }
-
-        tree
+        Ok(tree)
     }
 }

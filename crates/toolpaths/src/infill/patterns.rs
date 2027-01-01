@@ -5,7 +5,7 @@
 
 use std::f64::consts::PI;
 
-use crabslicer_clipper::{ClipError, Corner, Operation, cut_paths, offset_one_to_regions};
+use crabslicer_clipper::{ClipError, Corner, Operation, cut_paths, offset_to_regions};
 use crabslicer_geometry::{Bounds, Point, Region, Scale, math, path_length};
 
 use super::Pattern;
@@ -196,7 +196,7 @@ impl Filling {
         }
 
         let delta = -(self.scaled(0.5 * self.spacing) as f32);
-        let mut inside = offset_one_to_regions(region, delta, Corner::default())?;
+        let mut inside = offset_to_regions(std::slice::from_ref(region), delta, Corner::default())?;
 
         if inside.is_empty() {
             inside.push(region.clone());
@@ -231,7 +231,7 @@ impl Filling {
         let mut paths = Vec::new();
         let delta = self.scaled(-0.5 * self.spacing) as f32;
 
-        for mut inside in offset_one_to_regions(region, delta, Corner::default())? {
+        for mut inside in offset_to_regions(std::slice::from_ref(region), delta, Corner::default())? {
             let is_turned = f64::from(self.angle.abs()) >= EPSILON;
 
             if is_turned {

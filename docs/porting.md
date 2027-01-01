@@ -21,8 +21,6 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 - **Rounding.** OrcaSlicer rounds differently on ARM than on x86, because ARM builds do `a*b+c` in one step. The port
   gives x86's result everywhere. Only lengths in the print time are added up as on ARM, where the
   comparison is made; x86 may differ there in the last digit.
-- **Numbers that do not fit.** Clipper sometimes works out a place too far away for any integer. x86 and ARM turn that
-  into different numbers. The port takes x86's, and `build.sh` makes the reference do so too.
 - **Sines.** Rounded and cut-off corners need them, and their last digit differs from system to system. The port has its
   own (the `libm` crate), so that it gives the same result everywhere. About ten in a million random polygon cases then
   differ from OrcaSlicer, by a unit or two (nanometres). With the `system-math` feature, which uses the system's sines
@@ -46,7 +44,7 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 | Stage | OrcaSlicer | State |
 |---|---|---|
 | Contours from a mesh | `slice_mesh` | Done |
-| Regions with holes from contours | `slice_mesh_ex`, Clipper, part of `ClipperUtils` | Done |
+| Regions with holes from contours | `slice_mesh_ex`, Clipper2, part of `ClipperUtils` | Done |
 | Top, bottom and bridge surfaces | `PrintObject::detect_surfaces_type` | Done, but for what is listed below |
 | Classic walls | `PerimeterGenerator::process_classic`, `Flow`, part of `ShortestPath` | Done, but for what is listed below |
 | Arachne walls | `PerimeterGenerator::process_arachne`, `Arachne`, `Geometry/Voronoi`, Boost's Voronoi diagrams | Done, but for what is listed below |
@@ -147,7 +145,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | OrcaSlicer | Here | Left out so far |
 |---|---|---|
 | `fff_print/test_trianglemesh.cpp`, slice behavior | `crates/slicing/tests/slice_mesh.rs` | |
-| `libslic3r/test_clipper_utils.cpp` | `crates/clipper/tests/clipper.rs` | Ordering a tree's contours by distance |
+| `libslic3r/test_clipper_utils.cpp` | `crates/clipper/tests/clipper.rs` | Ordering a tree's contours by distance, clipping in tiles, `diff_expanded` and `top_level_expolygons` |
 | `libslic3r/test_clipper_offset.cpp` | `crates/clipper/tests/clipper.rs` | A different offset for each side (`variable_offset`) |
 | `libslic3r/test_stl.cpp` | `crates/mesh/tests/read.rs` | |
 | `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |

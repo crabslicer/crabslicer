@@ -5,7 +5,7 @@
 //!     crabslicer-conformance compare <reference program> <model>...
 //!     crabslicer-conformance print <model>...
 //!     crabslicer-conformance versions <old reference program> <new reference program> <model>...
-//!     crabslicer-conformance clip <reference program> <rounds>
+//!     crabslicer-conformance clip <reference program> <rounds> [<kind>...]
 //!     crabslicer-conformance profiles <reference program> <folder of profiles>
 //!     crabslicer-conformance whole <reference program> <folder of profiles> <model>
 //!     crabslicer-conformance times <reference program> <folder of profiles> <model> <rounds>
@@ -61,10 +61,10 @@ fn main() -> ExitCode {
         ["times", reference, folder, model, rounds] => {
             times::compare(Path::new(reference), Path::new(folder), Path::new(model), rounds)
         }
-        ["clip", reference, rounds] => clip::compare(Path::new(reference), rounds),
+        ["clip", reference, rounds, ref kinds @ ..] => clip::compare(Path::new(reference), rounds, kinds),
         _ => Err("usage: crabslicer-conformance compare <reference program> <model>... | print <model>... | \
                   versions <old reference program> <new reference program> <model>... | \
-                  clip <reference program> <rounds> | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
+                  clip <reference program> <rounds> [<kind>...] | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
                   times <reference program> <folder> <model> <rounds>"
             .into()),
     };

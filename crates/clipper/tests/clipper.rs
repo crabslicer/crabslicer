@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: tests/libslic3r/test_clipper_utils.cpp and test_clipper_offset.cpp.
+// Ported from OrcaSlicer 2.5.5: tests/libslic3r/test_clipper_utils.cpp and test_clipper_offset.cpp.
 
 use crabslicer_clipper::{
     ClipError, Clipper, Corner, End, FillRule, Operation, Role, clip, clip_to_regions, cut_paths, offset,
-    offset_contours, offset_one_to_regions, offset_outline, offset_to_regions, offset_twice, simplify, trace_inside,
-    unite, widen_path,
+    offset_polygon, offset_polygons, offset_to_regions, offset_twice, simplify, trace_inside, unite, widen_path,
 };
 use crabslicer_geometry::{Point, Polygon, Region, path_length};
 
@@ -34,26 +33,40 @@ fn square_with_hole() -> Region {
 
 const DEFAULT: Corner = Corner::Miter(3.0);
 
+/// Clipper may begin a contour at any of its points.
+fn from_least(mut polygon: Polygon) -> Polygon {
+    let least = (0..polygon.points.len()).min_by_key(|&index| (polygon.points[index].x, polygon.points[index].y));
+    polygon.points.rotate_left(least.unwrap_or(0));
+    polygon
+}
+
+fn regions_from_least(regions: Result<Vec<Region>, ClipError>) -> Vec<Region> {
+    let begin =
+        |Region { outline, holes }| Region::new(from_least(outline), holes.into_iter().map(from_least).collect());
+
+    regions.unwrap().into_iter().map(begin).collect()
+}
+
 #[test]
 fn offsets_a_square_with_a_hole() {
     assert_eq!(
-        offset(&[square_with_hole()], 5.0, DEFAULT).unwrap(),
+        offset(&[square_with_hole()], 5.0, DEFAULT).unwrap().into_iter().map(from_least).collect::<Vec<_>>(),
         [
-            polygon([(205, 205), (95, 205), (95, 95), (205, 95)]),
-            polygon([(155, 145), (145, 145), (145, 155), (155, 155)]),
+            polygon([(95, 95), (205, 95), (205, 205), (95, 205)]),
+            polygon([(145, 145), (145, 155), (155, 155), (155, 145)]),
         ]
     );
     assert_eq!(
-        offset_to_regions(&[square_with_hole()], 5.0, DEFAULT).unwrap(),
+        regions_from_least(offset_to_regions(&[square_with_hole()], 5.0, DEFAULT)),
         [Region::new(
-            polygon([(205, 205), (95, 205), (95, 95), (205, 95)]),
+            polygon([(95, 95), (205, 95), (205, 205), (95, 205)]),
             vec![polygon([(145, 145), (145, 155), (155, 155), (155, 145)])]
         )]
     );
     assert_eq!(
-        offset_twice(&[square_with_hole()], 5.0, -2.0, DEFAULT).unwrap(),
+        regions_from_least(offset_twice(&[square_with_hole()], 5.0, -2.0, DEFAULT)),
         [Region::new(
-            polygon([(203, 203), (97, 203), (97, 97), (203, 97)]),
+            polygon([(97, 97), (203, 97), (203, 203), (97, 203)]),
             vec![polygon([(143, 143), (143, 157), (157, 157), (157, 143)])]
         )]
     );
@@ -227,6 +240,131 @@ fn nested_contours_become_regions_with_the_same_area() {
     assert_eq!(regions.iter().map(|region| region.polygons().count()).sum::<usize>(), polygons.len());
 }
 
+/// An outline with a small clockwise hole well inside it, cut along its edge by three polygons that never reach the hole.
+/// Clipper puts the hole beside the outline, not in it.
+fn misplaced_hole() -> [Vec<Polygon>; 2] {
+    [
+        vec![
+            polygon([
+                (23000000, 31000000),
+                (7500000, 25900000),
+                (200000, 26450004),
+                (0, 26450004),
+                (0, 26550004),
+                (-100000, 26550004),
+                (-300000, 26600000),
+                (13000000, 0),
+            ]),
+            polygon([(10200000, 24250000), (10500000, 24250000), (9800000, 24000000)]),
+            polygon([(4500000, 22500000), (5000000, 22000000), (4000000, 22000000)]),
+        ],
+        vec![
+            polygon([(0, 26550004), (-200000, 26550004), (-200000, 26000000)]),
+            polygon([(0, 26450004), (100000, 26450004), (0, 26000000)]),
+            polygon([(10000000, 24000000), (10199999, 24250000), (10500000, 24250000), (8000000, 26500000)]),
+        ],
+    ]
+}
+
+/// Subtracts, and counts the regions each of the points is in.
+fn assert_subtracts<const N: usize>([subject, clip]: [Vec<Polygon>; 2], points: [(i64, i64, usize); N]) {
+    let result = clip_to_regions(Operation::Difference, &subject, &clip, FillRule::NonZero).unwrap();
+    let polygons = crabslicer_clipper::clip(Operation::Difference, &subject, &clip, FillRule::NonZero).unwrap();
+
+    for region in &result {
+        assert!(region.outline.area() > 0.0);
+        assert!(region.holes.iter().all(|hole| hole.area() < 0.0));
+    }
+
+    for (x, y, expected) in points {
+        let count = result.iter().filter(|region| region.contains(Point::new(x, y))).count();
+        assert_eq!(count, expected, "at {x}, {y}");
+    }
+
+    let area: f64 = result.iter().map(Region::area).sum();
+    let expected: f64 = polygons.iter().map(Polygon::area).sum();
+    assert!((area - expected).abs() <= 1e-9 * expected);
+}
+
+#[test]
+fn a_misplaced_hole_goes_to_the_outline_around_it() {
+    assert_subtracts(misplaced_hole(), [(4500000, 22166667, 0)]);
+}
+
+#[test]
+fn a_misplaced_hole_goes_to_the_innermost_outline() {
+    let [mut subject, clip] = misplaced_hole();
+    subject.extend([
+        // A frame around it all, and an island in the hole.
+        polygon([(-2000000, -2000000), (25000000, -2000000), (25000000, 33000000), (-2000000, 33000000)]),
+        polygon([(-1000000, -1000000), (-1000000, 32000000), (24000000, 32000000), (24000000, -1000000)]),
+        polygon([(4400000, 22100000), (4600000, 22100000), (4500000, 22300000)]),
+    ]);
+
+    assert_subtracts([subject, clip], [(4500000, 22400000, 0), (4500000, 22150000, 1)]);
+}
+
+#[test]
+fn a_misplaced_hole_may_touch_the_outline_around_it() {
+    let subject = vec![
+        polygon([(1000000, 5000000), (1000000, 4000000), (6000000, 0)]),
+        polygon([(1024999, 4500000), (1100011, 4574998), (1100011, 4450000)]),
+    ];
+    let clip = vec![
+        polygon([(1500000, 5000000), (1062508, 4612507), (1212486, 4462504)]),
+        polygon([(1100000, 4430000), (1024998, 4500001), (2000000, 3000000)]),
+    ];
+
+    assert_subtracts([subject, clip], [(1075007, 4508333, 0)]);
+}
+
+#[test]
+fn a_misplaced_island_is_a_region_of_its_own() {
+    let subject = vec![
+        polygon([(5200000, 700000), (0, 5000000), (0, 0)]),
+        polygon([(3100000, 825000), (3250000, 900001), (3250000, 1000000), (4000000, 1500000), (3000000, 500000)]),
+    ];
+    let clip = vec![
+        polygon([(4500000, 1200000), (4000000, 1000000), (5000000, 800000)]),
+        polygon([
+            (3250000, 900001),
+            (3250000, 1000000),
+            (3000000, 1000000),
+            (3500000, 1100000),
+            (3100000, 1000000),
+            (3183343, 866672),
+        ]),
+        polygon([(4000000, 1000000), (4000000, 1000000), (4000000, 1000000)]),
+    ];
+
+    assert_subtracts([subject, clip], [(3230000, 1020000, 1)]);
+}
+
+#[test]
+fn a_misplaced_hole_may_be_close_to_an_island_in_it() {
+    let [mut subject, clip] = misplaced_hole();
+    subject.push(polygon([
+        (4000020, 22000010),
+        (4500000, 22150000),
+        (4999980, 22000010),
+        (4650000, 22160000),
+        (4500000, 22499980),
+        (4350000, 22160000),
+    ]));
+
+    assert_subtracts([subject, clip], [(4500000, 22050000, 0), (4500000, 22300000, 1)]);
+}
+
+#[test]
+fn a_misplaced_hole_may_touch_the_outline_at_every_point() {
+    let [mut subject, clip] = misplaced_hole();
+    subject[0].points.extend(path([(7000000, 20000000), (20000000, 22000000)]));
+    subject[2] =
+        polygon([(1500002, 22999999), (20333332, 22999999), (19999999, 22000001), (6999998, 20000001), (12999995, 13)]);
+
+    assert_subtracts([subject, clip], [(10000000, 22500000, 0)]);
+}
+
 const S: i64 = 1_000_000;
 
 fn box_20mm() -> Polygon {
@@ -300,18 +438,6 @@ fn simplifying_mends_a_contour_that_then_touches_itself() {
     );
 }
 
-/// Here a horizontal edge ends up with a place that fits no number. The result is what OrcaSlicer gives on x86.
-#[test]
-fn rounds_what_does_not_fit_as_x86_does() {
-    let line = path([(2, -2), (2, 3), (2, -2), (-1, -2), (-1, 1)]);
-    let shape = polygon([(-2, -1), (0, -3), (-2, -2), (3, -2)]);
-
-    assert_eq!(
-        cut_paths(Operation::Xor, [&line[..]], [&shape]).unwrap(),
-        [path([(2, -2), (2, 3), (2, -2)]), path([(-1, 1), (-1, -1)]), path([(3, -2), (-2, -1), (-1, -2)])]
-    );
-}
-
 #[test]
 fn refuses_coordinates_it_cannot_multiply() {
     let far = polygon([(0, 0), (i64::MAX, 0), (0, i64::MIN)]);
@@ -356,24 +482,6 @@ fn areas_of_random_polygons_add_up() {
 }
 
 #[test]
-fn offsets_contours_without_uniting_them() {
-    let far = |x| polygon([(x, 0), (x + 100, 0), (x + 100, 100), (x, 100)]);
-    let grown = offset_contours(&[far(0), far(110)], 10.0, Corner::Miter(3.0)).unwrap();
-
-    // They overlap by 10 now, but there are still two.
-    assert_eq!(grown.iter().map(|contour| contour.area()).collect::<Vec<_>>(), [14_400.0, 14_400.0]);
-}
-
-#[test]
-fn offsets_one_region_with_its_hole() {
-    let region = square_with_hole();
-    let grown = offset_one_to_regions(&region, 5.0, Corner::default()).unwrap();
-
-    assert_eq!(grown, offset_to_regions(std::slice::from_ref(&region), 5.0, Corner::default()).unwrap());
-    assert_eq!(offset_one_to_regions(&region, -1000.0, Corner::default()).unwrap(), []);
-}
-
-#[test]
 fn traces_which_contours_a_path_crosses() {
     let far = |x| polygon([(x, 0), (x + 100, 0), (x + 100, 100), (x, 100)]);
     let (left, right) = (far(0), far(200));
@@ -407,13 +515,12 @@ fn gives_a_path_a_width() {
 }
 
 #[test]
-fn offsets_an_outline_whichever_way_it_runs() {
-    let mut outline = square();
-    let grown = offset_outline(&outline, 10.0, Corner::default()).unwrap();
-    assert_eq!(grown.len(), 1);
-    assert!(grown[0].area() > outline.area());
+fn a_contour_by_itself_is_a_hole_if_it_runs_clockwise() {
+    let mut contour = square();
+    let grown = offset_polygons([&contour], 10.0, Corner::default()).unwrap();
+    assert_eq!(grown.iter().map(Polygon::area).collect::<Vec<_>>(), [14_400.0]);
 
-    outline.points.reverse();
-    let reversed = offset_outline(&outline, 10.0, Corner::default()).unwrap();
-    assert_close(reversed[0].area(), grown[0].area());
+    contour.points.reverse();
+    let shrunk = offset_polygon(&contour, 10.0, Corner::default()).unwrap();
+    assert_eq!(shrunk.iter().map(Polygon::area).collect::<Vec<_>>(), [-6_400.0]);
 }

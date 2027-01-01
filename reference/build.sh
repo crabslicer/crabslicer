@@ -28,8 +28,8 @@ cat > build/libslic3r_version.h <<'H'
 H
 
 # OrcaSlicer rounds differently on ARM, where the compiler and Eigen do a*b+c in one step, than on x86. The port rounds
-# as x86 does, everywhere; -ffp-contract=off and x86_rounding.hpp make an ARM build of the reference do the same. So
-# does x86_to_integer() below, for numbers too large for an integer, and -fwrapv for sums that are.
+# as x86 does, everywhere; -ffp-contract=off and x86_rounding.hpp make an ARM build of the reference do the same.
+# -fwrapv is for sums too large for an integer.
 FLAGS=(-std=c++17 -O2 -w -DNDEBUG -ffp-contract=off -fwrapv -include x86_rounding.hpp -DBOOST_ALL_DYN_LINK -ffunction-sections -fdata-sections
     -Ibuild -I. -I"$SOURCE/src" -I"$SOURCE/src/libslic3r" -I"$SOURCE/src/libslic3r/Arachne" -I"$SOURCE/src/libslic3r/Geometry" -isystem "$SOURCE/deps_src")
 for dep in admesh clipper2/Clipper2Lib/include semver ankerl libigl nlohmann fast_float libnest2d qhull/src mcut miniz eigen; do

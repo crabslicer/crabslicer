@@ -15,7 +15,7 @@ mod walls;
 
 use std::fmt;
 
-use crabslicer_clipper::{ClipError, Corner, FillRule, Operation, clip_to_regions, offset_contours};
+use crabslicer_clipper::{ClipError, Corner, FillRule, Operation, clip_to_regions, offset_polygons};
 use crabslicer_geometry::{Polygon, Region};
 
 pub use arachne::VariableWidth;
@@ -82,7 +82,7 @@ fn subtract_safely<'a>(
     subject: &[Region],
     clip: impl IntoIterator<Item = &'a Polygon>,
 ) -> Result<Vec<Region>, ClipError> {
-    let clip = offset_contours(clip, SAFETY_OFFSET, Corner::default())?;
+    let clip = offset_polygons(clip, SAFETY_OFFSET, Corner::default())?;
 
     subtract(polygons(subject), &clip)
 }
