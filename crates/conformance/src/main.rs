@@ -23,6 +23,7 @@ mod versions;
 mod walls;
 mod whole;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -101,13 +102,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             let surfaces = find_surfaces(&layers, params, &|| false)?;
             Ok(surfaces.into_iter().map(|layer| layer.into_iter().map(named).collect()).collect())
         }
-        Stage::Walls(params) => {
-            let is_vase = |layer| params.vase_bottom_layers.is_some_and(|bottom| layer >= bottom);
-            let has_depths = |layer| params.variable_width.is_none() || is_vase(layer);
-            let walls = make_walls(&layers, params, &|| false)?.into_iter().enumerate();
-
-            Ok(walls.map(|(layer, walls)| named_walls(walls, has_depths(layer))).collect())
-        }
+        Stage::Walls(params) => Ok(make_walls(&layers, params, &|| false)?.into_iter().map(named_walls).collect()),
         Stage::Areas(print) | Stage::Fills(print) => {
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
@@ -201,6 +196,8 @@ struct Tally {
     identical: usize,
     same_contours: usize,
     different: usize,
+    /// By the name of the case.
+    different_in: BTreeMap<String, usize>,
 }
 
 fn compare(reference: &Path, models: &[&str]) -> Result<bool, Failure> {
@@ -238,6 +235,10 @@ fn compare(reference: &Path, models: &[&str]) -> Result<bool, Failure> {
         tally.same_contours,
         tally.different
     );
+
+    for (case, different) in &tally.different_in {
+        println!("  {different} different in {case}");
+    }
 
     Ok(tally.different == 0 && tally.contours > 0)
 }
@@ -289,7 +290,10 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
             std::fs::write(folder.join("actual.txt"), lines_of(&actual))?;
         }
 
-        if tally.different <= 40 {
+        let in_case = tally.different_in.entry(case.name.to_string()).or_default();
+        *in_case += 1;
+
+        if *in_case <= 2 {
             // G-code has a part before the first layer and one after the last.
             println!(
                 "  {model}, {}: part {index} of {}: {actual_count} entries, reference {expected_count}",

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PerimeterGenerator.cpp (process_classic and what it calls).
+// Ported from OrcaSlicer 2.5.5: PerimeterGenerator.cpp (process_classic and what it calls).
 
 use crabslicer_clipper::{
     ClipError, Corner, FillRule, Operation, cut_contours, cut_paths, offset, offset_polygons, offset_to_regions,
@@ -25,6 +25,9 @@ pub(crate) const MARGIN: i64 = 100;
 
 /// Shorter lengths than this many millimetres count as none.
 pub(crate) const LEAST_LENGTH: f64 = 1e-4;
+
+/// A wall that is not of varying width is at least as wide as the nozzle divided by this.
+const LEAST_CLASSIC_WALL: f64 = 3.0;
 
 /// Lines closer than this many units could give walls without end.
 const LEAST_SPACING: i64 = 100;
@@ -212,6 +215,26 @@ impl WallParams {
         Ok(())
     }
 
+    /// What of a layer is wide enough to be printed. The rest holds nothing up.
+    fn printable(&self, regions: &[Region]) -> Result<Vec<Region>, ClipError> {
+        let least = self.nozzle_diameter / LEAST_CLASSIC_WALL;
+        let least = match &self.variable_width {
+            Some(settings) => {
+                let least_feature = f64::from((settings.least_feature * 0.01 * self.nozzle_diameter) as f32);
+                // The bottom of a vase has the one kind of wall, and its side the other.
+                if self.vase_bottom_layers.is_some() { least.min(least_feature) } else { least_feature }
+            }
+            None => least,
+        };
+
+        if least <= LEAST_LENGTH {
+            return Ok(regions.to_vec());
+        }
+
+        let half = self.scale.scaled(least / 2.0) as f32;
+        offset_twice(regions, -half, half, Corner::default())
+    }
+
     fn is_vase(&self, layer: usize) -> bool {
         self.vase_bottom_layers.is_some_and(|bottom| layer >= bottom)
     }
@@ -286,6 +309,7 @@ pub struct LayerWalls {
 /// The layers beside one.
 #[derive(Clone, Copy)]
 pub(crate) struct Neighbours<'a> {
+    /// Only what can be printed.
     pub below: Option<&'a [Region]>,
     pub above: Option<&'a [Region]>,
 }
@@ -310,10 +334,8 @@ pub fn make_walls(
     params.check()?;
 
     for_each_layer(layers.len(), |index| {
-        let near = Neighbours {
-            below: index.checked_sub(1).map(|below| &layers[below][..]),
-            above: layers.get(index + 1).map(|above| &above[..]),
-        };
+        let below = index.checked_sub(1).map(|below| params.printable(&layers[below])).transpose()?;
+        let near = Neighbours { below: below.as_deref(), above: layers.get(index + 1).map(|above| &above[..]) };
 
         Layer::new(index, near, params, is_cancelled)?.make(&layers[index])
     })
@@ -326,7 +348,20 @@ struct Ring {
     /// Printed with a narrower line.
     is_narrow: bool,
     depth: usize,
+    /// How much room there is between an outer wall around a hole and the one outside it. More than that of other
+    /// walls, until it is known.
+    room: Room,
     children: Vec<Ring>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Room {
+    /// Not even for a line in a gap.
+    Nothing,
+    /// Not for another wall.
+    Gap,
+    #[default]
+    Wall,
 }
 
 /// Whether anything hangs over enough to turn the layer's walls.
@@ -501,6 +536,7 @@ impl<'a> Layer<'a> {
                             is_outline,
                             is_narrow,
                             depth,
+                            room: Room::default(),
                             children: Vec::new(),
                         });
                     }
@@ -511,6 +547,10 @@ impl<'a> Layer<'a> {
             outlines.push(ring_outlines);
             holes.push(ring_holes);
             left = inside;
+
+            if depth == 0 {
+                self.find_room(&left, &mut holes[0])?;
+            }
 
             if let (0, true, Some(least_width), Some(above)) =
                 (depth, count > 1, self.params.one_wall_on_top, self.near.above)
@@ -527,18 +567,22 @@ impl<'a> Layer<'a> {
 
         let made = outlines.len();
         let mut steep = Steep::default();
-        let mut island = self.follow(&nest(outlines, holes), &mut steep, false)?;
+        let rings = nest(outlines, holes);
+        let mut island = self.follow(&rings, &mut steep)?;
+
+        // Two outer walls with nothing but a gap between them.
+        let is_thin =
+            matches!(&rings[..], [Ring { children, .. }] if matches!(&children[..], [hole] if hole.room != Room::Wall));
 
         self.turn_steep(&mut island, steep);
-        self.put_in_sequence(&mut island);
+        self.put_in_sequence(&mut island, is_thin);
 
         if !island.is_empty() {
             walls.islands.push(island);
         }
 
         if !gaps.is_empty() {
-            let narrowest = 0.2 * sizes.inner_width.min(sizes.outer_width) as f64 * (1.0 - LINE_OVERLAP);
-            let half = (narrowest / 2.0) as f32;
+            let half = (self.narrowest_gap() / 2.0) as f32;
             let widest = 2.0 * inner_spacing;
             let wide_enough = offset_twice(&gaps, -half, half, corner)?;
             let too_wide = offset_twice(
@@ -581,6 +625,46 @@ impl<'a> Layer<'a> {
         (0.5 * sum / self.params.scale.mm_per_unit() as f32) as i64
     }
 
+    fn narrowest_gap(&self) -> f64 {
+        0.2 * self.sizes.inner_width.min(self.sizes.outer_width) as f64 * (1.0 - LINE_OVERLAP)
+    }
+
+    /// Finds what fits beside each outer wall around a hole. `left` is what the middles of the outer walls run around.
+    fn find_room(&self, left: &[Region], holes: &mut [Ring]) -> Result<(), ClipError> {
+        if holes.is_empty() {
+            return Ok(());
+        }
+
+        let reach = |room: f64| {
+            let wide = offset_twice(left, -(room as f32), room as f32 + MARGIN as f32, Corner::default())?;
+            Ok(polygons(&wide).cloned().collect::<Vec<_>>())
+        };
+        let is_out_of_reach = |hole: &Polygon, reach: &[Polygon]| {
+            let closed: Vec<Point> = hole.points.iter().chain(hole.points.first()).copied().collect();
+            let near = trim_to_bounds(reach, Bounds::of_polygons([hole]).unwrap_or_default().grown(MARGIN));
+            Ok::<_, ClipError>(cut_paths(Operation::Intersection, [&closed[..]], &near)?.is_empty())
+        };
+        let (distance, least) = (self.first_distance() as f64, shrink(self.sizes.inner_spacing, LINE_OVERLAP) as f64);
+        let beside_gaps = reach(0.5 * (distance + self.narrowest_gap()))?;
+        // Only then does it matter.
+        let beside_walls = match self.params.sequence {
+            WallSequence::InnerOuterInner => Some(reach(distance + least / 2.0)?),
+            _ => None,
+        };
+
+        for hole in holes {
+            if is_out_of_reach(&hole.polygon, &beside_gaps)? {
+                hole.room = Room::Nothing;
+            } else if let Some(beside_walls) = &beside_walls
+                && is_out_of_reach(&hole.polygon, beside_walls)?
+            {
+                hole.room = Room::Gap;
+            }
+        }
+
+        Ok(())
+    }
+
     /// What the outer walls run around: those of the usual width, and those of small parts with a narrower line.
     fn outer_walls(&self, left: &[Region]) -> Result<(Vec<Region>, Vec<Region>), ClipError> {
         let corner = Corner::default();
@@ -616,7 +700,7 @@ impl<'a> Layer<'a> {
     }
 
     /// Turns rings, and those in them, into loops in the order they are printed: from the inside out.
-    fn follow(&self, rings: &[Ring], steep: &mut Steep, is_only_hole: bool) -> Result<Vec<WallLoop>, ClipError> {
+    fn follow(&self, rings: &[Ring], steep: &mut Steep) -> Result<Vec<WallLoop>, ClipError> {
         let mut loops = Vec::new();
 
         for ring in rings {
@@ -639,11 +723,7 @@ impl<'a> Layer<'a> {
 
         for (index, _) in order_by_distance(&ends, Some(Point::new(0, 0))) {
             let ring = &rings[index];
-            let is_only_child_hole = match (rings, &ring.children[..]) {
-                ([only], [child]) => only.is_outline && !child.is_outline && child.children.is_empty(),
-                _ => false,
-            };
-            let mut children = self.follow(&ring.children, steep, is_only_child_hole)?;
+            let mut children = self.follow(&ring.children, steep)?;
 
             let Some(mut wall) = loops[index].take() else {
                 continue;
@@ -651,12 +731,9 @@ impl<'a> Layer<'a> {
 
             let is_left = self.params.direction == WallDirection::CounterClockwise;
 
-            if wall.polygon().is_counter_clockwise() != (is_left == (ring.is_outline || is_only_hole)) {
+            // Two walls right beside each other run the same way.
+            if wall.polygon().is_counter_clockwise() != (is_left == (ring.is_outline || ring.room == Room::Nothing)) {
                 wall.reverse();
-            }
-
-            if is_only_hole {
-                result.reverse();
             }
 
             wall.depth = ring.depth;
@@ -765,13 +842,15 @@ impl<'a> Layer<'a> {
         Ok(!cut_paths(Operation::Difference, paths.iter().copied(), &reachable)?.is_empty())
     }
 
-    /// Loops come from the inside out.
-    fn put_in_sequence(&self, island: &mut Vec<WallLoop>) {
-        let is_first_outside = self.index == 0 && self.params.starts_outside_on_first_layer;
+    pub(crate) fn is_first_from_outside(&self) -> bool {
+        self.index == 0 && self.params.starts_outside_on_first_layer
+    }
 
-        if self.params.sequence == WallSequence::OuterInner || is_first_outside {
+    /// Loops come from the inside out. Those that are only the two sides of a thin wall stay so.
+    fn put_in_sequence(&self, island: &mut Vec<WallLoop>, is_thin: bool) {
+        if self.params.sequence == WallSequence::OuterInner || self.is_first_from_outside() {
             island.reverse();
-        } else if self.params.sequence == WallSequence::InnerOuterInner && self.index > 0 {
+        } else if self.params.sequence == WallSequence::InnerOuterInner && self.index > 0 && !is_thin {
             island.reverse();
 
             if island.len() > 2 {

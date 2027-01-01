@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PerimeterGenerator.cpp (process_arachne and what it calls) and VariableWidth.cpp.
+// Ported from OrcaSlicer 2.5.5: PerimeterGenerator.cpp (process_arachne and what it calls) and VariableWidth.cpp.
 
 //! The walls of an island from lines of varying width: in the order they are printed, and cut where they hang over.
 
@@ -12,13 +12,14 @@ use crabslicer_clipper::{
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region};
 
-use super::plane::{dot, minus, normalized, to_f64};
+use super::plane::{minus, normalized, to_f64};
+use super::touch::{by_depth, covered_by, do_touch, length_beside, widest};
 use super::{Junction, Line, Lines, VariableWidth, Widths, lines_in, order_of_touching};
 use crate::walls::{
     LEAST_LENGTH, LINE_OVERLAP, Layer, LayerWalls, Length, LoopKind, MARGIN, Steep, WallDirection, WallKind, WallLoop,
     WallPath, WallSequence, shrink,
 };
-use crate::{Flow, ToolpathError, intersect, order_by_distance, polygons, subtract, unite_both};
+use crate::{Flow, ToolpathError, intersect, order_by_distance, polygons, subtract, subtract_safely, unite_both};
 
 /// A line's width may change by this many millimetres before it is split.
 const STEP: f64 = 0.05;
@@ -48,8 +49,8 @@ impl Layer<'_> {
         };
 
         let simple = simplify_to_polygons(region, wall_resolution)?;
-        let outline = offset_polygons_to_regions(&simple, -moved_in, corner)?;
-        let outline: Vec<Polygon> = polygons(&outline).cloned().collect();
+        let outline_regions = offset_polygons_to_regions(&simple, -moved_in, corner)?;
+        let outline: Vec<Polygon> = polygons(&outline_regions).cloned().collect();
 
         let widths = Widths {
             scale,
@@ -74,29 +75,63 @@ impl Layer<'_> {
         let mut top = Vec::new();
 
         if let Some((least_width, above)) = has_one_on_top {
-            let (found, rest) = self.top_inside(&inside, above, least_width)?;
-            top = found;
+            // All walls, as if there were no top.
+            let mut all = None;
 
-            match rest {
-                Some(rest) => {
-                    let rest = offset_to_regions(&rest, outer_offset as f32, corner)?;
-                    let rest: Vec<Polygon> = polygons(&rest).cloned().collect();
-                    let mut inner = lines(&rest, sizes.inner_spacing, count - 1, 0)?;
+            // A single wall makes both sides of a thin part wide, where more walls put a third line between them. That
+            // is right on a top only.
+            let tolerance = sizes.outer_spacing / 10;
 
-                    if !insets.is_empty() {
-                        inner.insets.iter_mut().flatten().for_each(|line| line.inset += 1);
+            if widest(insets.iter().flatten()) > sizes.outer_spacing + 2 * tolerance {
+                let usual = -((sizes.outer_spacing + outer_offset) as f32);
+                let usual = offset_to_regions(&outline_regions, usual, corner)?;
+
+                if let Some(top) = self.top_inside(&usual, above, least_width)? {
+                    let around_top = offset_to_regions(&top, sizes.outer_spacing as f32, corner)?;
+                    let all = all.insert(lines(&outline, sizes.outer_spacing, count, outer_offset)?);
+
+                    if let Some(outer) = all.insets.first().filter(|outer| !outer.is_empty()) {
+                        let single: Vec<Line> = insets.iter().flatten().cloned().collect();
+
+                        if length_beside(&single, outer, &around_top, tolerance as f32)? > sizes.inner_width as f64 {
+                            insets = vec![outer.clone()];
+                            inside = subtract_safely(&usual, &covered_by(outer)?)?;
+                        }
                     }
+                }
+            }
 
-                    insets.append(&mut inner.insets);
-                    inside =
-                        clip_to_regions(Operation::Union, polygons(&top).chain(&inner.inside), [], FillRule::NonZero)?;
+            if let Some(found) = self.top_inside(&inside, above, least_width)? {
+                top = found;
+                let rest = subtract(polygons(&inside), polygons(&top))?;
+                let rest = offset_to_regions(&rest, outer_offset as f32, corner)?;
+                let rest: Vec<Polygon> = polygons(&rest).cloned().collect();
+                let mut inner = lines(&rest, sizes.inner_spacing, count - 1, 0)?;
+
+                if !insets.is_empty() {
+                    inner.insets.iter_mut().flatten().for_each(|line| line.inset += 1);
                 }
-                // As if there were no top at all.
-                None => {
-                    let all = lines(&outline, sizes.outer_spacing, count, outer_offset)?;
-                    insets = all.insets;
-                    inside = unite(&all.inside, FillRule::NonZero)?;
+
+                if let [outer] = &insets[..] {
+                    let (outer_spacing, inner_spacing) = (sizes.outer_spacing, sizes.inner_spacing);
+                    let outer_reach = if is_precise {
+                        outer_spacing + inner_spacing / 2
+                    } else {
+                        (outer_spacing + inner_spacing) / 2
+                    };
+                    let rounding = (scale.scaled(0.001) as i64) as f64;
+                    inner.insets = by_depth(outer, inner.insets, (outer_reach, inner_spacing), rounding);
                 }
+
+                insets.append(&mut inner.insets);
+                inside = clip_to_regions(Operation::Union, polygons(&top).chain(&inner.inside), [], FillRule::NonZero)?;
+            } else {
+                let all = match all {
+                    Some(all) => all,
+                    None => lines(&outline, sizes.outer_spacing, count, outer_offset)?,
+                };
+                insets = all.insets;
+                inside = unite(&all.inside, FillRule::NonZero)?;
             }
         }
 
@@ -110,14 +145,13 @@ impl Layer<'_> {
         self.add_variable_infill(inside, made, resolution, &top, walls)
     }
 
-    /// What of `inside` is seen from the top, and what is left for more walls. `None` if there is nothing to see.
-    #[allow(clippy::type_complexity)]
+    /// What of `inside` is a top wide enough to count, and not a bridge. `None` if the layer above covers all of it.
     fn top_inside(
         &self,
         inside: &[Region],
         above: &[Region],
         least_width: Length,
-    ) -> Result<(Vec<Region>, Option<Vec<Region>>), ClipError> {
+    ) -> Result<Option<Vec<Region>>, ClipError> {
         let corner = Corner::default();
         let (scale, sizes) = (self.params.scale, &self.sizes);
         let bounds = Bounds::of_polygons(polygons(inside)).unwrap_or_default().grown(MARGIN);
@@ -125,7 +159,7 @@ impl Layer<'_> {
         let mut top = subtract(polygons(inside), &trim_to_bounds(polygons(above), bounds))?;
 
         if top.is_empty() {
-            return Ok((top, None));
+            return Ok(None);
         }
 
         if let Some(below) = self.near.below {
@@ -140,16 +174,15 @@ impl Layer<'_> {
         let least_width = (sizes.outer_spacing as f32 / 4.0 + scale.scaled(0.00001) as f32).max(least_width);
         let grown = least_width + (sizes.inner_width as f64 * 0.85) as f32;
         let top = offset_twice(&top, -least_width, grown, corner)?;
-        let rest = subtract(polygons(inside), polygons(&top))?;
 
-        Ok((intersect(&top, inside)?, Some(rest)))
+        Ok(Some(intersect(&top, inside)?))
     }
 
     /// The lines in the order they are printed: each one after those it has to come after, and close to the one before.
     fn ordered(&self, mut insets: Vec<Vec<Line>>, is_precise: bool) -> Vec<Line> {
         let sequence = self.params.sequence;
         let is_sandwich = sequence == WallSequence::InnerOuterInner && self.index > 0;
-        let is_outer_first = sequence == WallSequence::OuterInner || is_sandwich;
+        let is_outer_first = sequence == WallSequence::OuterInner || is_sandwich || self.is_first_from_outside();
 
         if !is_outer_first {
             insets.reverse();
@@ -214,8 +247,8 @@ impl Layer<'_> {
 
         let (outer, inner) = (self.sizes.outer_spacing, self.sizes.inner_spacing as f64);
         let most_outer = (if is_precise { outer as f64 } else { outer as f64 / 2.0 } + inner / 2.0) as i64;
-        let most = |line: &Line| if line.inset == 0 { most_outer as f64 } else { inner };
 
+        let most_outer = most_outer as f64;
         let touching = |from: &[usize], inset: usize| {
             let mut found = Vec::new();
 
@@ -224,7 +257,7 @@ impl Layer<'_> {
                     if other.inset == inset
                         && !from.contains(&other_number)
                         && !found.contains(&other_number)
-                        && distance_between(&lines[number], other) <= most(&lines[number])
+                        && do_touch(&lines[number], other, if lines[number].inset == 0 { most_outer } else { inner })
                     {
                         found.push(other_number);
                     }
@@ -262,14 +295,42 @@ impl Layer<'_> {
                 continue;
             }
 
-            let mut level = touching(&[number], 1);
+            // A second wall may lie between several outer ones. Those are printed first, the ones around holes before
+            // the others.
+            let mut outer = vec![number];
+            let mut level: Vec<usize> = Vec::new();
+            let mut next = 0;
+
+            while let Some(&number) = outer.get(next) {
+                next += 1;
+
+                for second in touching(&[number], 1) {
+                    if level.contains(&second) {
+                        continue;
+                    }
+
+                    level.push(second);
+
+                    for (other_number, other) in lines.iter().enumerate() {
+                        if other.inset == 0
+                            && !is_used[other_number]
+                            && !outer.contains(&other_number)
+                            && do_touch(other, &lines[second], most_outer)
+                        {
+                            outer.push(other_number);
+                        }
+                    }
+                }
+            }
+
+            outer.sort_by_key(|&number| !lines[number].is_closed || lines[number].is_contour());
 
             if let Some(last) = level.len().checked_sub(1) {
                 let longest = longest(&level);
                 level.swap(longest, last);
             }
 
-            add(&[number], &mut is_used, &mut order);
+            add(&outer, &mut is_used, &mut order);
             add(&level, &mut is_used, &mut order);
 
             for inset in 2.. {
@@ -326,7 +387,11 @@ impl Layer<'_> {
             walls.push(wall);
 
             // Around a hole with a single wall.
-            if !is_outline && is_pair && self.params.sequence != WallSequence::OuterInner {
+            if !is_outline
+                && is_pair
+                && self.params.sequence != WallSequence::OuterInner
+                && !self.is_first_from_outside()
+            {
                 walls.reverse();
             }
         }
@@ -411,9 +476,7 @@ impl Layer<'_> {
         for width in widths {
             let same: Vec<&[Point]> =
                 paths.iter().filter(|path| path.flow.width() == width).map(|path| &path.points[..]).collect();
-            let bounds = Bounds::of(same.iter().copied().flatten().copied()).unwrap_or_default();
-
-            if self.reaches_beyond(&same, bounds, width.into(), threshold)? {
+            if self.reaches_beyond(&same, bounds_of(&same), width.into(), threshold)? {
                 return Ok(true);
             }
         }
@@ -584,37 +647,6 @@ fn open_end(paths: &[WallPath]) -> Option<Point> {
     ends.iter().find(|point| !known[point].1).or(ends.last()).copied()
 }
 
-/// The least distance between two lines.
-fn distance_between(a: &Line, b: &Line) -> f64 {
-    let least = |sides: &Line, points: &Line| {
-        let sides = sides.junctions.windows(2);
-        let points = &points.junctions;
-        sides
-            .flat_map(|side| {
-                points.iter().map(move |point| squared_distance(point.point, side[0].point, side[1].point))
-            })
-            .fold(f64::INFINITY, f64::min)
-    };
-
-    least(a, b).min(least(b, a)).sqrt()
-}
-
-/// From a point to the line between `a` and `b`, with the closest place in whole units.
-fn squared_distance(point: Point, a: Point, b: Point) -> f64 {
-    let (along, from_a) = (minus(b, a), minus(point, a));
-    let squared = dot(along, along) as f64;
-
-    if squared == 0.0 {
-        return dot(from_a, from_a) as f64;
-    }
-
-    let share = (dot(from_a, along) as f64 / squared).clamp(0.0, 1.0);
-    let between = |from: i64, along: i64| (from as f64 + share * along as f64).round() as i64;
-    let left = minus(point, Point::new(between(a.x, along.x), between(a.y, along.y)));
-
-    dot(left, left) as f64
-}
-
 fn rearranged(lines: Vec<Line>, order: &[usize]) -> Vec<Line> {
     let mut lines: Vec<_> = lines.into_iter().map(Some).collect();
     order.iter().filter_map(|&index| lines[index].take()).collect()
@@ -651,4 +683,28 @@ fn sandwiched(lines: Vec<Line>) -> Vec<Line> {
     }
 
     rearranged(lines, &order)
+}
+
+/// Around the paths, as OrcaSlicer has it: one that is exactly upright or level has no area, and does not count beside
+/// others.
+fn bounds_of(paths: &[&[Point]]) -> Bounds {
+    let each = || paths.iter().filter_map(|path| Bounds::of(path.iter().copied()));
+    let has_area = |bounds: &Bounds| bounds.min.x < bounds.max.x && bounds.min.y < bounds.max.y;
+
+    each().filter(has_area).reduce(Bounds::merged).or_else(|| each().next()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upright_paths_do_not_count_for_the_bounds_of_several() {
+        let slanted = [Point::new(0, 0), Point::new(10, 5)];
+        let upright = [Point::new(10, 5), Point::new(10, 90)];
+
+        assert_eq!(bounds_of(&[&slanted, &upright]), Bounds { min: slanted[0], max: slanted[1] });
+        assert_eq!(bounds_of(&[&upright, &slanted]), Bounds { min: slanted[0], max: slanted[1] });
+        assert_eq!(bounds_of(&[&upright]), Bounds { min: upright[0], max: upright[1] });
+    }
 }

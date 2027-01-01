@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Fill/Fill.cpp and Fill/FillBase.cpp (fill_surface_extrusion).
+// Ported from OrcaSlicer 2.5.5: Fill/Fill.cpp and Fill/FillBase.cpp (fill_surface_extrusion).
 
 //! Draws the lines in the areas of a layer.
 
@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use crabslicer_clipper::{ClipError, Corner, offset_polygons_to_regions};
 use crabslicer_geometry::{Point, Polygon, Region};
 
+use super::close_ends::join_close_ends;
 use super::patterns::{Filled, Filling};
 use super::{InfillParams, LineKind, Pattern};
 use crate::solid::{FillArea, FillKind};
@@ -216,15 +217,16 @@ fn fill_layer(areas: &[FillArea], layer: usize, params: &InfillParams) -> Result
 
             let is_sparse = style.kind == FillKind::Sparse;
             let flow = if is_sparse { style.flow } else { style.flow.with_spacing(spacing as f32)? };
+            let is_reversible = style.pattern != Pattern::Grid;
+            let keeps_order = matches!(style.pattern, Pattern::Monotonic | Pattern::MonotonicLine);
+
+            if is_sparse && !keeps_order {
+                paths = join_close_ends(paths, params.scale.scaled(2.0 * spacing), is_reversible, params.scale);
+            }
+
             paths.retain(|path| path.len() > 1);
 
-            infill.push(Infill {
-                kind: style.kind,
-                flow,
-                paths,
-                is_reversible: style.pattern != Pattern::Grid,
-                keeps_order: matches!(style.pattern, Pattern::Monotonic | Pattern::MonotonicLine),
-            });
+            infill.push(Infill { kind: style.kind, flow, paths, is_reversible, keeps_order });
         }
     }
 

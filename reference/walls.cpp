@@ -125,6 +125,7 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
     object.brim_type.value                       = btOuterOnly;
     object.brim_width.value                      = number() != 0 ? 5 : 0;
     vase_bottom_layers                           = int(number());
+    print_config.spiral_mode.value               = vase_bottom_layers >= 0;
 
     object.wall_generator.value = number() != 0 ? PerimeterGeneratorType::Arachne : PerimeterGeneratorType::Classic;
     for (auto *percent : { &object.wall_transition_length, &object.wall_transition_filter_deviation, &object.min_bead_width,
@@ -159,11 +160,16 @@ void print_walls(const std::vector<ExPolygons> &layers, const std::vector<double
                                      settings.vase_bottom_layers >= 0 && i >= size_t(settings.vase_bottom_layers), 0.,
                                      &walls, &gap_lines, &infill, &inner);
         generator.layer_id           = int(i);
-        generator.lower_slices       = i == 0 ? nullptr : &layers[i - 1];
         generator.upper_slices       = i + 1 == layers.size() ? nullptr : &layers[i + 1];
         generator.ext_perimeter_flow = line(1);
         generator.overhang_flow      = values[4] != 0 ? Flow::bridging_flow(float(values[3]), float(settings.nozzle)) : line(3);
         generator.solid_infill_flow  = line(5);
+        // As LayerRegion::make_perimeters() has it.
+        ExPolygons below;
+        if (i > 0) {
+            below                  = generator.printable_slices(layers[i - 1]);
+            generator.lower_slices = &below;
+        }
         bool is_vase = settings.vase_bottom_layers >= 0 && i >= size_t(settings.vase_bottom_layers);
         if (settings.object.wall_generator.value == PerimeterGeneratorType::Arachne && !is_vase)
             generator.process_arachne();

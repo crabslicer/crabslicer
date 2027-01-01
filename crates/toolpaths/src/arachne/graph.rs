@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Arachne/SkeletalTrapezoidationGraph.cpp and the classes of its nodes and edges.
+// Ported from OrcaSlicer 2.5.5: Arachne/SkeletalTrapezoidationGraph.cpp and the classes of its nodes and edges.
 
 //! The skeleton of outlines: what is as far from two of their sides, and ribs from there to the sides. Between two ribs
 //! next to each other, a side and a piece of the skeleton lies a quad; its edges are linked, from rib to rib.

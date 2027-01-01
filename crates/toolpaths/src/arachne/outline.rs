@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Arachne/WallToolPaths.cpp, Arachne/utils/SquareGrid.cpp and linearAlg2D.hpp.
+// Ported from OrcaSlicer 2.5.5: Arachne/WallToolPaths.cpp, Arachne/utils/SquareGrid.cpp and linearAlg2D.hpp.
 
 //! Makes outlines simple enough for their skeleton: with no very short sides, and with no side too close to another.
 
@@ -7,14 +7,12 @@ use std::collections::HashMap;
 use std::f32::consts::PI as HALF_TURN;
 use std::f64::consts::PI;
 
-use crabslicer_geometry::{Point, Polygon, math};
+use crabslicer_geometry::{Point, Polygon, math, signed_area};
 
 use super::plane::{closest_between, closest_on_endless, cross, crossing, divided, dot, length, minus};
 
-/// Takes out points that are not missed: those less than `deviation` from where the outline goes without them.
-pub fn simplify(outlines: &mut Vec<Polygon>, resolution: i64, deviation: i64, half_hundredth: i64) {
-    let limits = Limits { shortest: resolution * resolution, deviation: deviation * deviation, half_hundredth };
-
+/// Takes out points that are not missed: those so close to where the outline goes without them that `limits` allows it.
+pub fn simplify(outlines: &mut Vec<Polygon>, limits: Limits) {
     for outline in outlines.iter_mut() {
         simplify_outline(&mut outline.points, limits);
     }
@@ -22,12 +20,16 @@ pub fn simplify(outlines: &mut Vec<Polygon>, resolution: i64, deviation: i64, ha
     outlines.retain(|outline| outline.points.len() >= 3);
 }
 
-/// Squared, all but 0.005 mm.
+/// The first two are squared.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub shortest: i64,
     pub deviation: i64,
+    /// Points closer to the last one than this are left out: 0.005 mm.
     pub half_hundredth: i64,
+    /// Points closer to the line past them than this are left out. No more than what rounding does, as more would make
+    /// arcs of many points into corners.
+    pub straight: i64,
 }
 
 impl Limits {
@@ -38,8 +40,8 @@ impl Limits {
 
     /// Whether `point` is as good as on the line from `previous` to `next`.
     pub fn is_straight(&self, height: i64, previous: Point, point: Point, next: Point) -> bool {
-        height <= self.half_hundredth * self.half_hundredth
-            && closest_on_endless(point, previous, next).1.sqrt() <= self.half_hundredth as f64
+        height <= self.straight * self.straight
+            && closest_on_endless(point, previous, next).1.sqrt() <= self.straight as f64
     }
 }
 
@@ -99,8 +101,8 @@ fn simplify_outline(points: &mut Vec<Point>, limits: Limits) {
             // A short side before a long one goes, and the sides beside it are made longer.
             let corner = crossing(before, previous, current, next).filter(|&corner| {
                 closest_on_endless(corner, previous, current).1 <= limits.deviation as f64
-                    && squared(minus(corner, previous)) <= limits.shortest
-                    && squared(minus(corner, next)) <= limits.shortest
+                    && corner.distance_squared(previous) <= limits.shortest as f64
+                    && corner.distance_squared(next) <= limits.shortest as f64
             });
 
             if let Some(corner) = corner {
@@ -354,7 +356,7 @@ pub fn remove_small(outlines: &mut Vec<Polygon>, least: f64) {
     let (mut small_holes, mut index, mut count) = (Vec::new(), 0, outlines.len());
 
     while index < count {
-        let area = area_of(&outlines[index].points);
+        let area = signed_area(&outlines[index].points);
 
         if area.abs() < least {
             if area >= 0.0 {
@@ -373,21 +375,4 @@ pub fn remove_small(outlines: &mut Vec<Polygon>, least: f64) {
     let removed = &outlines[count..];
     let lost = small_holes.iter().filter(|&&hole| removed.iter().any(|outline| outline.contains(hole))).count();
     outlines.truncate(count.saturating_sub(lost));
-}
-
-/// As Clipper has it. Negative for holes.
-fn area_of(points: &[Point]) -> f64 {
-    if points.len() < 3 {
-        return 0.0;
-    }
-
-    let mut last = points[points.len() - 1];
-    let mut sum = 0.0;
-
-    for &point in points {
-        sum += (last.x as f64 + point.x as f64) * (last.y as f64 - point.y as f64);
-        last = point;
-    }
-
-    -sum * 0.5
 }

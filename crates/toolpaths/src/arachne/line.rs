@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Arachne/utils/ExtrusionLine.cpp, Arachne/utils/PolylineStitcher.hpp and
+// Ported from OrcaSlicer 2.5.5: Arachne/utils/ExtrusionLine.cpp, Arachne/utils/PolylineStitcher.hpp and
 // Arachne/WallToolPaths.cpp.
 
 //! Lines whose width varies: made of their pieces, and without points that are not missed.

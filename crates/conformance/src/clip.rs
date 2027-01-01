@@ -177,7 +177,7 @@ impl Random {
         let grid = match kind {
             // Further out, OrcaSlicer's numbers overflow when it looks for what lies in what.
             8 => grid.min(1_000_000_000),
-            9 => grid.clamp(1000, 100_000_000_000),
+            9 => grid.clamp(1000, 1_000_000_000),
             // Of a size that can be printed.
             10 => [2_000_000, 10_000_000, 50_000_000][self.below(3) as usize],
             _ => grid,
@@ -273,11 +273,7 @@ fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     if let Some(params) = &case.walls {
         let layers = make_walls(&[outer.clone(), middle, outer], params, &|| false)?;
 
-        let named = |(index, layer)| {
-            named_walls(layer, params.variable_width.is_none() || params.vase_bottom_layers.is_some_and(|b| index >= b))
-        };
-
-        return Ok(layers.into_iter().enumerate().flat_map(named).collect());
+        return Ok(layers.into_iter().flat_map(named_walls).collect());
     }
 
     let params = SurfaceParams {

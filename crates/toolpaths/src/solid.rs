@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PrintObject.cpp (discover_vertical_shells) and LayerRegion.cpp (prepare_fill_surfaces,
+// Ported from OrcaSlicer 2.5.5: PrintObject.cpp (discover_vertical_shells) and LayerRegion.cpp (prepare_fill_surfaces,
 // process_external_surfaces).
 
 //! Tells which parts of a layer's inside are filled solid, which sparsely, and which are bridges.
@@ -7,8 +7,8 @@
 use std::f64::consts::PI;
 
 use crabslicer_clipper::{
-    ClipError, Corner, FillRule, Operation, clip, clip_to_regions, cut_paths, offset, offset_polygons,
-    offset_polygons_to_regions, offset_to_regions, offset_twice, unite,
+    ClipError, Corner, FillRule, Operation, clip, clip_by_piece, clip_to_regions, cut_paths, offset, offset_polygons,
+    offset_polygons_to_regions, offset_to_regions, offset_twice, trim_to_bounds, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, math};
 use crabslicer_slicing::{Surface, SurfaceKind};
@@ -76,12 +76,14 @@ pub(crate) fn inside_walls(
 ) -> Result<Vec<FillArea>, ClipError> {
     let is_full = (params.sparse_density - 100.0).abs() < EPSILON;
     let has_top = params.is_vase || params.top_layers > 0;
+    let infill: Vec<Polygon> = polygons(infill).cloned().collect();
+    let near = params.scale.scaled(EPSILON) as i64;
     let mut areas = Vec::new();
 
     for kind in [SurfaceKind::Top, SurfaceKind::Bottom, SurfaceKind::Bridge, SurfaceKind::Internal] {
-        let parts =
-            surfaces.iter().filter(|surface| surface.kind == kind).flat_map(|surface| surface.region.polygons());
-        let inside = clip_to_regions(Operation::Intersection, parts, polygons(infill), FillRule::NonZero)?;
+        let parts: Vec<Region> =
+            surfaces.iter().filter(|surface| surface.kind == kind).map(|surface| surface.region.clone()).collect();
+        let inside = clip_by_piece(Operation::Intersection, &parts, &infill, 0.0, near)?;
 
         let kind = match kind {
             SurfaceKind::Top if has_top => FillKind::Top,
@@ -115,7 +117,7 @@ impl Exposed {
         let growth = params.spacing(LineKind::Solid, layer) as f32 * 0.05;
         let grown = |is_wanted: fn(SurfaceKind) -> bool| {
             let regions = surfaces.iter().filter(|surface| is_wanted(surface.kind)).map(|surface| &surface.region);
-            offset(&regions.cloned().collect::<Vec<Region>>(), growth, Corner::default())
+            united(&offset(&regions.cloned().collect::<Vec<Region>>(), growth, Corner::default())?)
         };
 
         Ok(Self {
@@ -241,7 +243,9 @@ pub(crate) fn add_shells(
     }
 
     let new_solid = clip_to_regions(Operation::Intersection, &inside, polygons(&solid), FillRule::NonZero)?;
-    let sparse = subtract(&polygons_of(areas, |kind| kind == FillKind::Sparse), polygons(&solid))?;
+    let solid: Vec<Polygon> = polygons(&solid).cloned().collect();
+    let sparse = regions_of(areas, |kind| kind == FillKind::Sparse);
+    let sparse = clip_by_piece(Operation::Difference, &sparse, &solid, 0.0, params.scale.scaled(EPSILON) as i64)?;
 
     areas.retain(|area| !is_inside(area.kind));
     add_all(areas, FillKind::Sparse, sparse);
@@ -271,7 +275,11 @@ fn without_narrow_parts(
         other.and_then(|other| layers.get(other)).map_or_else(Vec::new, |layer| polygons(layer).cloned().collect())
     };
     let covered = intersection(&beside(layer.checked_sub(1)), &beside(Some(layer + 1)))?;
-    let inside = closed(inside, params.scale.scaled(EPSILON) as f32)?;
+    let gap = params.scale.scaled(EPSILON);
+    let inside = closed(inside, gap as f32)?;
+    let bounds_of = |polygons: &[Polygon]| Bounds::of_polygons(polygons).unwrap_or_default();
+    let inside: Vec<(Bounds, Polygon)> =
+        inside.into_iter().map(|part| (bounds_of(std::slice::from_ref(&part)), part)).collect();
 
     // A tiny part may go, unless it touches the walls: whatever is not solid there would be left empty.
     let least = |length: f64| f64::from(spacing * (params.scale.scaled(length) as i64) as f32);
@@ -279,9 +287,21 @@ fn without_narrow_parts(
         let own: Vec<Polygon> = region.polygons().cloned().collect();
         let area = region.area();
 
-        let is_small = area < least(1.5) || (area < least(8.0) && difference(&own, &covered)?.is_empty());
+        let is_covered = || -> Result<bool, ClipError> {
+            let near = trim_to_bounds(&covered, bounds_of(&own).grown(gap as i64));
+            Ok(difference(&own, &near)?.is_empty())
+        };
 
-        Ok(is_small && difference(&inside, &offset_polygons(&own, spacing, Corner::default())?)?.len() >= inside.len())
+        if area >= least(1.5) && !(area < least(8.0) && is_covered()?) {
+            return Ok(false);
+        }
+
+        let grown = offset_polygons(&own, spacing, Corner::default())?;
+        let bounds = bounds_of(&grown);
+        let near: Vec<Polygon> =
+            inside.iter().filter(|(own, _)| own.overlaps(bounds)).map(|(_, part)| part.clone()).collect();
+
+        Ok(difference(&near, &grown)?.len() >= near.len())
     };
 
     let mut kept = Vec::new();

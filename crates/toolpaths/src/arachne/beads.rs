@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Arachne/SkeletalTrapezoidation.cpp (generateSegments and what it calls).
+// Ported from OrcaSlicer 2.5.5: Arachne/SkeletalTrapezoidation.cpp (generateSegments and what it calls).
 
 //! From how many lines lie where on the skeleton to the lines themselves.
 
@@ -378,7 +378,8 @@ impl Beads<'_> {
                 return;
             }
 
-            if !is_end_crossing && is_next(&to) {
+            // Turning a line of two sides would join two outlines into one that cannot be closed.
+            if is_odd && !is_end_crossing && is_next(&to) {
                 line.junctions.push(from);
                 return;
             }

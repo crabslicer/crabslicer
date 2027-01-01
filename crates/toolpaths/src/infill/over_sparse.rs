@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PrintObject.cpp (bridge_over_infill).
+// Ported from OrcaSlicer 2.5.5: PrintObject.cpp (bridge_over_infill).
 
 //! Turns solid areas that would lie on nothing but sparse infill into bridges.
 //!
@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use crabslicer_clipper::{
     ClipError, Corner, FillRule, Operation, clip, clip_to_regions, cut_paths, offset_polygons,
-    offset_polygons_to_regions, offset_to_regions, offset_twice, unite,
+    offset_polygons_to_regions, offset_to_regions, offset_twice, trim_to_bounds, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, math, signed_area};
 
@@ -132,8 +132,15 @@ impl Layers<'_> {
         let inside: Vec<Polygon> = polygons(&self.walls[below].infill).cloned().collect();
         let inside = closed(&inside, self.params.scale.scaled(EPSILON) as f32)?;
         let held = polygons_of(&self.areas[below], |kind| kind != FillKind::Sparse || is_full);
-        let held = grown(&grown(&held, -spacing)?, 4.0 * spacing)?;
-        let floating = difference(&grown(&inside, -3.0 * spacing)?, &held)?;
+        let held = grown(&held, -spacing)?;
+        let inside = grown(&inside, -3.0 * spacing)?;
+        let reach = (4.0 * spacing) as f32;
+
+        if self.areas[below].iter().all(|area| self.is_dense(area.kind)) && is_covered(&inside, &held, reach)? {
+            return Ok(Vec::new());
+        }
+
+        let floating = difference(&inside, &offset_polygons(&held, reach, Corner::default())?)?;
 
         let mut candidates = Vec::new();
 
@@ -160,6 +167,21 @@ impl Layers<'_> {
         }
 
         Ok(candidates)
+    }
+
+    /// Whether nothing is left open where something of a kind is printed.
+    fn is_dense(&self, kind: FillKind) -> bool {
+        let params = self.params;
+
+        100.0
+            == match kind {
+                FillKind::Top => params.top_density,
+                FillKind::Bottom => params.bottom_density,
+                FillKind::Bridge => params.bridge_density,
+                FillKind::Sparse => params.sparse_density,
+                // Over sparse infill, a solid area becomes a bridge.
+                FillKind::Solid | FillKind::InternalBridge => params.bridge_density.min(params.internal_bridge_density),
+            }
     }
 
     /// Puts together layers so close that a bridge in one could be in the way of a bridge in the next.
@@ -245,11 +267,16 @@ impl Layers<'_> {
         let mut bridges: Vec<Candidate> = Vec::new();
 
         for candidate in in_neighbour_order(&job.candidates) {
+            let whole = grown(&candidate.area, spacing)?;
+            let near = trim_to_bounds(&deep, bounds_of(&whole).grown(gap as i64));
             let mut parts = Vec::new();
 
-            for part in intersection(&grown(&candidate.area, spacing)?, &deep)? {
-                if !intersection(std::slice::from_ref(&part), &deep_inside)?.is_empty() {
-                    parts.push(part);
+            for part in clip_to_regions(Operation::Intersection, &whole, &near, FillRule::NonZero)? {
+                let part: Vec<Polygon> = part.polygons().cloned().collect();
+                let near = trim_to_bounds(&deep_inside, bounds_of(&part).grown(gap as i64));
+
+                if !intersection(&part, &near)?.is_empty() {
+                    parts.extend(part);
                 }
             }
 
@@ -259,8 +286,9 @@ impl Layers<'_> {
 
             let limits = united(&[&parts[..], &room].concat())?;
 
-            // OrcaSlicer forgets to turn the second distance into units, so it is next to nothing.
-            let edges = [grown(&inside, 1.3 * spacing)?, grown(&limits, 0.3 * f64::from(self.thread.spacing()))?];
+            let beside =
+                |polygons: &[Polygon], share: f32| offset_polygons(polygons, share * spacing as f32, Corner::default());
+            let edges = [beside(&inside, 1.3)?, beside(&limits, 0.3)?];
             let mut supports: Vec<Path> = edges.iter().flatten().map(open).collect();
             let mut angle = angle_across(&parts, if anchors.is_empty() { &supports } else { &anchors }, params.scale);
             supports.extend(anchors.iter().cloned());
@@ -280,10 +308,23 @@ impl Layers<'_> {
             }
 
             let area = grown(&grown(&area, -spacing * 0.75)?, spacing * 0.75)?;
-            let area = intersection(&closed(&area, spacing as f32)?, &limits)?;
-            let area = difference(&intersection(&area, &inside)?, &tops)?;
+            let mut area = closed(&area, spacing as f32)?;
 
-            room = difference(&room, &area)?;
+            if !area.is_empty() {
+                let bounds = bounds_of(&area).grown(gap as i64);
+                area = intersection(&area, &trim_to_bounds(&limits, bounds))?;
+                area = intersection(&area, &trim_to_bounds(&inside, bounds))?;
+                area = difference(&area, &trim_to_bounds(&tops, bounds))?;
+            }
+
+            if !area.is_empty() {
+                let bounds = bounds_of(&area).grown(gap as i64);
+                let (near, mut rest): (Vec<Polygon>, Vec<Polygon>) =
+                    room.into_iter().partition(|polygon| bounds_of(std::slice::from_ref(polygon)).overlaps(bounds));
+                rest.append(&mut difference(&near, &area)?);
+                room = rest;
+            }
+
             bridges.push(Candidate { area, angle });
         }
 
@@ -381,6 +422,32 @@ impl Layers<'_> {
 
 fn grown(polygons: &[Polygon], by: f64) -> Result<Vec<Polygon>, ClipError> {
     offset_polygons(polygons, by as f32, Corner::default())
+}
+
+/// Whether `cover`, grown by `reach`, certainly covers `polygons`. That is found out with fewer points and less growth,
+/// which is quick, so that it may miss some that are only just covered.
+fn is_covered(polygons: &[Polygon], cover: &[Polygon], reach: f32) -> Result<bool, ClipError> {
+    let mut coarse = Vec::new();
+
+    for polygon in cover {
+        let simplified = polygon.simplified(f64::from(reach) / 8.0);
+        let is_outline = signed_area(&simplified.points) > 0.0;
+        let mut parts = united(&[simplified])?;
+
+        if !is_outline {
+            parts.iter_mut().for_each(|part| part.points.reverse());
+        }
+
+        if !parts.is_empty() && (area(&parts) > 0.0) != polygon.is_counter_clockwise() {
+            coarse.push(polygon.clone());
+        } else {
+            coarse.append(&mut parts);
+        }
+    }
+
+    let corner = Corner::Round(0.01 * f64::from(reach));
+
+    Ok(difference(polygons, &offset_polygons(&coarse, 0.7 * reach, corner)?)?.is_empty())
 }
 
 fn area(polygons: &[Polygon]) -> f64 {

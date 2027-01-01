@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Geometry/Voronoi.cpp and Geometry/VoronoiUtils.cpp.
+// Ported from OrcaSlicer 2.5.5: Geometry/Voronoi.cpp and Geometry/VoronoiUtils.cpp.
 
 //! The Voronoi diagram of outlines, checked and mended, and the part of each of its cells that lies inside them.
 

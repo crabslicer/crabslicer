@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: ShortestPath.cpp (chain_segments_greedy and its kin) and
+// Ported from OrcaSlicer 2.5.5: ShortestPath.cpp (chain_segments_greedy and its kin, chain_segments_exact) and
 // MutablePriorityQueue.hpp.
 
 //! In which order to print things, so that the printer travels little between them.
 
 use crabslicer_geometry::{Point, PointTree};
 
-/// Joins the closest free ends first, until all are in one row. Not always the shortest way, but a good one.
+/// So many items are put in the best order of all. For more, that would take too long.
+const MOST_IN_BEST_ORDER: usize = 4;
+
+/// Joins the closest free ends first, until all are in one row. Not always the shortest way, but a good one. For a few
+/// items it is the shortest.
 ///
-/// Gives each item's number, and whether to print it from its last point to its first. The row starts at the end
-/// closest to `start`, if there is one.
+/// Gives each item's number, and whether to print it from its last point to its first. If there is a `start`, the row
+/// starts at the end closest to it, or for a few items where the whole way from it is shortest.
 pub fn order_by_distance(items: &[(Point, Point)], start: Option<Point>) -> Vec<(usize, bool)> {
     if items.len() < 2 {
         let is_reversed = |&(first, last): &(Point, Point)| {
@@ -17,6 +21,10 @@ pub fn order_by_distance(items: &[(Point, Point)], start: Option<Point>) -> Vec<
         };
 
         return items.iter().map(|item| (0, is_reversed(item))).collect();
+    }
+
+    if items.len() <= MOST_IN_BEST_ORDER {
+        return best_order(items, start, |_| true);
     }
 
     let chains = Chains::new(items);
@@ -37,6 +45,10 @@ pub fn order_with_directions(
         order.iter_mut().for_each(|(item, is_reversed)| *is_reversed &= is_reversible(*item));
 
         return order;
+    }
+
+    if items.len() <= MOST_IN_BEST_ORDER {
+        return best_order(items, Some(start), is_reversible);
     }
 
     // An item is entered at its first point, or at its last when it may be reversed.
@@ -63,6 +75,73 @@ pub fn order_with_directions(
         Some((entry / 2, entry % 2 == 1))
     })
     .collect()
+}
+
+/// The shortest way through all items, found by lengthening the shortest ways through fewer of them.
+fn best_order(
+    items: &[(Point, Point)],
+    start: Option<Point>,
+    is_reversible: impl Fn(usize) -> bool,
+) -> Vec<(usize, bool)> {
+    #[derive(Clone, Copy)]
+    struct Way {
+        length: f64,
+        before: Option<usize>,
+    }
+
+    let count = items.len();
+    let turns = |item: usize| 0..=usize::from(is_reversible(item));
+    let ends = |item: usize, turn: usize| if turn == 0 { items[item] } else { (items[item].1, items[item].0) };
+    let between = |a: Point, b: Point| a.distance_squared(b).sqrt();
+    // A way is known by the set of its items, its last one, and whether that is turned.
+    let way = |set: usize, item: usize, turn: usize| (set * count + item) * 2 + turn;
+
+    let mut ways = vec![Way { length: f64::MAX, before: None }; way(1 << count, 0, 0)];
+
+    for item in 0..count {
+        for turn in turns(item) {
+            ways[way(1 << item, item, turn)].length = start.map_or(0.0, |start| between(ends(item, turn).0, start));
+        }
+    }
+
+    for set in 1..1 << count {
+        for last in way(set, 0, 0)..way(set + 1, 0, 0) {
+            let length = ways[last].length;
+
+            if length == f64::MAX {
+                continue;
+            }
+
+            let end = ends(last / 2 % count, last % 2).1;
+
+            for item in (0..count).filter(|item| set >> item & 1 == 0) {
+                for turn in turns(item) {
+                    let length = length + between(ends(item, turn).0, end);
+                    let next = &mut ways[way(set | 1 << item, item, turn)];
+
+                    if length < next.length {
+                        *next = Way { length, before: Some(last) };
+                    }
+                }
+            }
+        }
+    }
+
+    let all = way((1 << count) - 1, 0, 0);
+    let mut best = all;
+
+    for last in all..ways.len() {
+        if ways[last].length < ways[best].length {
+            best = last;
+        }
+    }
+
+    let mut order: Vec<_> = std::iter::successors(Some(best), |&last| ways[last].before)
+        .map(|last| (last / 2 % count, last % 2 == 1))
+        .collect();
+    order.reverse();
+
+    order
 }
 
 /// Item `n` has the ends `2n` and `2n + 1`.

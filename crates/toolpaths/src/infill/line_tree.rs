@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: AABBTreeLines.hpp, AABBTreeIndirect.hpp and Line.hpp.
+// Ported from OrcaSlicer 2.5.5: AABBTreeLines.hpp, AABBTreeIndirect.hpp and Line.hpp.
 
 //! Finds the lines that are near a point or that cross another line, without looking at all of them.
 

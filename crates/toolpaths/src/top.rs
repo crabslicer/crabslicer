@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PerimeterGenerator.cpp (split_top_surfaces).
+// Ported from OrcaSlicer 2.5.5: PerimeterGenerator.cpp (split_top_surfaces).
 
 //! Leaves the parts seen from the top to infill, so that they have only one wall.
 

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Fill/FillBase.cpp (connect_infill), Geometry.hpp, Geometry/Circle.hpp and Line.hpp.
+// Ported from OrcaSlicer 2.5.5: Fill/FillBase.cpp (connect_infill), Geometry.hpp, Geometry/Circle.hpp and Line.hpp.
 
 //! Joins sparse lines along the contours around them, or gives them a short piece of the contour to hold on to.
 
 use crabslicer_geometry::{Bounds, Point, Polygon, Scale};
 
 use super::edge_grid::EdgeGrid;
+use super::groups::Groups;
 use super::lines::Path;
 use crate::solid::EPSILON;
 
@@ -19,6 +20,18 @@ pub(super) struct Joining {
     pub anchor: f64,
     pub longest_anchor: f64,
     pub scale: Scale,
+}
+
+impl Joining {
+    /// How much of a contour may be between two ends that are joined along it. Where the anchors of both would meet,
+    /// they are joined as well: that takes about as much.
+    fn reach(&self) -> f64 {
+        if self.anchor > self.scale.scaled(EPSILON) {
+            self.longest_anchor.max(2.0 * (self.anchor + 0.5 * self.spacing))
+        } else {
+            self.longest_anchor
+        }
+    }
 }
 
 /// The lines end on the contours, or are left as they are. `bounds` is around all of it.
@@ -45,6 +58,8 @@ struct End {
     free_before: f64,
     free_after: f64,
     is_used: bool,
+    /// Whether the line goes on from here to another.
+    is_joined: bool,
     /// Whether some of the contour up to the next end is taken.
     is_cut_before: bool,
     is_cut_after: bool,
@@ -250,6 +265,7 @@ impl<'a> Graph<'a> {
                 free_before: distance(before, index),
                 free_after: distance(index, after),
                 is_used: false,
+                is_joined: false,
                 is_cut_before: false,
                 is_cut_after: false,
             });
@@ -381,7 +397,7 @@ impl<'a> Graph<'a> {
             .collect();
         arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        for (length, start) in arcs {
+        for (length, start) in self.best_order(arcs) {
             let end = self.end(start).after;
 
             if self.end(start).is_used || self.end(end).is_used {
@@ -394,13 +410,130 @@ impl<'a> Graph<'a> {
                 continue;
             }
 
-            if length < self.joining.longest_anchor {
+            if length < self.joining.reach() {
                 self.join(start, end, (first, second), false);
             } else if self.joining.anchor > self.nothing {
                 self.hold_on(first, start, end, false);
                 self.hold_on(second, end, start, true);
             }
         }
+    }
+
+    /// Arcs of about the same length along a contour pair up the ends in one of two ways, depending on where one starts.
+    /// This gives the order that joins the most lines: the given one, or one way or the other along the contours.
+    fn best_order(&self, arcs: Vec<Arc>) -> Vec<Arc> {
+        let step = 0.5 * self.joining.spacing;
+        let key = |&(length, end): &Arc| ((length / step).round() as i64, self.end(end).contour);
+        let place = |&(_, end): &Arc| self.end(end).place;
+
+        let mut along = arcs.clone();
+        along.sort_by(|a, b| key(a).cmp(&key(b)).then(place(a).total_cmp(&place(b))));
+        let mut back = arcs.clone();
+        back.sort_by(|a, b| key(a).cmp(&key(b)).then(place(b).total_cmp(&place(a))));
+
+        let mut best = (self.count_joins(&arcs), arcs);
+
+        for order in [along, back] {
+            let count = self.count_joins(&order);
+
+            if count > best.0 {
+                best = (count, order);
+            }
+        }
+
+        best.1
+    }
+
+    /// How many lines would be joined if the arcs were taken in this order.
+    fn count_joins(&self, arcs: &[Arc]) -> usize {
+        let reach = self.joining.reach();
+        let has_anchors = self.joining.anchor > self.nothing;
+        let mut is_used: Vec<bool> = self.ends.iter().map(|end| end.is_none_or(|end| end.is_used)).collect();
+        let mut groups = Groups::new(self.lines.len());
+        let mut count = 0;
+
+        for &(length, start) in arcs {
+            let end = self.end(start).after;
+
+            if is_used[start] || is_used[end] || groups.are_same(start / 2, end / 2) {
+                continue;
+            }
+
+            if length < reach {
+                groups.unite(start / 2, end / 2);
+                count += 1;
+            } else if !has_anchors {
+                continue;
+            }
+
+            (is_used[start], is_used[end]) = (true, true);
+        }
+
+        // Then the ends that are left.
+        for index in 0..is_used.len() {
+            if is_used[index] {
+                continue;
+            }
+
+            let End { before, after, is_cut_before, is_cut_after, .. } = *self.end(index);
+            let is_open = |other: usize, is_cut: bool| other != index && !is_used[other] && !is_cut;
+            let to_before = if is_open(before, is_cut_before || self.end(before).is_cut_after) {
+                self.length_to(before, index)
+            } else {
+                f64::MAX
+            };
+            let to_after = if is_open(after, is_cut_after || self.end(after).is_cut_before) {
+                self.length_to(index, after)
+            } else {
+                f64::MAX
+            };
+
+            is_used[index] = has_anchors;
+
+            for length in [to_before.min(to_after), to_before.max(to_after)] {
+                if length > reach {
+                    break;
+                }
+
+                let other = if length == to_before { before } else { after };
+
+                if !groups.are_same(index / 2, other / 2) {
+                    groups.unite(index / 2, other / 2);
+                    (is_used[index], is_used[other]) = (true, true);
+                    count += 1;
+                    break;
+                }
+            }
+        }
+
+        count
+    }
+
+    /// How far it is along the contour to the nearest end of another line that is not joined, if that is not many ends
+    /// away.
+    fn length_to_loose(&self, start: usize, line: usize, is_back: bool) -> f64 {
+        const MOST_ENDS: usize = 64;
+
+        let mut length = 0.0;
+        let mut index = start;
+
+        for _ in 0..MOST_ENDS {
+            let other = if is_back { self.end(index).before } else { self.end(index).after };
+
+            if other == start {
+                break;
+            }
+
+            length += if is_back { self.length_to(other, index) } else { self.length_to(index, other) };
+
+            if !self.end(other).is_joined && self.line_of(other) != line {
+                return length;
+            }
+
+            index = other;
+        }
+
+        f64::MAX
     }
 
     /// Joins what is still loose, or else gives it something to hold on to.
@@ -417,7 +550,7 @@ impl<'a> Graph<'a> {
             let mut is_joined = false;
 
             for length in [to_before.min(to_after), to_before.max(to_after)] {
-                if length == f64::MAX || length > self.joining.longest_anchor {
+                if length == f64::MAX || length > self.joining.reach() {
                     break;
                 }
 
@@ -434,8 +567,22 @@ impl<'a> Graph<'a> {
 
             let End { free_before, free_after, .. } = *self.end(index);
 
-            if !is_joined && self.joining.anchor > self.nothing && free_before.max(free_after) > self.nothing {
-                let is_back = free_before > free_after;
+            if is_joined || self.joining.anchor <= self.nothing {
+                continue;
+            }
+
+            // Towards the nearest loose end, where the next line is likely to start.
+            let to_before = self.length_to_loose(index, line, true);
+            let to_after = self.length_to_loose(index, line, false);
+            let is_back = if to_before < to_after && free_before > self.nothing {
+                true
+            } else if to_after < to_before && free_after > self.nothing {
+                false
+            } else {
+                free_before > free_after
+            };
+
+            if (if is_back { free_before } else { free_after }) > self.nothing {
                 self.hold_on(line, index, if is_back { before } else { after }, is_back);
             }
         }
@@ -478,6 +625,8 @@ impl<'a> Graph<'a> {
 
         self.end_mut(low).use_after();
         self.end_mut(high).use_before();
+        self.end_mut(low).is_joined = true;
+        self.end_mut(high).is_joined = true;
     }
 
     /// Draws a line on along the contour, as far as the anchor is long and the contour is free.
@@ -559,6 +708,9 @@ impl<'a> Graph<'a> {
         self.lines[line] = path;
     }
 }
+
+/// A piece of a contour between an end and the next one: how long it is, and the end it starts at.
+type Arc = (f64, usize);
 
 struct Place {
     side: (usize, usize),

@@ -74,9 +74,8 @@ pub fn wall_numbers(params: &WallParams) -> Vec<f64> {
     numbers
 }
 
-/// Every path by its place, kind, size and points, and the areas that are left. OrcaSlicer forgets the depth of walls of
-/// varying width.
-pub fn named_walls(layer: LayerWalls, has_depths: bool) -> Vec<(String, Region)> {
+/// Every path by its place, kind, size and points, and the areas that are left.
+pub fn named_walls(layer: LayerWalls) -> Vec<(String, Region)> {
     let mut result = Vec::new();
 
     for island in layer.islands {
@@ -89,7 +88,7 @@ pub fn named_walls(layer: LayerWalls, has_depths: bool) -> Vec<(String, Region)>
                 LoopKind::Hole => "hole",
                 LoopKind::Open => "line",
             };
-            let depth = if has_depths { wall.depth as i64 } else { -1 };
+            let depth = wall.depth;
 
             for path in wall.paths {
                 let role = match path.kind {

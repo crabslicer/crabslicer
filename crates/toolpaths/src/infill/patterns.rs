@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Fill/FillRectilinear.cpp, Fill/FillCrossHatch.cpp and Fill/FillBase.cpp.
+// Ported from OrcaSlicer 2.5.5: Fill/FillRectilinear.cpp, Fill/FillCrossHatch.cpp and Fill/FillBase.cpp.
 
 //! The lines of each pattern.
 
@@ -132,8 +132,12 @@ impl Filling {
         let mut x = bounds.min.x;
 
         if is_full && self.is_adjusted {
+            let usual = spacing;
             spacing = spread(width, spacing);
-            adjusted = spacing as f64 * self.scale.mm_per_unit();
+
+            if self.density != 1.0 || spacing != usual {
+                adjusted = spacing as f64 * self.scale.mm_per_unit();
+            }
         } else {
             x = align(x, spacing);
         }

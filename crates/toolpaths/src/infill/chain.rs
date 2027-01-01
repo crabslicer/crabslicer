@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: ShortestPath.cpp (chain_polylines).
+// Ported from OrcaSlicer 2.5.5: ShortestPath.cpp (chain_polylines).
 
 //! The order of lines that are not joined. Unlike [`crate::order_by_distance`], this may turn round a whole row of
 //! lines, and afterwards looks for parts of the row that are better put elsewhere.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Flow.cpp, ShortestPath.cpp and PerimeterGenerator.cpp.
+// Ported from OrcaSlicer 2.5.5: Flow.cpp, ShortestPath.cpp and PerimeterGenerator.cpp.
 
 //! Turns the solid regions of each layer into the lines a printer draws.
 

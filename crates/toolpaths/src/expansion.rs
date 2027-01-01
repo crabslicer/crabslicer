@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Algorithm/RegionExpansion.cpp.
+// Ported from OrcaSlicer 2.5.5: Algorithm/RegionExpansion.cpp.
 
 //! Grows regions into others beside them, step by step like a wave, so that it goes round corners and not through gaps.
 
 use crabslicer_clipper::{
-    ClipError, Corner, End, FillRule, Operation, Spot, clip, offset_polygon, offset_polygons,
-    offset_polygons_to_regions, trace_inside, trim_to_bounds, unite, widen_path,
+    ClipError, Corner, End, FillRule, Operation, Spot, clip, offset_polygon, offset_polygons_to_regions, trace_inside,
+    trim_to_bounds, unite, widen_path,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 
@@ -78,9 +78,12 @@ pub(crate) fn find_seeds(sources: &[Region], targets: &[Region], growth: &Growth
 
     for (region, mark) in sources.iter().zip(first_source..) {
         for (index, polygon) in region.polygons().enumerate() {
+            // The same way round, a hole is an area to be made smaller.
             let distance = if index == 0 { growth.first } else { -growth.first };
+            let mut outline = polygon.clone();
+            outline.make_counter_clockwise();
 
-            for moved in offset_polygon(polygon, distance, Corner::Square)? {
+            for moved in offset_polygon(&outline, distance, Corner::Square)? {
                 let closed = moved.points.iter().chain(moved.points.first()).copied().collect::<Vec<Point>>();
                 outlines.push((closed, mark));
             }
@@ -220,7 +223,13 @@ pub(crate) fn grow_seeds(
         let mut wave = within(&wave)?;
 
         for _ in 0..growth.more_steps {
-            wave = within(&offset_polygons(&wave, growth.step, corner)?)?;
+            let mut grown = Vec::new();
+
+            for polygon in &wave {
+                grown.append(&mut offset_polygon(polygon, growth.step, corner)?);
+            }
+
+            wave = within(&grown)?;
         }
 
         result.extend(wave.into_iter().map(|area| Grown { source, target, area }));
@@ -283,4 +292,40 @@ pub(crate) fn unite_with_grown(sources: Vec<Region>, mut grown: Vec<Grown<Polygo
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MM: i64 = 1_000_000;
+
+    fn square(from: i64, to: i64) -> Polygon {
+        Polygon::new([(from, from), (to, from), (to, to), (from, to)].map(|(x, y)| Point::new(x * MM, y * MM)).to_vec())
+    }
+
+    /// How much one region grows into another by 1 mm, in mm².
+    fn grown_area(source: Region, target: Region) -> f64 {
+        let growth = Growth::new(MM as f32, 0.1 * MM as f32, 5, Scale::default());
+        let seeds = find_seeds(&[source], std::slice::from_ref(&target), &growth).unwrap();
+
+        grow_seeds(&seeds, &[target], &growth).unwrap().iter().map(|grown| grown.area.area() / 1e12).sum()
+    }
+
+    #[test]
+    fn a_region_grows_outwards_and_into_its_holes() {
+        let mut hole = square(0, 10);
+        hole.points.reverse();
+
+        let inner = Region::new(square(0, 10), Vec::new());
+        let outer = Region::new(square(-20, 30), vec![hole]);
+
+        // Into the hole: a ring as wide as the growth along all four sides.
+        let area = grown_area(outer.clone(), inner.clone());
+        assert!((area - 36.0).abs() < 0.5, "{area}");
+
+        // Outwards: the same along the sides, and a quarter of a circle at each corner.
+        let area = grown_area(inner, outer);
+        assert!((area - 40.0 - std::f64::consts::PI).abs() < 0.5, "{area}");
+    }
 }

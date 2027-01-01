@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Point.hpp, Line.hpp, Line.cpp and Geometry.cpp (is_point_inside_polygon_corner).
+// Ported from OrcaSlicer 2.5.5: Point.hpp, Line.hpp, Line.cpp and Geometry.cpp (is_point_inside_polygon_corner).
 
 //! Sums with points, rounded as OrcaSlicer rounds them.
 

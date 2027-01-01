@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PrintObject.cpp, PrintRegion.cpp, LayerRegion.cpp and Fill/Fill.cpp.
+// Ported from OrcaSlicer 2.5.5: PrintObject.cpp, PrintRegion.cpp, LayerRegion.cpp and Fill/Fill.cpp.
 
 //! Fills the inside of each layer with lines.
 
 mod chain;
+mod close_ends;
 mod connect;
 mod edge_grid;
 mod fills;
+mod groups;
 mod line_tree;
 mod lines;
 mod monotonic;

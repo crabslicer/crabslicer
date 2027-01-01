@@ -180,24 +180,38 @@ pub(crate) fn offset_regions(regions: &[Region], delta: f32, corner: Corner) -> 
     Ok(offset_together(&paths, delta, corner))
 }
 
-/// Gives a path a width: twice `delta`.
-pub(crate) fn offset_open(path: &[Point], delta: f32, corner: Corner, end: End) -> Result<Moved, ClipError> {
-    check([path])?;
+/// Gives paths a width: twice `delta`. One that ends where it starts has no ends, if those would be round.
+pub(crate) fn offset_open<'a>(
+    paths: impl IntoIterator<Item = &'a [Point]> + Clone,
+    delta: f32,
+    corner: Corner,
+    end: End,
+) -> Result<Moved, ClipError> {
+    check(paths.clone())?;
 
-    let path = without_near_points(path, shortest_side(delta));
+    let shortest = shortest_side(delta);
     let delta = f64::from(delta);
+    let mut moved = Paths::new();
 
-    if path.is_empty() || delta <= 0.0 {
-        return Ok(Moved::new(&Vec::new(), FillRule::Positive));
+    for path in paths.into_iter().filter(|path| !path.is_empty() && delta > 0.0) {
+        let is_closed = end == End::Round && path.len() > 1 && path.first() == path.last();
+        let count = if is_closed { count_to_start(path, shortest) } else { path.len() };
+        let mut path = without_near_points(&path[..count], shortest);
+
+        if delta < LEAST_OFFSET {
+            moved.push(path);
+        } else if is_closed && path.len() > 2 {
+            // Both sides of it, by going round both ways.
+            let mut offsetter = Offsetter::new(delta, corner, true);
+            moved.push(offsetter.run(&path));
+            path.reverse();
+            moved.push(offsetter.run(&path));
+        } else {
+            moved.push(Offsetter::new(delta, corner, end == End::Round).run_open(&path, end));
+        }
     }
 
-    if delta < LEAST_OFFSET {
-        return Ok(Moved::new(&vec![path], FillRule::Positive));
-    }
-
-    let moved = Offsetter::new(delta, corner, end == End::Round).run_open(&path, end);
-
-    Ok(Moved::new(&vec![moved], FillRule::Positive))
+    Ok(Moved::new(&moved, FillRule::Positive))
 }
 
 fn offset_together(paths: &Paths, delta: f64, corner: Corner) -> Moved {
@@ -250,11 +264,16 @@ fn shortest_side(delta: f32) -> f64 {
 
 /// `None` if too little is left for an area.
 fn without_short_sides(points: &[Point], shortest: f64) -> Option<Vec<Point>> {
-    let &first = points.first()?;
-    let count = points.iter().rposition(|&last| !is_near(last, first, shortest)).map_or(1, |last| last + 1);
-    let points = without_near_points(&points[..count], shortest);
+    let points = without_near_points(&points[..count_to_start(points, shortest)], shortest);
 
     (points.len() >= 3).then_some(points)
+}
+
+/// How many points there are before those at the end that are near the first one.
+fn count_to_start(points: &[Point], shortest: f64) -> usize {
+    let is_apart = |&last: &Point| !is_near(last, points[0], shortest);
+
+    points.iter().rposition(is_apart).map_or(points.len().min(1), |last| last + 1)
 }
 
 fn without_near_points(points: &[Point], shortest: f64) -> Vec<Point> {

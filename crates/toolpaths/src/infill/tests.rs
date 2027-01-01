@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The first part is ported from OrcaSlicer 2.4.2: tests/fff_print/test_fill.cpp.
+// The first part is ported from OrcaSlicer 2.4.2: tests/fff_print/test_fill.cpp, and the tests of join_close_ends from 2.5.5.
 
 use std::f32::consts::PI;
 
@@ -8,6 +8,7 @@ use crabslicer_geometry::{Point, Polygon, Region, Scale, path_length};
 
 use super::Pattern;
 use super::chain::order_paths;
+use super::close_ends::join_close_ends;
 use super::line_tree::LineTree;
 use super::lines::Path;
 use super::patterns::Filling;
@@ -146,7 +147,74 @@ fn full_infill_leaves_nothing_open() {
     assert!(!is_filled_up(&region, 0.55, 0.0, 0.3));
 }
 
+fn line(from: (f64, f64), to: (f64, f64)) -> Path {
+    polygon(&[from, to]).points
+}
+
+fn join(lines: Vec<Path>, is_reversible: bool) -> Vec<Path> {
+    join_close_ends(lines, 1.5 * MM, is_reversible, Scale::default())
+}
+
+#[test]
+fn lines_that_end_next_to_each_other_become_one() {
+    // A pair 1 mm apart, and a line far from both.
+    let lines = [0.0, 1.0, 20.0].map(|y| line((0.0, y), (10.0, y))).to_vec();
+    let joined = join(lines, true);
+    assert_eq!(joined.len(), 2);
+
+    // Both, and the 1 mm between them. Joined at both ends it would be a ring.
+    let pair = joined.iter().find(|path| path.len() == 4).unwrap();
+    assert!((path_length(pair) / 1e6 - 21.0).abs() < 1e-6);
+    assert_ne!(pair.first(), pair.last());
+}
+
+#[test]
+fn every_line_joined_to_others_is_printed_once() {
+    // The one in the middle comes first, and is joined at both ends.
+    let lines = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 1.0), (10.0, 1.0)), line((10.0, -1.0), (0.0, -1.0))];
+    let joined = join(lines, true);
+
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0].len(), 6);
+    assert!((path_length(&joined[0]) - 32.0 * MM).abs() < 1.0);
+}
+
+#[test]
+fn lines_are_not_joined_across_another() {
+    let lines = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 1.0), (10.0, 1.0)), line((-5.0, 0.5), (5.0, 0.5))];
+    let joined = join(lines, true);
+
+    assert_eq!(joined.len(), 2);
+    let pair = joined.iter().find(|path| path.len() == 4).unwrap();
+    assert_eq!((pair[0].x, pair[3].x), (0, 0));
+}
+
+#[test]
+fn lines_with_a_direction_are_joined_from_end_to_start() {
+    let (a, b, c, d) = ((0.0, 0.0), (10.0, 0.0), (10.0, 1.0), (0.0, 1.0));
+
+    assert_eq!(join(vec![line(a, b), line(d, c)], false).len(), 2);
+
+    let joined = join(vec![line(c, d), line(a, b)], false);
+    assert_eq!(joined.len(), 1);
+
+    let place = |point: (f64, f64)| {
+        let point = polygon(&[point]).points[0];
+        joined[0].iter().position(|&other| other == point).unwrap()
+    };
+    assert_eq!(joined[0].len(), 4);
+    assert!(place(a) < place(b) && place(c) < place(d));
+}
+
 // From here on not from OrcaSlicer.
+
+#[test]
+fn lines_far_from_each_other_stay_as_they_are() {
+    let lines = vec![line((0.0, 0.0), (10.0, 0.0)), line((0.0, 2.0), (10.0, 2.0))];
+
+    assert_eq!(join(lines.clone(), true), lines);
+    assert!(join(Vec::new(), true).is_empty());
+}
 
 /// The same numbers every time, below `limit`.
 fn random_numbers(mut state: u64) -> impl FnMut(i64) -> i64 {
@@ -199,7 +267,7 @@ fn long_anchors_join_lines() {
             // Its lines are never joined.
             assert_eq!(joined, loose);
         } else {
-            assert!(joined * 5 < loose * 2, "{pattern:?}: {joined} of {loose}");
+            assert!(joined * 3 < loose, "{pattern:?}: {joined} of {loose}");
         }
     }
 }

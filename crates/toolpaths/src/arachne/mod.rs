@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Arachne/WallToolPaths.cpp.
+// Ported from OrcaSlicer 2.5.5: Arachne/WallToolPaths.cpp.
 
 //! Walls whose lines are wider or narrower where that makes them fit: Arachne, from Cura and the paper "A framework
 //! for adaptive width control of dense contour-parallel toolpaths in fused deposition modeling".
@@ -12,6 +12,7 @@ mod line;
 mod outline;
 mod plane;
 mod skeleton;
+mod touch;
 mod walls;
 
 use std::collections::HashSet;
@@ -144,8 +145,13 @@ pub fn lines_in(
     }
 
     let units = |length: f64| widths.scale.scaled(length) as i64;
-    let half_hundredth = units(0.005);
     let (resolution, deviation) = (units(settings.resolution), units(settings.deviation));
+    let limits = Limits {
+        shortest: resolution * resolution,
+        deviation: deviation * deviation,
+        half_hundredth: units(0.005),
+        straight: units(1e-4),
+    };
     let margin = deviation / 2 - 1;
 
     let corner = Corner::default();
@@ -153,7 +159,7 @@ pub fn lines_in(
     prepared = offset_polygons(&prepared, (margin * 2) as f32, corner)?;
     prepared = offset_polygons(&prepared, -margin as f32, corner)?;
 
-    outline::simplify(&mut prepared, resolution, deviation, half_hundredth);
+    outline::simplify(&mut prepared, limits);
     outline::keep_apart(&mut prepared, margin, units(2.0));
     outline::remove_spikes(&mut prepared);
     outline::remove_straight(&mut prepared, 0.005);
@@ -190,7 +196,6 @@ pub fn lines_in(
 
     let inside = line::take_inner_outlines(&mut insets);
     let inside = clip(Operation::Union, &inside, [], FillRule::EvenOdd)?;
-    let limits = Limits { shortest: resolution * resolution, deviation: deviation * deviation, half_hundredth };
 
     for line in insets.iter_mut().flatten() {
         line.simplify(limits, units(2.0));
@@ -261,7 +266,7 @@ pub fn order_of_touching(lines: &[Line], is_outer_first: bool) -> HashSet<(usize
             let other = &lines[other_number];
 
             // Every pair is found from both sides. Here it is only from the inner one.
-            if other.inset + 1 != line.inset || pairs.contains(&(other_number, number)) {
+            if other.inset + 1 != line.inset {
                 continue;
             }
 
@@ -272,16 +277,7 @@ pub fn order_of_touching(lines: &[Line], is_outer_first: bool) -> HashSet<(usize
                 continue;
             }
 
-            if line.is_odd || other.is_odd {
-                // One in the middle comes after those beside it.
-                if !other.is_odd {
-                    pairs.insert((other_number, number));
-                }
-            } else if is_outer_first {
-                pairs.insert((other_number, number));
-            } else {
-                pairs.insert((number, other_number));
-            }
+            pairs.insert(if is_outer_first { (other_number, number) } else { (number, other_number) });
         }
     }
 

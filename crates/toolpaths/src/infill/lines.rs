@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Fill/FillRectilinear.cpp, Fill/FillBase.cpp and Polygon.cpp.
+// Ported from OrcaSlicer 2.5.5: Fill/FillRectilinear.cpp, Fill/FillBase.cpp and Polygon.cpp.
 
 //! Straight lines across a region, all upright and equally far apart. For lines in another direction, the region is
 //! turned first and the lines are turned back.

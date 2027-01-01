@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Fill/FillRectilinear.cpp.
+// Ported from OrcaSlicer 2.5.5: Fill/FillRectilinear.cpp.
 
 //! Puts lines in such an order that each is printed after those to its left. The region is split into blocks of lines
 //! that can be drawn in one go, and then a good way through all blocks is looked for.

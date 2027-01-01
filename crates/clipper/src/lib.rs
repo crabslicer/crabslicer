@@ -425,9 +425,21 @@ pub fn offset_polygon(polygon: &Polygon, delta: f32, corner: Corner) -> Result<V
     Ok(to_polygons(offset::offset_contour(&polygon.points, delta, corner)?.paths()?))
 }
 
-/// Gives an open path a width of twice `delta`.
+/// Gives an open path a width of twice `delta`. With round ends, one that ends where it starts is a ring without any.
 pub fn widen_path(path: &[Point], delta: f32, corner: Corner, end: End) -> Result<Vec<Polygon>, ClipError> {
-    Ok(to_polygons(offset::offset_open(path, delta, corner, end)?.paths()?))
+    widen_paths([path], delta, corner, end)
+}
+
+/// As [`widen_path`], for several paths, whose areas become one where they overlap.
+pub fn widen_paths<'a>(
+    paths: impl IntoIterator<Item = &'a [Point]>,
+    delta: f32,
+    corner: Corner,
+    end: End,
+) -> Result<Vec<Polygon>, ClipError> {
+    let paths: Vec<&[Point]> = paths.into_iter().collect();
+
+    Ok(to_polygons(offset::offset_open(paths, delta, corner, end)?.paths()?))
 }
 
 /// Offsets twice. Out and then in closes narrow gaps; in and then out removes narrow parts.

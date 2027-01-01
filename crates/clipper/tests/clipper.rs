@@ -580,6 +580,17 @@ fn gives_a_path_a_width() {
 }
 
 #[test]
+fn a_path_that_ends_where_it_starts_becomes_a_ring() {
+    let line = path([(0, 0), (1000, 0), (1000, 1000), (0, 1000), (0, 0)]);
+    let ring = widen_path(&line, 100.0, Corner::Miter(3.0), End::Round).unwrap();
+    let mut areas: Vec<f64> = ring.iter().map(|polygon| polygon.area() / 10_000.0).collect();
+    areas.sort_by(f64::total_cmp);
+
+    // No rounded end sticks out at the corner where it starts.
+    assert_eq!(areas, [-64.0, 144.0]);
+}
+
+#[test]
 fn a_contour_by_itself_is_a_hole_if_it_runs_clockwise() {
     let mut contour = square();
     let grown = offset_polygons([&contour], 10.0, Corner::default()).unwrap();

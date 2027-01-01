@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: EdgeGrid.hpp and EdgeGrid.cpp.
+// Ported from OrcaSlicer 2.5.5: EdgeGrid.hpp and EdgeGrid.cpp.
 
 //! Which sides of polygons are near a place.
 

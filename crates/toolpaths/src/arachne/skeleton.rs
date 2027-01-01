@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Arachne/SkeletalTrapezoidation.cpp.
+// Ported from OrcaSlicer 2.5.5: Arachne/SkeletalTrapezoidation.cpp.
 
 //! Lines whose width varies, so that they fill what lies between outlines.
 //!

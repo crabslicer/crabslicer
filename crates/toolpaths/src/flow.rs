@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Flow.cpp and Flow.hpp.
+// Ported from OrcaSlicer 2.5.5: Flow.cpp and Flow.hpp.
 
 use std::f64::consts::PI;
 
@@ -112,7 +112,7 @@ impl Flow {
             }
 
             // So little that it becomes a round thread.
-            let diameter = (f64::from(wanted) / PI).sqrt() as f32;
+            let diameter = (2.0 * (f64::from(wanted) / PI).sqrt()) as f32;
 
             if diameter.is_nan() || diameter <= 0.0 {
                 return Err(ToolpathError::LineTooNarrow);

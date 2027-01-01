@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Arachne/BeadingStrategy.
+// Ported from OrcaSlicer 2.5.5: Arachne/BeadingStrategy.
 
 //! How many lines lie beside each other where the outlines are so far apart, and how wide each is.
 
