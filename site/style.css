@@ -51,13 +51,13 @@ li + li { margin-top: 8px; }
 .scene { position: relative; isolation: isolate; }
 .scene canvas { position: absolute; z-index: -1; top: 0; left: 0; pointer-events: none; }
 .scene { padding-bottom: 0; }
-#ground { margin-top: 72px; }
+#ground { margin-top: 136px; }
 .plain { padding: 4px 0; border: 0; background: none; color: #a93712; font: inherit; text-decoration: underline; cursor: pointer; }
 .plain:hover { color: #7d2608; }
 
 /* Below this width there is no room beside the buttons. */
 @media (max-width: 1150px) {
-  #ground { margin-top: clamp(170px, 42vw, 270px); }
+  #ground { margin-top: clamp(215px, 50vw, 330px); }
 }
 
 /* The print to drag through */
