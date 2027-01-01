@@ -22,6 +22,7 @@ fn printer(load_time: f64) -> Printer {
         least_speeds: [0.0; 2],
         filament_diameter: 1.75,
         load_time,
+        changer: None,
         retraction: FirmwareRetraction { length: 2.0, speed: 30.0, return_extra: 0.5, return_speed: 20.0 },
         height_offset: 0.0,
     }

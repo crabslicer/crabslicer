@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCodeProcessor.cpp.
+// Ported from OrcaSlicer 2.5.5: GCodeProcessor.cpp.
 
 //! Goes through the commands and keeps what the printer would know: where it is, how fast it may go, how warm it is.
 
+use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use crabslicer_gcode::{Flavor, MachineLimits};
 use crabslicer_geometry::math::{atan2, cosf};
 
-use crate::line::{Line, Words};
+use crate::corners::{Side, as_klipper, by_deviation, by_jerk, deviation_of_klipper, with_length_one};
+use crate::klipper::{Klipper, Outlook};
+use crate::line::{Line, Words, leading_number};
 use crate::planner::{Block, LEAST, Planner, fastest_start};
-use crate::{Course, FirmwareRetraction, Move, MoveKind, Printer, Role, Simulation, SimulationError};
+use crate::{Course, FilamentChanger, FirmwareRetraction, Move, MoveKind, Printer, Role, Simulation, SimulationError};
 
 pub(crate) const MM_PER_INCH: f32 = 25.4;
 /// From millimetres a minute, as G-code has it, to millimetres a second.
@@ -36,6 +39,9 @@ const USUAL_LIMITS: MachineLimits = MachineLimits {
     travel: 0.0,
     junction_deviation: 0.01,
 };
+
+/// Larger numbers mean other things to some printers.
+const LAST_TOOL: u32 = 254;
 
 /// Lines between two looks at whether to go on.
 const LINES_AT_ONCE: u32 = 4096;
@@ -90,20 +96,21 @@ struct Limits {
     least_speeds: [f32; 2],
 }
 
-/// How the last move went, for the corner after it.
-#[derive(Default)]
-struct Last {
+/// What Klipper remembers under a name.
+#[derive(Clone)]
+struct State {
+    origin: Axes,
+    place: Axes,
+    is_relative: bool,
+    is_filament_relative: bool,
     speed: f32,
-    safe_speed: f32,
-    /// Of the filament.
-    feed: f64,
-    direction: [f32; 3],
 }
 
 pub(crate) struct Reader {
     pub flavor: Flavor,
     filament_diameter: f32,
     load_time: f32,
+    changer: Option<FilamentChanger>,
     retraction: FirmwareRetraction,
     height_offset: f32,
 
@@ -128,12 +135,19 @@ pub(crate) struct Reader {
     origin: Axes,
     /// Repetier can go back to a place.
     kept: Option<(Axes, f32)>,
+    /// Klipper can go back to many.
+    states: BTreeMap<String, State>,
     pub speed: f32,
 
     role: Role,
     is_wiping: bool,
     is_preparation: bool,
     has_filament: bool,
+    /// The last that the G-code chose, though there is only the first.
+    tool: u32,
+    has_measured_bed: bool,
+    /// After the print, what the printer waits for does not count.
+    is_at_end: bool,
     /// As the comments say. Zero until they do.
     told_width: f32,
     told_height: f32,
@@ -149,7 +163,7 @@ pub(crate) struct Reader {
     is_on_outer_wall: bool,
     wall_start: Option<[f32; 3]>,
 
-    last: Last,
+    last: Side,
     planner: Planner,
     moves: Vec<Move>,
 }
@@ -165,6 +179,7 @@ impl Reader {
             flavor,
             filament_diameter: printer.filament_diameter as f32,
             load_time: printer.load_time as f32,
+            changer: printer.changer,
             retraction: printer.retraction,
             height_offset: printer.height_offset as f32,
             limits: Limits {
@@ -188,11 +203,15 @@ impl Reader {
             to: Axes::default(),
             origin: Axes::default(),
             kept: None,
+            states: BTreeMap::new(),
             speed: 0.0,
             role: Role::Unknown,
             is_wiping: false,
             is_preparation: false,
             has_filament: false,
+            tool: 0,
+            has_measured_bed: false,
+            is_at_end: false,
             told_width: 0.0,
             told_height: 0.0,
             width: 0.0,
@@ -204,8 +223,8 @@ impl Reader {
             pressure_advance: 0.0,
             is_on_outer_wall: false,
             wall_start: None,
-            last: Last::default(),
-            planner: Planner::default(),
+            last: Side::default(),
+            planner: Planner::new((flavor == Flavor::Klipper).then(Klipper::default)),
             moves: Vec::new(),
         }
     }
@@ -231,7 +250,7 @@ impl Reader {
 
         let command = line.command();
 
-        if let Some(comment) = line.raw.strip_prefix(';') {
+        if let Some(comment) = line.comment() {
             self.read_comment(comment);
             return Ok(());
         }
@@ -239,7 +258,9 @@ impl Reader {
         // Commands may be in small letters, but not in both.
         let in_capitals = command.to_ascii_uppercase();
 
-        if self.flavor == Flavor::Klipper {
+        let is_klipper = self.flavor == Flavor::Klipper;
+
+        if is_klipper {
             match &in_capitals[..] {
                 "SET_VELOCITY_LIMIT" => {
                     return {
@@ -249,6 +270,14 @@ impl Reader {
                 }
                 "SET_PRESSURE_ADVANCE" => {
                     self.pressure_advance = line.last_setting("ADVANCE").unwrap_or(self.pressure_advance);
+                    return Ok(());
+                }
+                "SAVE_GCODE_STATE" => {
+                    self.keep_state(line);
+                    return Ok(());
+                }
+                "RESTORE_GCODE_STATE" => {
+                    self.restore_state(line);
                     return Ok(());
                 }
                 _ => {}
@@ -265,11 +294,18 @@ impl Reader {
             "G0" | "G1" => self.go(line.move_words()),
             "G2" => return self.go_around(line, true),
             "G3" => return self.go_around(line, false),
-            "G4" | "M400" => {
-                let seconds = number('S').or_else(|| number('P').map(|value| (f64::from(value) * 0.001) as f32));
+            "G4" => self.seconds_of(line).into_iter().for_each(|seconds| self.stop(seconds)),
+            "M400" => {
+                let seconds = self.seconds_of(line);
 
-                if let Some(seconds) = seconds {
-                    self.stop(seconds);
+                // Klipper stops even if it is not told to wait.
+                if (is_klipper || seconds.is_some()) && !(self.is_at_end && seconds.is_some()) {
+                    self.stop(seconds.unwrap_or(0.0));
+                }
+            }
+            "G10" if self.flavor == Flavor::RepRapFirmware && self.is_about_tool(line) => {
+                if number('P').is_none_or(|tool| tool as i32 == 0) {
+                    self.temperature = number('S').map_or(self.temperature, |temperature| temperature.max(0.0));
                 }
             }
             "G10" => self.retract(-self.retraction.length, self.retraction.speed),
@@ -281,19 +317,25 @@ impl Reader {
             "G22" => self.add(MoveKind::Retract),
             "G23" => self.add(MoveKind::Unretract),
             "G28" => {
-                let named = ['X', 'Y', 'Z'].map(|axis| line.has(axis));
+                let named = line.homed_axes();
                 let is_all = named == [false; 3];
                 let [x, y, z] = named.map(|is_named| (is_named || is_all).then_some(0.0));
                 self.go(Words { axes: [x, y, z, None], ..Words::default() });
             }
-            "G29" => self.stop(BED_LEVELING),
+            // Some printers do it in parts, with a command for each.
+            "G29" => {
+                if !self.has_measured_bed {
+                    self.has_measured_bed = true;
+                    self.stop(BED_LEVELING);
+                }
+            }
             "G90" => self.is_relative = false,
             "G91" => self.is_relative = true,
             "G92" => self.count_from(line.move_words()),
             "M1" => self.stop(0.0),
             "M82" => self.is_filament_relative = false,
             "M83" => self.is_filament_relative = true,
-            "M104" => self.temperature = number('S').unwrap_or(self.temperature),
+            "M104" => self.heat(line, number('S')),
             "M106" => {
                 // Without a number it is the one that cools the print.
                 if !line.has('P') || line.move_words().index == Some(1.0) {
@@ -301,12 +343,14 @@ impl Reader {
                 }
             }
             "M107" => self.fan = 0.0,
-            "M109" => match (number('R'), number('T')) {
-                (Some(temperature), Some(tool)) if (0.0..1.0).contains(&tool) => self.temperature = temperature,
-                (Some(_), Some(_)) => {}
-                (Some(temperature), None) => self.temperature = temperature,
-                (None, _) => self.temperature = number('S').unwrap_or(self.temperature),
-            },
+            "M190" if is_klipper => self.stop(0.0),
+            "M109" => {
+                if is_klipper {
+                    self.stop(0.0);
+                }
+
+                self.heat(line, number('R').or_else(|| number('S')));
+            }
             "M132" => {
                 for (axis, letter) in ['X', 'Y', 'Z', 'E'].into_iter().enumerate() {
                     if line.has(letter) {
@@ -323,6 +367,10 @@ impl Reader {
                 let scale = if self.flavor == Flavor::RepRapFirmware { PER_SECOND } else { 1.0 };
                 change(&mut self.limits.speeds, line, scale);
             }
+            "M204" if is_klipper => {
+                let least = || Some(number('P')?.min(number('T')?));
+                number('S').or_else(least).into_iter().for_each(|value| self.accelerate_as_klipper(value));
+            }
             "M204" => {
                 if let Some(both) = number('S') {
                     self.printing.set(both);
@@ -336,7 +384,7 @@ impl Reader {
             }
             "M205" => {
                 if let Some(both) = line.move_words().axes[0] {
-                    self.limits.jerks[1] = both;
+                    self.limits.jerks[1] = both as f32;
                 }
 
                 change(&mut self.limits.jerks, line, 1.0);
@@ -358,6 +406,7 @@ impl Reader {
             // It stays chosen, so `T0` does not load it again.
             "M702" if line.has('C') => self.stop(0.0),
             "M900" => self.pressure_advance = number('K').unwrap_or(self.pressure_advance).max(0.0),
+            "M6211" => self.change_filament(line),
             "SYNC" => {
                 if let Some(seconds) = number('T') {
                     self.stop(seconds);
@@ -367,9 +416,13 @@ impl Reader {
                 let tool = command.strip_prefix('T').unwrap_or_default();
                 let digits = tool.bytes().take_while(u8::is_ascii_digit).count();
 
-                // There is only the first.
-                if tool[..digits].parse() == Ok(0_u32) {
-                    self.load();
+                if let Some(tool) = tool[..digits].parse().ok().filter(|tool| *tool <= LAST_TOOL) {
+                    self.tool = tool;
+
+                    // There is only the first.
+                    if tool == 0 {
+                        self.load();
+                    }
                 }
             }
         }
@@ -397,22 +450,93 @@ impl Reader {
             self.told_width = told(width).unwrap_or(self.told_width);
         } else if comment == "LAYER_CHANGE" {
             self.layer += 1;
+        } else if comment == " MACHINE_END_GCODE_START" {
+            self.is_at_end = true;
+        }
+    }
+
+    /// How long a command tells the printer to wait.
+    fn seconds_of(&self, line: Line) -> Option<f32> {
+        line.number('S').or_else(|| line.number('P').map(|value| (f64::from(value) * 0.001) as f32))
+    }
+
+    /// RepRapFirmware's G10 says something of a tool, when it says anything.
+    fn is_about_tool(&self, line: Line) -> bool {
+        let [x, y, z, _] = line.move_words().axes;
+        ['P', 'R', 'S', 'L'].into_iter().any(|letter| line.has(letter)) || [x, y, z].iter().any(Option::is_some)
+    }
+
+    fn heat(&mut self, line: Line, temperature: Option<f32>) {
+        // Another tool may be meant, and the one in use is the first whatever its number.
+        let is_ours = |tool: f32| tool as i32 == self.tool as i32 || tool >= 0.0 && tool as u32 == 0;
+
+        if let Some(temperature) = temperature.filter(|_| line.number('T').is_none_or(is_ours)) {
+            self.temperature = temperature;
+        }
+    }
+
+    /// Here the G-code may go beyond what the printer's profile says.
+    fn accelerate_as_klipper(&mut self, acceleration: f32) {
+        if acceleration > 0.0 {
+            self.printing.value = acceleration;
+            self.traveling.value = acceleration;
         }
     }
 
     fn limit_as_klipper(&mut self, line: Line) {
-        if let Some(corner) = line.setting("SQUARE_CORNER_VELOCITY") {
-            self.limits.jerks[..2].fill(corner);
+        const STEADY_SHARE: &str = "MINIMUM_CRUISE_RATIO";
+        let is_share = |value: f32| (0.0..1.0).contains(&value);
+        // It replaces the older way to say the same.
+        let has_share =
+            line.number_parameters().any(|(name, value)| name.eq_ignore_ascii_case(STEADY_SHARE) && is_share(value));
+
+        for (name, value) in line.number_parameters() {
+            let klipper = self.planner.klipper.iter_mut();
+
+            match &name.to_ascii_uppercase()[..] {
+                "ACCEL" => self.accelerate_as_klipper(value),
+                STEADY_SHARE if is_share(value) => klipper.for_each(|klipper| klipper.set_steady_share(value)),
+                "ACCEL_TO_DECEL" if value > 0.0 && !has_share => klipper.for_each(|klipper| klipper.set_braking(value)),
+                "SQUARE_CORNER_VELOCITY" => self.limits.jerks[..2].fill(value),
+                "VELOCITY" if value > 0.0 => self.limits.speeds[..2].fill(value),
+                _ => {}
+            }
+        }
+    }
+
+    fn keep_state(&mut self, line: Line) {
+        let state = State {
+            origin: self.origin,
+            place: self.to,
+            is_relative: self.is_relative,
+            is_filament_relative: self.is_filament_relative,
+            speed: self.speed,
+        };
+
+        self.states.insert(name_of_state(line), state);
+    }
+
+    fn restore_state(&mut self, line: Line) {
+        let Some(state) = self.states.get(&name_of_state(line)).cloned() else { return };
+
+        self.origin[..E].copy_from_slice(&state.origin[..E]);
+
+        // It may go back, too.
+        if line.parameter("MOVE").is_some_and(|text| text != "0") {
+            let speed = line.parameter("MOVE_SPEED").and_then(leading_number);
+            let speed = speed.filter(|speed| speed.is_finite() && *speed > 0.0).unwrap_or(state.speed);
+            let axis = |axis: usize| Some(state.place[axis] - state.origin[axis]);
+
+            self.is_relative = false;
+            self.go_to([axis(0), axis(1), axis(2), None], Some(f64::from(speed) / f64::from(PER_SECOND)), false);
         }
 
-        if let Some(acceleration) = line.setting("ACCEL") {
-            self.printing.set(acceleration);
-            self.traveling.set(acceleration);
-        }
-
-        if let Some(speed) = line.setting("VELOCITY") {
-            self.limits.speeds[..2].fill(speed);
-        }
+        self.is_relative = state.is_relative;
+        self.is_filament_relative = state.is_filament_relative;
+        self.speed = state.speed;
+        // The filament stays where it is, and is counted as it was. OrcaSlicer keeps fewer digits of it.
+        self.origin[E] = state.origin[E];
+        self.to[E] = f64::from(state.place[E] as f32);
     }
 
     fn stop(&mut self, seconds: f32) {
@@ -423,11 +547,13 @@ impl Reader {
     fn retract(&mut self, length: f64, speed: f64) {
         // It is none of the G-code's own moves.
         self.move_lines = self.move_lines.wrapping_sub(1);
+        let speed_before = self.speed;
         self.go(Words {
-            axes: [None, None, None, Some(length as f32)],
-            speed: Some((speed * 60.0) as f32),
+            axes: [None, None, None, Some(f64::from(length as f32))],
+            speed: Some(f64::from((speed * 60.0) as f32)),
             ..Words::default()
         });
+        self.speed = speed_before;
     }
 
     fn count_from(&mut self, words: Words) {
@@ -435,13 +561,13 @@ impl Reader {
 
         for axis in 0..E {
             if let Some(value) = words.axes[axis] {
-                self.origin[axis] = self.to[axis] - f64::from(value * scale);
+                self.origin[axis] = self.to[axis] - f64::from(value as f32 * scale);
             }
         }
 
         match words.axes[E] {
             // Counting on from a large number would lose the small steps.
-            Some(value) => self.to[E] = f64::from(value * scale),
+            Some(value) => self.to[E] = f64::from(value as f32 * scale),
             None => self.stop(0.0),
         }
 
@@ -464,6 +590,17 @@ impl Reader {
         self.speed = speed;
     }
 
+    fn change_filament(&mut self, line: Line) {
+        let Some(changer) = self.changer else { return };
+        let length = line.number('L').filter(|length| *length > 0.0);
+        let tool = line.number('T').filter(|tool| *tool >= 0.0 && tool.round() == 0.0);
+        let (Some(length), Some(_)) = (length, tool) else { return };
+
+        self.temperature = line.number('S').unwrap_or(self.temperature);
+        self.load_time = changer.time(line, length, [self.from[0], self.from[1]]);
+        self.load();
+    }
+
     fn load(&mut self) {
         if self.has_filament {
             return;
@@ -484,6 +621,7 @@ impl Reader {
             safe_speed: 0.0,
             is_long: false,
             has_changed: false,
+            outlook: Outlook::default(),
         });
         self.planner.stop(&mut self.moves, self.load_time, Some(MoveKind::ToolChange));
     }
@@ -498,7 +636,10 @@ impl Reader {
     }
 
     fn go(&mut self, words: Words) {
-        self.go_to(words.axes.map(|value| value.map(f64::from)), words.speed.map(f64::from), false);
+        // Klipper's numbers keep all their digits, as the turns between short moves are small.
+        let is_klipper = self.flavor == Flavor::Klipper;
+        let kept = |value: f64| if is_klipper { value } else { f64::from(value as f32) };
+        self.go_to(words.axes.map(|value| value.map(kept)), words.speed.map(kept), false);
     }
 
     /// Part of an arc has the height of the line that the arc is.
@@ -608,9 +749,21 @@ impl Reader {
             direction = direction.map(|part| part / size);
         }
 
-        if let Some(most) = self.fastest_around(by, direction) {
+        let is_klipper = self.flavor == Flavor::Klipper;
+
+        if is_klipper {
+            let most = self.limits.speeds[0];
+
+            if most > 0.0 && !is_only_filament {
+                speed = speed.min(most);
+            }
+        } else if let Some(most) = self.fastest_around(by, direction) {
             speed = speed.min(most);
         }
+
+        // Klipper has one limit for X and Y together, and one for the filament where that is not fed along a line.
+        let is_line = by[E] >= 0.0 && (by[0] != 0.0 || by[1] != 0.0);
+        let has_limit = |axis: usize| !is_klipper || axis == 2 || axis == E && !is_line;
 
         let feeds = |speed: f32| {
             let mut feeds: Axes = by.map(|by| f64::from(speed) * by * f64::from(per_length));
@@ -620,8 +773,8 @@ impl Reader {
         let mut feeds = feeds(speed);
         let mut factor: f32 = 1.0;
 
-        for (feed, most) in feeds.iter().zip(self.limits.speeds) {
-            if *feed != 0.0 && most != 0.0 {
+        for (axis, (feed, most)) in feeds.iter().zip(self.limits.speeds).enumerate() {
+            if *feed != 0.0 && most != 0.0 && has_limit(axis) {
                 factor = factor.min((f64::from(most) / feed.abs()) as f32);
             }
         }
@@ -633,12 +786,22 @@ impl Reader {
         }
 
         let mut acceleration = match kind {
+            _ if is_klipper && is_only_filament => {
+                let most = self.limits.accelerations[E];
+                if most > 0.0 { most } else { self.retracting.value }
+            }
+            _ if is_klipper => self.printing.value,
             MoveKind::Travel => self.traveling.value,
             _ if is_only_filament => self.retracting.value,
             _ => self.printing.value,
         };
 
-        for (by, most) in by.iter().zip(self.limits.accelerations) {
+        for (axis, (by, most)) in by.iter().zip(self.limits.accelerations).enumerate() {
+            // Elsewhere, OrcaSlicer takes no limit for one of zero.
+            if !has_limit(axis) || is_klipper && most <= 0.0 {
+                continue;
+            }
+
             let part = by.abs() * f64::from(per_length);
 
             if f64::from(acceleration) * by.abs() * f64::from(per_length) > f64::from(most) {
@@ -646,16 +809,41 @@ impl Reader {
             }
         }
 
-        let jerks = self.jerks(self.printing.value);
-        let mut safe_speed = speed;
+        let course = Course { length, acceleration, ..Course::default() };
+        let mut side =
+            Side { speed, safe_speed: 0.0, feeds, direction, wide_direction: with_length_one(by.map(|by| by as f32)) };
+        let before = self.planner.last().filter(|_| self.last.speed > 0.0001);
+        let mut outlook = Outlook::default();
+        let mut most_start_speed = 0.0;
+        let deviation = self.limits.junction_deviation;
 
-        for (feed, jerk) in feeds.iter().zip(jerks) {
-            if feed.abs() > f64::from(jerk) {
-                safe_speed = safe_speed.min(jerk);
+        if let Some(klipper) = &self.planner.klipper {
+            let braking = klipper.braking_of(self.printing.value);
+            outlook.deviation = deviation_of_klipper(self.limits.jerks[0], self.printing.value);
+            outlook.gain = 2.0 * length * acceleration.min(braking);
+
+            if let Some(before) = before {
+                let (start, most) = (before.most_start_speed, &before.course);
+                let reachable = (start * start + 2.0 * most.length * most.acceleration).sqrt();
+                let corner = as_klipper(&self.last, &side, before, &course, outlook.deviation);
+                let steady = before.outlook.most_start + before.outlook.gain;
+
+                most_start_speed = corner.min(reachable);
+                outlook.most_start = (most_start_speed * most_start_speed).min(steady);
             }
+        } else if self.flavor == Flavor::Marlin && deviation > 0.0 {
+            if before.is_some() {
+                most_start_speed = by_deviation(&self.last, &side, &course, deviation, self.limits.accelerations);
+            }
+        } else {
+            let jerks = self.limits.jerks;
+            let over = feeds.iter().zip(jerks).filter(|(feed, jerk)| feed.abs() > f64::from(*jerk));
+
+            side.safe_speed = over.fold(speed, |safe, (_, jerk)| safe.min(jerk));
+            most_start_speed = if before.is_some() { by_jerk(&self.last, &side, jerks) } else { side.safe_speed };
         }
 
-        let most_start_speed = self.corner_speed(speed, safe_speed, direction, feeds[E], jerks);
+        let safe_speed = side.safe_speed;
         let fastest = fastest_start(acceleration, safe_speed, length);
 
         let mut block = Block {
@@ -663,23 +851,18 @@ impl Reader {
             index: self.moves.len(),
             is_first_layer: self.layer <= 1,
             is_preparation: self.is_preparation,
-            course: Course {
-                length,
-                acceleration,
-                start_speed: most_start_speed.min(fastest),
-                end_speed: safe_speed,
-                ..Course::default()
-            },
+            course: Course { start_speed: most_start_speed.min(fastest), end_speed: safe_speed, ..course },
             wanted_speed: speed,
             most_start_speed,
             safe_speed,
             is_long: speed <= fastest,
             has_changed: true,
+            outlook,
         };
         block.plan();
 
         self.planner.push(block);
-        self.last = Last { speed, safe_speed, feed: feeds[E], direction };
+        self.last = side;
     }
 
     /// Curves come as many short lines. What pulls outwards in them is kept below the acceleration.
@@ -705,73 +888,6 @@ impl Reader {
         let radius = ((by[0] * by[0] + by[1] * by[1]).sqrt() * 0.5 / f64::from(sine_of_half)) as f32;
 
         Some((self.printing.value * radius).sqrt())
-    }
-
-    /// The fastest that the head may go around the corner from the last move to this one.
-    fn corner_speed(&self, speed: f32, safe_speed: f32, direction: [f32; 3], feed: f64, jerks: [f32; 4]) -> f32 {
-        let last = &self.last;
-
-        if self.planner.is_empty() || last.speed <= 0.0001 {
-            return safe_speed;
-        }
-
-        let was_faster = last.speed > speed;
-        let slower = if was_faster { speed / last.speed } else { last.speed / speed };
-        let mut corner = if was_faster { speed } else { last.speed };
-        let mut factor: f32 = 1.0;
-        let mut is_limited = false;
-
-        let mut change: [f32; 3] = std::array::from_fn(|axis| {
-            let mut out = last.speed * last.direction[axis];
-
-            if was_faster {
-                out *= slower;
-            }
-
-            (speed * direction[axis] - out).abs()
-        });
-
-        for axis in 0..3 {
-            if change[axis] > jerks[axis] {
-                factor *= jerks[axis] / change[axis];
-                change = change.map(|change| change * factor);
-                is_limited = true;
-            }
-        }
-
-        let (mut out, mut into) = (last.feed as f32, feed as f32);
-
-        if was_faster {
-            out *= slower;
-        }
-
-        if is_limited {
-            out *= factor;
-            into *= factor;
-        }
-
-        // The filament may go on the same way, or turn around.
-        let change = if out > into {
-            if into > 0.0 || out < 0.0 { out - into } else { out.max(-into) }
-        } else if into < 0.0 || out > 0.0 {
-            into - out
-        } else {
-            into.max(-out)
-        };
-
-        if change > jerks[E] {
-            factor *= jerks[E] / change;
-            is_limited = true;
-        }
-
-        if is_limited {
-            corner *= factor;
-        }
-
-        // When it has to slow down that much anyway, stopping and starting again is as fast.
-        let threshold = corner * 0.99;
-
-        if last.safe_speed > threshold && safe_speed > threshold { safe_speed } else { corner }
     }
 
     /// How much the speed of each axis may change at once.
@@ -886,6 +1002,10 @@ impl Reader {
     }
 }
 
+fn name_of_state(line: Line) -> String {
+    line.parameter("NAME").unwrap_or("default").to_owned()
+}
+
 /// The length of a vector, added up as OrcaSlicer's library does.
 pub(crate) fn size_of([x, y, z]: [f32; 3]) -> f32 {
     (x * x + y * y + z * z).sqrt()
@@ -899,6 +1019,6 @@ fn told(text: &str) -> Option<f32> {
 /// Sets those of four numbers that a command names.
 fn change(numbers: &mut [f32; 4], line: Line, scale: f32) {
     for (number, value) in numbers.iter_mut().zip(line.move_words().axes) {
-        *number = value.map_or(*number, |value| value * scale);
+        *number = value.map_or(*number, |value| value as f32 * scale);
     }
 }

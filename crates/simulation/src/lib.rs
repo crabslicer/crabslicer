@@ -7,6 +7,9 @@
 //! from, so that it shows what is printed and not what was meant.
 
 mod arcs;
+mod changer;
+mod corners;
+mod klipper;
 mod line;
 mod planner;
 mod reader;
@@ -15,6 +18,7 @@ use std::fmt;
 
 use crabslicer_gcode::{Flavor, MachineLimits};
 
+pub use changer::FilamentChanger;
 pub use planner::Course;
 pub use reader::simulate;
 
@@ -30,6 +34,8 @@ pub struct Printer {
     pub filament_diameter: f64,
     /// How long it takes to load the filament at the start, in seconds.
     pub load_time: f64,
+    /// If it has a command of its own to change the filament.
+    pub changer: Option<FilamentChanger>,
     /// Where the printer itself knows how to pull the filament back.
     pub retraction: FirmwareRetraction,
     /// What the G-code has added to every height, in millimetres.

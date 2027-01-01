@@ -51,8 +51,6 @@ int main(int argc, char **argv)
     GCodeProcessor::s_IsBBLPrinter = false;
     GCodeProcessor &processor = *new GCodeProcessor();
     processor.apply_config(config);
-    // OrcaSlicer never sets this one before it is used.
-    processor.m_pressure_advance = 0.f;
     // It looks at the move before the first, too. This one is at the origin.
     processor.m_result.moves.emplace_back();
     processor.process_buffer(gcode);

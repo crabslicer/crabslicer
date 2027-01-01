@@ -129,8 +129,8 @@ And where it differs:
 - **Time of the move after a seam.** OrcaSlicer gives it to the mark of the seam, so that the move itself seems to take
   none. Here the move keeps it. The total is the same.
 - **Height of the moves in the start G-code.** OrcaSlicer draws them all at the height of the first layer. Here they are
-  where the printer makes them, and marked as preparation. A wall that began right there could have a seam in one and
-  not in the other.
+  where the printer makes them, and marked as preparation. A wall that begins right there has its seam halfway between
+  the two heights in OrcaSlicer, or none.
 - **Real speeds.** OrcaSlicer splits a move where its speed changes. Here it stays whole, and `Course` tells how it
   speeds up and slows down.
 - **Arcs of over 100,000 moves, and numbers over 10^9**, are more than any printer makes. Such an arc is an error, and
@@ -159,7 +159,8 @@ once. The port adds them one after another; the reference is built to do so for 
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
 | `fff_print/test_printgcode.cpp` of 2.4.2, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates and the list of settings |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Those of speeds for each extruder, which 2.4.2 has no settings for |
-| `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs` | The change to a second filament |
+| `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs`, `planning.rs` | Those of a second filament, several nozzles and Bambu Lab's arcs |
+| `fff_print/test_gcodeprocessor.cpp` of 2.5.5 | `crates/simulation/tests/planning.rs` | All but those of Klipper's saved states and of temperatures |
 | `libslic3r/test_config.cpp` | | All: they are about the C++ interface to the settings, and files that are not read here |
 
 OrcaSlicer has no tests of the surfaces, classic walls or solid layers by themselves, so

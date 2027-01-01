@@ -10,7 +10,7 @@ use crabslicer_gcode::{
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
-use crabslicer_simulation::{FirmwareRetraction, Printer};
+use crabslicer_simulation::{FilamentChanger, FirmwareRetraction, Printer};
 use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
@@ -621,6 +621,7 @@ impl Settings {
             least_speeds: [number("machine_min_extruding_rate"), number("machine_min_travel_rate")],
             filament_diameter: number("filament_diameter"),
             load_time: number("machine_load_filament_time"),
+            changer: FilamentChanger::of_model(self.text("printer_model")),
             retraction: FirmwareRetraction {
                 length: number("retraction_length"),
                 speed: number("retraction_speed"),

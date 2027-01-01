@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCodeReader.hpp and GCodeReader.cpp.
+// Ported from OrcaSlicer 2.5.5: GCodeReader.hpp, GCodeReader.cpp and GCodeProcessor.cpp.
 
 //! One line of G-code: a command, and words of a letter and a number.
 
@@ -16,10 +16,10 @@ pub(crate) struct Line<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Words {
     /// X, Y, Z and the filament.
-    pub axes: [Option<f32>; 4],
-    pub speed: Option<f32>,
+    pub axes: [Option<f64>; 4],
+    pub speed: Option<f64>,
     /// P: which fan, for one.
-    pub index: Option<f32>,
+    pub index: Option<f64>,
     /// There is a letter with a number that means nothing here.
     pub has_unknown: bool,
 }
@@ -51,6 +51,11 @@ impl<'a> Line<'a> {
         self.code().split(is_space).find(|word| !word.is_empty()).unwrap_or_default()
     }
 
+    /// What follows the semicolon, if nothing comes before it.
+    pub fn comment(self) -> Option<&'a str> {
+        self.raw.trim_start_matches(is_space).strip_prefix(';')
+    }
+
     /// The words after the command.
     fn words(self) -> impl Iterator<Item = &'a str> {
         // With nothing before it, a comment has no command.
@@ -74,10 +79,10 @@ impl<'a> Line<'a> {
                 let next = code[end..].split(is_space).find(|word| !word.is_empty()).unwrap_or_default();
                 let starts_number = next.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c));
 
-                return if starts_number { read(next) } else { Some(0.0) };
+                return if starts_number { read(next).map(|number| number as f32) } else { Some(0.0) };
             }
 
-            read(number)
+            read(number).map(|number| number as f32)
         })
     }
 
@@ -104,16 +109,63 @@ impl<'a> Line<'a> {
         words
     }
 
-    /// What Klipper's `NAME=value` says, after a space. It is zero where there is no number.
-    pub fn setting(self, name: &str) -> Option<f32> {
-        self.settings(name).next().map(number_at_start)
+    /// Which of X, Y and Z the printer is told to find the ends of. They may be one word, or have a number each.
+    pub fn homed_axes(self) -> [bool; 3] {
+        const AXES: [u8; 3] = *b"XYZ";
+        let axis_of = |byte: u8| AXES.iter().position(|axis| *axis == byte.to_ascii_uppercase());
+        let mut homed = [false; 3];
+
+        for word in self.words() {
+            let bytes = word.as_bytes();
+            let starts_number = bytes.get(1).is_some_and(|byte| byte.is_ascii_digit() || b"+-.".contains(byte));
+            let named = if bytes.iter().all(|byte| axis_of(*byte).is_some()) {
+                bytes
+            } else {
+                &bytes[..usize::from(starts_number)]
+            };
+
+            named.iter().filter_map(|byte| axis_of(*byte)).for_each(|axis| homed[axis] = true);
+        }
+
+        homed
     }
 
-    /// As [`Self::setting`], but the last one that has a number.
+    /// The last number that Klipper is given as `NAME=number`, after a space.
     pub fn last_setting(self, name: &str) -> Option<f32> {
         let has_number = |text: &&str| text.starts_with(|c: char| c.is_ascii_digit() || c == '.');
 
         self.settings(name).filter(has_number).last().map(number_at_start)
+    }
+
+    /// What Klipper is given as `NAME=value`, whether in small letters or not.
+    pub fn parameter(self, name: &str) -> Option<&'a str> {
+        self.parameters()
+            .find(|(own, value)| own.eq_ignore_ascii_case(name) && !value.is_empty())
+            .map(|(_, value)| value)
+    }
+
+    /// The same, for those that are a number and nothing else.
+    pub fn number_parameters(self) -> impl Iterator<Item = (&'a str, f32)> {
+        self.parameters().filter_map(|(name, value)| {
+            let is_number = !value.starts_with('-') && number_length(value) == value.len();
+            let number: f32 = value.parse().ok().filter(|_| is_number)?;
+
+            number.is_finite().then_some((name, number))
+        })
+    }
+
+    /// Each `NAME=value` after a space. There may be spaces around the sign, too.
+    fn parameters(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let code = self.code();
+
+        code.match_indices(|c: char| c.is_ascii_whitespace()).filter_map(move |(space, _)| {
+            let rest = &code[space + 1..];
+            let (name, value) = rest.split_once('=')?;
+            let name = name.trim_ascii_end();
+            let value = value.trim_ascii_start().split(|c: char| c.is_ascii_whitespace()).next()?;
+
+            (!name.is_empty() && !name.contains(|c: char| c.is_ascii_whitespace())).then_some((name, value))
+        })
     }
 
     /// What follows each `NAME=`.
@@ -133,12 +185,12 @@ fn is_space(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
-fn read(text: &str) -> Option<f32> {
+fn read(text: &str) -> Option<f64> {
     // Words such as "nan" are numbers for Rust, but not for a printer.
     let is_number = text.bytes().all(|byte| byte.is_ascii_digit() || b"+-.eE".contains(&byte));
     let number: f64 = text.parse().ok().filter(|_| is_number)?;
 
-    (number.abs() <= MOST).then_some(number as f32)
+    (number.abs() <= MOST).then_some(number)
 }
 
 /// Digits with at most one point, as far as they go.
@@ -148,7 +200,39 @@ fn number_at_start(text: &str) -> f32 {
     let rest = text.bytes().skip(whole + 1).take_while(u8::is_ascii_digit).count();
     let length = if has_point { whole + 1 + rest } else { whole };
 
-    read(&text[..length]).unwrap_or(0.0)
+    read(&text[..length]).unwrap_or(0.0) as f32
+}
+
+/// The number that a text starts with.
+pub(crate) fn leading_number(text: &str) -> Option<f32> {
+    text[..number_length(text)].parse().ok()
+}
+
+/// How many bytes of the text are a number.
+fn number_length(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| bytes[from..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    let sign = |at: usize| usize::from(matches!(bytes.get(at), Some(b'+' | b'-')));
+
+    let start = sign(0);
+    let whole = digits(start);
+    let has_point = bytes.get(start + whole) == Some(&b'.');
+    let part = if has_point { digits(start + whole + 1) } else { 0 };
+
+    if whole + part == 0 {
+        return 0;
+    }
+
+    let end = start + whole + usize::from(has_point) + part;
+
+    if !matches!(bytes.get(end), Some(b'e' | b'E')) {
+        return end;
+    }
+
+    let power = end + 1 + sign(end + 1);
+    let size = if power <= bytes.len() { digits(power) } else { 0 };
+
+    if size > 0 { power + size } else { end }
 }
 
 #[cfg(test)]
@@ -194,13 +278,41 @@ mod tests {
 
     #[test]
     fn reads_settings_of_klipper() {
-        let limits = line("SET_VELOCITY_LIMIT ACCEL=5000 ACCEL_TO_DECEL=2500 SQUARE_CORNER_VELOCITY = 7.5");
+        let limits =
+            line("SET_VELOCITY_LIMIT Accel=5e3 VELOCITY=-5 ACCEL_TO_DECEL=2500x SQUARE_CORNER_VELOCITY = 7.5;A=1");
 
-        assert_eq!(limits.setting("ACCEL"), Some(5000.0));
-        assert_eq!(limits.setting("SQUARE_CORNER_VELOCITY"), Some(7.5));
-        assert_eq!(limits.setting("VELOCITY"), None);
-        assert_eq!(line("A ACCEL=fast").setting("ACCEL"), Some(0.0));
-        assert_eq!(line("A ACCEL=1.2.3").setting("ACCEL"), Some(1.2));
+        assert_eq!(
+            limits.number_parameters().collect::<Vec<_>>(),
+            [("Accel", 5000.0), ("SQUARE_CORNER_VELOCITY", 7.5)]
+        );
+        assert_eq!(limits.parameter("ACCEL_TO_DECEL"), Some("2500x"));
+        assert_eq!(limits.parameter("accel"), Some("5e3"));
+        assert_eq!(limits.parameter("A"), None);
         assert_eq!(line("A ADVANCE=1 ADVANCE=.02 ADVANCE=x").last_setting("ADVANCE"), Some(0.02));
+    }
+
+    #[test]
+    fn a_text_may_start_with_a_number() {
+        for (text, number) in [("100abc", 100.0), ("-.5e1e", -5.0), ("1e", 1.0), ("2.", 2.0), ("3e+", 3.0)] {
+            assert_eq!(leading_number(text), Some(number), "{text}");
+        }
+
+        for text in ["", ".", "+", "e5", "-e", "é1"] {
+            assert_eq!(leading_number(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn axes_may_be_named_together() {
+        assert_eq!(line("G28 XY ; Z").homed_axes(), [true, true, false]);
+        assert_eq!(line("G28 x0 Z").homed_axes(), [true, false, true]);
+        assert_eq!(line("G28 O Yes Zé").homed_axes(), [false; 3]);
+        assert_eq!(line("G28").homed_axes(), [false; 3]);
+    }
+
+    #[test]
+    fn comments_may_have_spaces_before_them() {
+        assert_eq!(line(" \t;TYPE:Skirt").comment(), Some("TYPE:Skirt"));
+        assert_eq!(line("G1 ;TYPE:Skirt").comment(), None);
     }
 }

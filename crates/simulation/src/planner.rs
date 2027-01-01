@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCodeProcessor.cpp, which follows Marlin's planner.cpp.
+// Ported from OrcaSlicer 2.5.5: GCodeProcessor.cpp, which follows Marlin's planner.cpp.
 
 //! How fast the head really goes. A printer looks some moves ahead, and slows down in time for corners.
 
+use crate::klipper::{Klipper, Outlook};
 use crate::{Move, MoveKind};
 
 /// Lengths up to this, in millimetres, are nothing.
@@ -99,11 +100,32 @@ pub(crate) struct Block {
     /// Whether the move is long enough to slow down from its speed to `safe_speed`.
     pub is_long: bool,
     pub has_changed: bool,
+    /// What only Klipper's planner needs.
+    pub outlook: Outlook,
 }
 
 impl Block {
     pub fn plan(&mut self) {
         self.course.plan(self.wanted_speed);
+    }
+
+    fn time(&self, is_klipper: bool) -> f64 {
+        let Course { length, acceleration, start_speed, top_speed, end_speed, .. } = self.course;
+
+        if !is_klipper || top_speed <= 0.0 {
+            return self.course.time().into();
+        }
+
+        // From the speeds, as lengths are not exact enough close to a stop.
+        let top = f64::from(top_speed);
+        let steady = f64::from(length) / top;
+
+        if acceleration <= 0.0 {
+            return steady;
+        }
+
+        let [rise, fall] = [start_speed, end_speed].map(|speed| top - f64::from(speed));
+        steady + (rise * rise + fall * fall) / (2.0 * f64::from(acceleration) * top)
     }
 }
 
@@ -112,6 +134,8 @@ type Wait = (Option<MoveKind>, f32);
 
 #[derive(Debug, Default)]
 pub(crate) struct Planner {
+    /// For printers with that firmware. All others are taken to plan like Marlin.
+    pub klipper: Option<Klipper>,
     blocks: Vec<Block>,
     waits: Vec<Wait>,
     /// A long sum of small numbers, so with more digits than those have.
@@ -121,17 +145,25 @@ pub(crate) struct Planner {
 }
 
 impl Planner {
-    pub fn is_empty(&self) -> bool {
-        self.blocks.is_empty()
+    pub fn new(klipper: Option<Klipper>) -> Self {
+        Self { klipper, ..Self::default() }
+    }
+
+    pub fn last(&self) -> Option<&Block> {
+        self.blocks.last()
     }
 
     pub fn push(&mut self, block: Block) {
+        if let Some(klipper) = self.klipper.as_mut().filter(|_| !self.blocks.is_empty()) {
+            klipper.pass(&block);
+        }
+
         self.blocks.push(block);
     }
 
     /// Times the moves that the printer is done with, once enough are waiting.
     pub fn advance(&mut self, moves: &mut [Move]) {
-        if self.blocks.len() > WAITING {
+        if self.klipper.as_ref().map_or(self.blocks.len() > WAITING, Klipper::is_due) {
             self.finish(moves, QUEUE, None, false);
         }
     }
@@ -139,6 +171,7 @@ impl Planner {
     /// The printer stops, and waits for some seconds.
     pub fn stop(&mut self, moves: &mut [Move], seconds: f32, kind: Option<MoveKind>) {
         self.finish(moves, 0, Some((kind, seconds)), false);
+        self.klipper.iter_mut().for_each(Klipper::start_over);
     }
 
     pub fn end(&mut self, moves: &mut [Move]) {
@@ -148,7 +181,9 @@ impl Planner {
     fn finish(&mut self, moves: &mut [Move], kept: usize, wait: Option<Wait>, is_last: bool) {
         let wait = wait.filter(|(_, seconds)| *seconds > 0.0);
 
-        if self.blocks.len() < 2 && !(is_last && !self.waits.is_empty()) {
+        let least = if self.klipper.is_some() { 1 } else { 2 };
+
+        if self.blocks.len() < least && !(is_last && !self.waits.is_empty()) {
             self.waits.extend(wait);
             return;
         }
@@ -162,25 +197,28 @@ impl Planner {
             }
         }
 
-        self.find_speeds();
-
-        let done = self.blocks.len() - kept;
+        let done = if let Some(klipper) = &mut self.klipper {
+            klipper.plan(&mut self.blocks, kept > 0)
+        } else {
+            self.find_speeds();
+            self.blocks.len() - kept
+        };
         let mut waits = waits.into_iter().peekable();
 
         for block in &self.blocks[..done] {
             let wait = waits.next_if(|(kind, _)| kind.is_none_or(|kind| kind == block.kind));
-            let time = block.course.time() + wait.map_or(0.0, |(_, seconds)| seconds);
+            let time = block.time(self.klipper.is_some()) + wait.map_or(0.0, |(_, seconds)| f64::from(seconds));
 
-            self.time += f64::from(time);
-            moves[block.index].time = time;
+            self.time += time;
+            moves[block.index].time = time as f32;
             moves[block.index].course = block.course;
 
             if block.is_preparation {
-                self.preparation += time;
+                self.preparation = (f64::from(self.preparation) + time) as f32;
             }
 
             if block.is_first_layer {
-                self.first_layer += time;
+                self.first_layer = (f64::from(self.first_layer) + time) as f32;
             }
         }
 
@@ -193,8 +231,9 @@ impl Planner {
 
         self.blocks.drain(..done);
 
-        // The moves before it are done, so its start is settled.
-        if let Some(first) = self.blocks.first_mut() {
+        // The moves before it are done, so its start is settled. Klipper's are only done when what follows cannot change
+        // them.
+        if let Some(first) = self.blocks.first_mut().filter(|_| self.klipper.is_none()) {
             first.most_start_speed = first.course.start_speed;
         }
     }

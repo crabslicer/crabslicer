@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCodeProcessor.cpp and ArcWelder.hpp, which follow Marlin and Prusa's firmware.
+// Ported from OrcaSlicer 2.5.5: GCodeProcessor.cpp and ArcWelder.hpp, which follow Marlin and Prusa's firmware.
 
 //! Arcs. The printer makes many short moves of each.
 
@@ -22,7 +22,7 @@ const MOST_MOVES: f64 = 100_000.0;
 impl Reader {
     pub(crate) fn go_around(&mut self, line: Line, is_clockwise: bool) -> Result<(), SimulationError> {
         let words = line.move_words();
-        let to: Axes = std::array::from_fn(|axis| self.place(axis, words.axes[axis].map(f64::from)));
+        let to: Axes = std::array::from_fn(|axis| self.place(axis, words.axes[axis]));
         let Some(mut middle) = self.middle_of(line, to, is_clockwise) else { return Ok(()) };
 
         if self.is_inches {
@@ -57,7 +57,7 @@ impl Reader {
             center,
             angle,
             radius,
-            speed: words.speed.map(|speed| speed * PER_SECOND),
+            speed: words.speed.map(|speed| speed as f32 * PER_SECOND),
             filament: words.axes[E].map(|_| (to[E] - from[E]) as f32),
         };
 

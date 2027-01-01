@@ -42,6 +42,7 @@ const NAMES: [&str; NUMBERS] = [
 type Row = [f32; NUMBERS];
 
 const Z: usize = 7;
+const JERK: usize = 17;
 const TIME: usize = 18;
 const REAL_SPEED: usize = 19;
 
@@ -143,6 +144,34 @@ fn speeds(course: &Course, from: [f32; 3], to: [f32; 3]) -> (Vec<([f32; 3], f32)
     (splits, if is_steady || !slows_down { top_speed } else { end_speed })
 }
 
+/// The first seam, and the move that its wall begins after, if that is still part of the start G-code.
+fn seam_from_preparation(moves: &[Move]) -> Option<(usize, usize)> {
+    let is_wall = |step: &Move| step.kind == MoveKind::Extrude && step.role == Role::OuterWall;
+    let start = moves.iter().position(is_wall)?.checked_sub(1).filter(|start| moves[*start].is_preparation)?;
+    let seam = moves.iter().position(|step| step.kind == MoveKind::Seam)?;
+    // Another wall may have come first, without a seam.
+    moves[start + 1..seam].iter().all(|step| step.kind == MoveKind::Extrude).then_some((start, seam))
+}
+
+/// OrcaSlicer has no seam where the height of the start G-code, as it has it, is too far from that of the wall. Takes
+/// such a seam away, and gives the original's row that stands in its place.
+fn take_far_seam(moves: &mut Vec<Move>, original: &[Row]) -> Option<usize> {
+    let (start, seam) = seam_from_preparation(moves)?;
+    let mut given = original.iter().enumerate().filter(|(_, row)| row[4] == 0.0);
+    let (from, to) = (moves[start].to, moves[seam - 1].to);
+    let by = [to[0] - from[0], to[1] - from[1], to[2] - given.nth(start)?.1[Z]];
+
+    if by.iter().map(|by| by * by).sum::<f32>() < 0.0625 {
+        return None;
+    }
+
+    let (index, given) = given.nth(seam - start - 1)?;
+    moves.remove(seam);
+    // Digits are lost at a seam, and so the move after one seems to go somewhere.
+    moves.get_mut(seam)?.jerk = given[JERK];
+    Some(index)
+}
+
 /// The port's moves as OrcaSlicer has them. `original` are its own, for what is different on purpose.
 fn as_original(moves: &[Move], original: &[Row]) -> Vec<Row> {
     let mut rows: Vec<Row> = moves.iter().map(row).collect();
@@ -154,6 +183,10 @@ fn as_original(moves: &[Move], original: &[Row]) -> Vec<Row> {
         if let Some(given) = given.next().filter(|_| step.is_preparation && step.kind != MoveKind::Seam) {
             row[Z] = given[Z];
         }
+    }
+
+    if let Some((start, seam)) = seam_from_preparation(moves) {
+        rows[seam][Z] = 0.5 * (rows[seam - 1][Z] + rows[start][Z]);
     }
 
     let place = |row: &Row| [row[5], row[6], row[7]];
@@ -225,7 +258,13 @@ fn follow(reference: &Path, job: &Path, settings: &Settings, gcode: &str) -> Res
 
 /// What differs first, if anything does.
 fn difference(simulation: &Simulation, times: [f32; 3], original: &[Row], gcode: &str) -> Option<String> {
-    let own = as_original(&simulation.moves, original);
+    /// How many moves the digits matter for that are lost at a seam.
+    const SHAKEN: usize = 10;
+
+    let mut moves = simulation.moves.clone();
+    let taken = take_far_seam(&mut moves, original);
+    let is_shaken = |index: usize| taken.is_some_and(|taken| (taken..taken + SHAKEN).contains(&index));
+    let own = as_original(&moves, original);
 
     for (index, (own, original)) in own.iter().zip(original).enumerate() {
         for (number, name) in NAMES.iter().enumerate() {
@@ -234,7 +273,9 @@ fn difference(simulation: &Simulation, times: [f32; 3], original: &[Row], gcode:
             let is_shown = original[4] == 0.0 || number < 8 || number == REAL_SPEED;
             let is_early_seam = is_seam && number == REAL_SPEED && original[number] == 0.0;
 
-            if is_shown && !is_early_seam && own[number] != original[number] {
+            let is_near = is_shaken(index) && (own[number] - original[number]).abs() < 1e-5 * original[number].abs();
+
+            if is_shown && !is_early_seam && !is_near && own[number] != original[number] {
                 let line = gcode.lines().nth(original[0] as usize - 1).unwrap_or_default();
                 return Some(format!(
                     "move {index}, {name}: original {:?}, port {:?}, at line {} “{line}”",
@@ -313,6 +354,7 @@ impl Random {
         for (key, values) in [
             ("gcode_flavor", &["marlin", "marlin2", "klipper", "reprapfirmware", "repetier"][..]),
             ("machine_load_filament_time", &["0", "17"]),
+            ("printer_model", &["any", "Elegoo Centauri Carbon", "elegoo centauri 2", "Elegoo Neptune"]),
             ("z_offset", &["0", "0", "-0.15"]),
             ("filament_diameter", &["1.75", "2.85"]),
             ("retraction_length", &["0.8", "5"]),
@@ -341,12 +383,18 @@ impl Random {
         let mut say = |line: String| lines.push_str(&(line + "\n"));
         let count = self.one(&[3, 40, 400, 1500]);
         let usual = self.one(&[0.02, 0.4, 6.0, 60.0]);
+        // Every tenth one or so waits after the print, too.
+        let end = self.below(10 * count);
         let (mut at, mut heading, mut turn, mut height) = ([100.0, 100.0], 0.0_f64, 0.1, 0.2);
         let mut ring: Option<([f64; 2], u64)> = None;
 
         say(self.one(&["M83", "M83", "M82"]).into());
 
-        for _ in 0..count {
+        for index in 0..count {
+            if index == end {
+                say("; MACHINE_END_GCODE_START".into());
+            }
+
             let [s, t] = [self.number(3), self.number(200)];
             let small = self.number(1) * 0.05 * usual;
 
@@ -407,30 +455,95 @@ impl Random {
                 }
                 52 => say(format!("G1 E-{s:.3} F{}", 600 + self.below(3000))),
                 53 => say(format!("G1 E{s:.3}")),
-                54 => say(format!("{} {}{s:.2}", self.one(&["G4", "G4", "M400"]), self.one(&['S', 'P']))),
-                55 => say(self.one(&["G28", "G28 X", "G28 Z Y", "G29", "M1", "M191 S60", "M191 S30", "M702 C"]).into()),
+                54 => say(format!("{} {}{s:.2}", self.one(&["G4", "G4", "M400"]), self.one(&["S", "P", "; "]))),
+                55 => say(self
+                    .one(&[
+                        "G28", "G28 X", "G28 Z Y", "G28 xZ", "G28 X0", "G29", "M190 S60", "M1", "M191 S60", "M191 S30",
+                        "M702 C",
+                    ])
+                    .into()),
                 56 => say(self.one(&["G90", "G90", "G90", "G91\nG1 X1 Y2 Z.1 E.1\nG90", "M82", "M83"]).into()),
                 57 => say(format!("G92 {}", self.one(&["E0", "E0", "E5.5", "X10 Y10", "A0", "", "Z1 E1"]))),
-                58 => say(format!("M204 {}{}", self.one(&["S", "P", "T", "R", "P900 T", "S700 T"]), 10.0 * t + 100.0)),
-                59 => say(format!("M205 {}{:.2}", self.one(&["X", "Y", "Z", "E", "X9 Y", "S", "T", "J0.0"]), s * 4.0)),
+                58 => say(format!(
+                    "M204 {}{}",
+                    self.one(&["S", "P", "T", "R", "P900 T", "S700 T", "T900 P"]),
+                    10.0 * t + 100.0
+                )),
+                59 => say(format!(
+                    "M205 {}{:.2}",
+                    self.one(&["X", "Y", "Z", "E", "X9 Y", "S", "T", "J0.0", "J0.0"]),
+                    s * 4.0
+                )),
                 60 => say(format!("M566 {}{:.1}", self.one(&["X", "Y", "Z", "E"]), t * 3.0)),
                 61 => say(format!("M201 {}{}", self.one(&["X", "Y", "Z", "E", "X500 Y"]), 20.0 * t + 50.0)),
                 62 => say(format!("M203 {}{}", self.one(&["X", "Y", "Z", "E", "X50 Y"]), t + 2.0)),
                 63 => say(format!(
                     "SET_VELOCITY_LIMIT {}{t}",
-                    self.one(&["ACCEL=", "VELOCITY=", "SQUARE_CORNER_VELOCITY=", "ACCEL=300 ACCEL_TO_DECEL="])
+                    self.one(&[
+                        "ACCEL=",
+                        "VELOCITY=",
+                        "SQUARE_CORNER_VELOCITY=",
+                        "ACCEL=300 ACCEL_TO_DECEL=",
+                        "Accel_To_Decel=",
+                        "ACCEL_TO_DECEL=90 MINIMUM_CRUISE_RATIO = .",
+                        "MINIMUM_CRUISE_RATIO=0.",
+                        "MINIMUM_CRUISE_RATIO=",
+                        "ACCEL=7e3 VELOCITY=-"
+                    ])
                 )),
                 64 => say(format!("{}{s}", self.one(&["SET_PRESSURE_ADVANCE ADVANCE=", "M900 K", "M572 D0 S"]))),
                 65 => say(format!(
                     "{}{t:.0}",
-                    self.one(&["M104 S", "M109 S", "M106 S", "M106 P1 S", "M106 P2 S", "M109 T0 R"])
+                    self.one(&[
+                        "M104 S",
+                        "M109 S",
+                        "M106 S",
+                        "M106 P1 S",
+                        "M106 P2 S",
+                        "M109 T0 R",
+                        "M104 T1 S",
+                        "M104 T2 S",
+                        "G10 P0 R30 S",
+                        "G10 P1 S",
+                        "G10 S-"
+                    ])
                 )),
-                66 => {
-                    say(self.one(&["M107", "M106", "g1 x5", "G0 X100 Y100 F9000", "T0", "T1", "T0", "; text"]).into())
+                66 => say(self
+                    .one(&[
+                        "M107",
+                        "M106",
+                        "g1 x5",
+                        "G0 X100 Y100 F9000",
+                        "T0",
+                        "T1",
+                        "T0",
+                        "; text",
+                        "T2",
+                        " ;TYPE:Skirt",
+                    ])
+                    .into()),
+                67 if self.below(2) == 0 => {
+                    let [length, number] = [self.number(300), self.number(400)];
+                    say(format!(
+                        "M6211 L{length:.1} T0 {}{number:.1}",
+                        self.one(&["", "K", "M", "N", "P", "S", "S200 R"])
+                    ));
                 }
                 67 => say(self.one(&["G10", "G11", "G22", "G23", "M221 S95", "M221 S100", "SYNC T2"]).into()),
                 68 => say(self
-                    .one(&["M401", "M402", "M402 X F1200", "G20\nG1 X4 Y4 E.1 F90\nG21", "M132 X Y Z E"])
+                    .one(&[
+                        "M401",
+                        "M402",
+                        "M402 X F1200",
+                        "G20\nG1 X4 Y4 E.1 F90\nG21",
+                        "M132 X Y Z E",
+                        "SAVE_GCODE_STATE",
+                        "SAVE_GCODE_STATE NAME=a",
+                        "RESTORE_GCODE_STATE",
+                        "restore_gcode_state name=a MOVE=1",
+                        "RESTORE_GCODE_STATE MOVE=1 MOVE_SPEED=70x NAME=a",
+                        "RESTORE_GCODE_STATE NAME=b MOVE=1",
+                    ])
                     .into()),
                 _ => say(self.one(&[";WIPE_START", ";WIPE_END", ";WIPE_END"]).into()),
             }
