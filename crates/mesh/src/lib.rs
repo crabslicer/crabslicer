@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: TriangleMesh.cpp (create_edge_map, its_face_edge_ids).
+// Ported from OrcaSlicer 2.5.5: TriangleMesh.cpp (create_edge_map, its_face_edge_ids).
 
 //! Triangle meshes that share their vertices, read from STL and OBJ files or made in memory.
 

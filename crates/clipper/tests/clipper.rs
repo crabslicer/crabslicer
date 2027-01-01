@@ -2,8 +2,9 @@
 // Ported from OrcaSlicer 2.5.5: tests/libslic3r/test_clipper_utils.cpp and test_clipper_offset.cpp.
 
 use crabslicer_clipper::{
-    ClipError, Clipper, Corner, End, FillRule, Operation, Role, clip, clip_to_regions, cut_paths, offset,
-    offset_polygon, offset_polygons, offset_to_regions, offset_twice, simplify, trace_inside, unite, widen_path,
+    ClipError, Clipper, Corner, End, FillRule, Operation, Role, clip, clip_by_piece, clip_to_regions, cut_paths,
+    offset, offset_polygon, offset_polygons, offset_to_regions, offset_twice, simplify, trace_inside, unite,
+    widen_path,
 };
 use crabslicer_geometry::{Point, Polygon, Region, path_length};
 
@@ -363,6 +364,70 @@ fn a_misplaced_hole_may_touch_the_outline_at_every_point() {
         polygon([(1500002, 22999999), (20333332, 22999999), (19999999, 22000001), (6999998, 20000001), (12999995, 13)]);
 
     assert_subtracts([subject, clip], [(10000000, 22500000, 0)]);
+}
+
+/// "Tiled diff and intersection return the same polygons as the plain calls".
+#[test]
+fn clipping_by_piece_gives_the_same() {
+    const COUNT: i64 = 40;
+    const CELL: i64 = 2_000_000;
+    const SPAN: i64 = COUNT * CELL;
+    let rectangle = |x: i64, y: i64, width: i64, height: i64| {
+        polygon([(x, y), (x + width, y), (x + width, y + height), (x, y + height)])
+    };
+    let hole = |x, y, width, height| {
+        let mut hole = rectangle(x, y, width, height);
+        hole.points.reverse();
+        hole
+    };
+
+    let subject: Vec<Region> = (0..COUNT * COUNT)
+        .map(|index| (index % COUNT * CELL, index / COUNT * CELL))
+        .map(|(x, y)| {
+            Region::new(rectangle(x, y, 1_500_000, 1_500_000), vec![hole(x + 300_000, y + 300_000, 900_000, 900_000)])
+        })
+        .collect();
+
+    // Bands across many of them, and a large square with holes.
+    let mut clip: Vec<Polygon> = (0..8)
+        .map(|index| index * SPAN / 8)
+        .map(|y| {
+            let end = y + 900_000;
+            polygon([(-CELL, y), (SPAN, y + CELL * 3), (SPAN, end + CELL * 3), (-CELL, end)])
+        })
+        .collect();
+    clip.push(rectangle(SPAN / 4, SPAN / 4, SPAN / 2, SPAN / 2));
+    clip.extend(
+        (0..4).map(|index| hole(SPAN / 4 + 3_100_000 + index * 9_700_000, SPAN / 4 + 5_300_000, 5_000_000, 20_000_000)),
+    );
+
+    let contours = |regions: Vec<Region>| {
+        let mut contours: Vec<Vec<(i64, i64)>> = regions
+            .iter()
+            .flat_map(Region::polygons)
+            .map(|contour| from_least(contour.clone()).points.iter().map(|point| (point.x, point.y)).collect())
+            .collect();
+        contours.sort();
+        contours
+    };
+
+    for operation in [Operation::Difference, Operation::Intersection] {
+        for (growth, tolerance) in [(0.0, 0), (10.0, 1)] {
+            let grown = if growth == 0.0 { clip.clone() } else { offset_polygons(&clip, growth, DEFAULT).unwrap() };
+            let whole =
+                clip_to_regions(operation, subject.iter().flat_map(Region::polygons), &grown, FillRule::NonZero);
+            let (whole, pieces) =
+                (contours(whole.unwrap()), contours(clip_by_piece(operation, &subject, &clip, growth, 100).unwrap()));
+
+            assert!(whole.len() > 100);
+            assert_eq!(whole.len(), pieces.len());
+
+            for (a, b) in whole.iter().zip(&pieces) {
+                assert_eq!(a.len(), b.len());
+                assert!(a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= tolerance));
+            }
+        }
+    }
 }
 
 const S: i64 = 1_000_000;

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: PrintObject.cpp (detect_surfaces_type).
+// Ported from OrcaSlicer 2.5.5: PrintObject.cpp (detect_surfaces_type).
 
 use crabslicer_clipper::{
-    ClipError, Corner, FillRule, Operation, clip_to_regions, offset_polygons, offset_to_regions, offset_twice,
+    ClipError, Corner, FillRule, Operation, clip_by_piece, clip_to_regions, offset_polygons, offset_to_regions,
+    offset_twice,
 };
-use crabslicer_geometry::{Polygon, Region, Scale};
+use crabslicer_geometry::{Bounds, Polygon, Region, Scale};
 
 use crate::{MAX_COORDINATE, SliceError, map_layers};
 
@@ -64,6 +65,9 @@ impl Default for SurfaceParams {
 
 /// Moves the clipping sides out a little, so that sides that all but coincide leave no slivers.
 const SAFETY_OFFSET: f32 = 10.0;
+
+/// In millimetres. What is further from something than this does not touch it.
+const NEAR: f64 = 0.0001;
 
 /// Splits the regions of every layer, lowest first, by whether there is material above and below them.
 ///
@@ -135,9 +139,14 @@ fn split_layer(
     let narrow = width as f32 / 10.0;
     let overhang = if params.is_fully_supported { SurfaceKind::Bottom } else { SurfaceKind::Bridge };
 
+    let near = params.scale.scaled(NEAR) as i64;
+    let by_piece =
+        |operation, subject: &[Region], clip: &[Polygon], growth| clip_by_piece(operation, subject, clip, growth, near);
+
     let not_covered = |kind, other: Option<&[Region]>, without_other| match other {
         Some(other) => {
-            let open = subtract_safely(regions, other)?;
+            let other: Vec<Polygon> = other.iter().flat_map(Region::polygons).cloned().collect();
+            let open = by_piece(Operation::Difference, regions, &other, SAFETY_OFFSET)?;
             Ok(with_kind(kind, offset_twice(&open, -narrow, narrow, corner)?))
         }
         None => Ok(all_of(without_other, regions)),
@@ -148,21 +157,23 @@ fn split_layer(
 
     // A thin membrane has nothing above nor below. It is a bottom, so that it gets bridges.
     if !top.is_empty() && !bottom.is_empty() {
-        let thin = clip_to_regions(Operation::Intersection, polygons(&top), polygons(&bottom), FillRule::NonZero)?;
+        let thin = by_piece(Operation::Intersection, &regions_of(&top), &all_polygons(&bottom), 0.0)?;
 
         if !thin.is_empty() {
             if below.is_some() {
                 for crack in &thin {
-                    bottom = without_crack(bottom, crack, (width as f64 * 1.5) as f32)?;
+                    bottom = without_crack(bottom, crack, (width as f64 * 1.5) as f32, near)?;
                 }
             }
 
-            let rest = subtract(polygons(&top), polygons(&bottom))?;
+            let rest = by_piece(Operation::Difference, &regions_of(&top), &all_polygons(&bottom), 0.0)?;
             top = with_kind(SurfaceKind::Top, rest);
         }
     }
 
-    let internal = subtract(regions.iter().flat_map(Region::polygons), polygons(&top).chain(polygons(&bottom)))?;
+    let mut others = all_polygons(&top);
+    others.append(&mut all_polygons(&bottom));
+    let internal = by_piece(Operation::Difference, regions, &others, 0.0)?;
 
     let mut surfaces = with_kind(SurfaceKind::Internal, internal);
     surfaces.append(&mut top);
@@ -172,16 +183,20 @@ fn split_layer(
 }
 
 /// Takes `crack` out of the bottom if it is too narrow for a bridge, unless it is a small part of a wide bottom.
-fn without_crack(bottom: Vec<Surface>, crack: &Region, narrow: f32) -> Result<Vec<Surface>, ClipError> {
+fn without_crack(bottom: Vec<Surface>, crack: &Region, narrow: f32, near: i64) -> Result<Vec<Surface>, ClipError> {
     let corner = Corner::default();
 
     if !offset_to_regions(std::slice::from_ref(crack), -narrow, corner)?.is_empty() {
         return Ok(bottom);
     }
 
+    let bounds_of = |region: &Region| Bounds::of_polygons([&region.outline]).unwrap_or_default();
+    let bounds = bounds_of(crack);
+
     for Surface { region, .. } in &bottom {
-        // OrcaSlicer asks for a safety offset here, but that version of its function ignores it.
-        if subtract(crack.polygons(), region.polygons())?.is_empty()
+        if bounds_of(region).grown(near).contains(bounds)
+            // OrcaSlicer asks for a safety offset here, but that version of its function ignores it.
+            && subtract(crack.polygons(), region.polygons())?.is_empty()
             && region.area() > crack.area() * 2.0
             && !offset_to_regions(&subtract(region.polygons(), crack.polygons())?, -narrow, corner)?.is_empty()
         {
@@ -190,11 +205,16 @@ fn without_crack(bottom: Vec<Surface>, crack: &Region, narrow: f32) -> Result<Ve
     }
 
     let around = offset_to_regions(std::slice::from_ref(crack), narrow, corner)?;
+    let bounds = around.iter().map(bounds_of).reduce(Bounds::merged).unwrap_or_default();
     let mut result = Vec::new();
 
-    for Surface { kind, region } in &bottom {
-        let rest = subtract(region.polygons(), around.iter().flat_map(Region::polygons))?;
-        result.append(&mut with_kind(*kind, rest));
+    for surface in bottom {
+        if bounds_of(&surface.region).overlaps(bounds) {
+            let rest = subtract(surface.region.polygons(), around.iter().flat_map(Region::polygons))?;
+            result.append(&mut with_kind(surface.kind, rest));
+        } else {
+            result.push(surface);
+        }
     }
 
     Ok(result)
@@ -271,8 +291,12 @@ fn all_of(kind: SurfaceKind, regions: &[Region]) -> Vec<Surface> {
     with_kind(kind, regions.to_vec())
 }
 
-fn polygons(surfaces: &[Surface]) -> impl Iterator<Item = &Polygon> {
-    surfaces.iter().flat_map(|surface| surface.region.polygons())
+fn regions_of(surfaces: &[Surface]) -> Vec<Region> {
+    surfaces.iter().map(|surface| surface.region.clone()).collect()
+}
+
+fn all_polygons(surfaces: &[Surface]) -> Vec<Polygon> {
+    surfaces.iter().flat_map(|surface| surface.region.polygons()).cloned().collect()
 }
 
 fn polygons_of(surfaces: &[Surface], kind: SurfaceKind) -> Vec<Polygon> {

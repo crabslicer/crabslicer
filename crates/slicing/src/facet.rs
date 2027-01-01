@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: TriangleMeshSlicer.cpp (slice_facet, slice_facet_at_zs,
+// Ported from OrcaSlicer 2.5.5: TriangleMeshSlicer.cpp (slice_facet, slice_facet_at_zs,
 // transform_mesh_vertices_for_slicing).
 
 //! Cutting one triangle with horizontal planes.

@@ -21,6 +21,8 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 - **Rounding.** OrcaSlicer rounds differently on ARM than on x86, because ARM builds do `a*b+c` in one step. The port
   gives x86's result everywhere. Only lengths in the print time are added up as on ARM, where the
   comparison is made; x86 may differ there in the last digit.
+- **Models of several metres.** OrcaSlicer's test for a point in a polygon overflows beyond about two metres, so that a
+  hole may end up in the wrong place. The port's does not.
 - **Sines.** Rounded and cut-off corners need them, and their last digit differs from system to system. The port has its
   own (the `libm` crate), so that it gives the same result everywhere. About ten in a million random polygon cases then
   differ from OrcaSlicer, by a unit or two (nanometres). With the `system-math` feature, which uses the system's sines
@@ -145,7 +147,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | OrcaSlicer | Here | Left out so far |
 |---|---|---|
 | `fff_print/test_trianglemesh.cpp`, slice behavior | `crates/slicing/tests/slice_mesh.rs` | |
-| `libslic3r/test_clipper_utils.cpp` | `crates/clipper/tests/clipper.rs` | Ordering a tree's contours by distance, clipping in tiles, `diff_expanded` and `top_level_expolygons` |
+| `libslic3r/test_clipper_utils.cpp` | `crates/clipper/tests/clipper.rs` | Ordering a tree's contours by distance, `diff_expanded` and `top_level_expolygons` |
 | `libslic3r/test_clipper_offset.cpp` | `crates/clipper/tests/clipper.rs` | A different offset for each side (`variable_offset`) |
 | `libslic3r/test_stl.cpp` | `crates/mesh/tests/read.rs` | |
 | `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: TriangleMeshSlicer.cpp (make_expolygons, slice_mesh_ex) and ExPolygon.cpp
+// Ported from OrcaSlicer 2.5.5: TriangleMeshSlicer.cpp (make_expolygons, slice_mesh_ex) and ExPolygon.cpp
 // (keep_largest_contour_only).
 
 use crabslicer_clipper::{ClipError, Corner, FillRule, offset_to_regions, offset_twice, simplify, unite};

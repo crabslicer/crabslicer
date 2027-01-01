@@ -321,6 +321,73 @@ pub fn trim_to_bounds<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, bound
     polygons.into_iter().map(trim).filter(|polygon| !polygon.points.is_empty()).collect()
 }
 
+/// As [`clip_to_regions`], but many regions are done a few at a time, each with the part of `clip` that is near. That
+/// is much quicker, and the result is in another order. `clip` is moved outwards by `growth` first, and what is further
+/// than `reach`, which must be more, does not count as near.
+pub fn clip_by_piece(
+    operation: Operation,
+    subject: &[Region],
+    clip: &[Polygon],
+    growth: f32,
+    reach: i64,
+) -> Result<Vec<Region>, ClipError> {
+    let clip_all = |subject: &[Region], clip: &[Polygon]| {
+        let subject = subject.iter().flat_map(Region::polygons);
+
+        if growth == 0.0 {
+            return clip_to_regions(operation, subject, clip, FillRule::NonZero);
+        }
+
+        let clip = offset_polygons(clip, growth, Corner::default())?;
+        clip_to_regions(operation, subject, &clip, FillRule::NonZero)
+    };
+
+    let pieces = pieces_of(subject);
+
+    if pieces.len() <= 1 {
+        return clip_all(subject, clip);
+    }
+
+    let mut result = Vec::new();
+
+    for (bounds, members) in pieces {
+        let bounds = bounds.grown(reach);
+        let is_near = |polygon: &&Polygon| Bounds::of_polygons([*polygon]).is_some_and(|own| own.overlaps(bounds));
+        let near = trim_to_bounds(clip.iter().filter(is_near), bounds);
+        let members: Vec<Region> = members.into_iter().map(|index| subject[index].clone()).collect();
+
+        result.append(&mut clip_all(&members, &near)?);
+    }
+
+    Ok(result)
+}
+
+/// Divides regions over a grid by where their middles are, with a few dozen in each cell.
+fn pieces_of(regions: &[Region]) -> Vec<(Bounds, Vec<usize>)> {
+    const IN_PIECE: f64 = 32.0;
+
+    let side = (regions.len() as f64 / IN_PIECE).sqrt().clamp(1.0, 32.0) as i64;
+    let bounds: Vec<Bounds> =
+        regions.iter().map(|region| Bounds::of_polygons([&region.outline]).unwrap_or_default()).collect();
+    let Some(all) = bounds.iter().copied().reduce(Bounds::merged).filter(|_| side > 1) else {
+        return Vec::new();
+    };
+
+    let (width, height) = ((all.max.x - all.min.x) / side + 1, (all.max.y - all.min.y) / side + 1);
+    let mut pieces: Vec<Option<(Bounds, Vec<usize>)>> = vec![None; (side * side) as usize];
+
+    for (index, &own) in bounds.iter().enumerate() {
+        let column = (((own.min.x + own.max.x) / 2 - all.min.x) / width).clamp(0, side - 1);
+        let row = (((own.min.y + own.max.y) / 2 - all.min.y) / height).clamp(0, side - 1);
+        let (bounds, members) = pieces[(row * side + column) as usize].get_or_insert((own, Vec::new()));
+
+        *bounds = bounds.merged(own);
+        members.push(index);
+    }
+
+    pieces.into_iter().flatten().collect()
+}
+
 /// Grows (or shrinks, when `delta` is negative) regions that do not overlap.
 pub fn offset(regions: &[Region], delta: f32, corner: Corner) -> Result<Vec<Polygon>, ClipError> {
     Ok(to_polygons(offset::offset_regions(regions, delta, corner)?.paths()?))

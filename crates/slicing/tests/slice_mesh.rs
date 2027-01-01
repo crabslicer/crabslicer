@@ -42,7 +42,7 @@ fn areas(mesh: &TriangleMesh, heights: &[f32], params: SliceParams) -> Vec<Vec<f
     layers.iter().map(|layer| layer.iter().map(|polygon| (polygon.area() * unit * unit).round()).collect()).collect()
 }
 
-// Ported from OrcaSlicer 2.4.2: tests/fff_print/test_trianglemesh.cpp, "TriangleMesh: slice behavior". Its list of
+// Ported from OrcaSlicer 2.5.5: tests/fff_print/test_trianglemesh.cpp, "Slice behavior". Its list of
 // heights has an 8 before the 6, by mistake it seems; heights must ascend here.
 mod ported {
     use super::*;
@@ -140,6 +140,36 @@ fn a_plane_on_the_bottom_face_leaves_it_out() {
         areas(&cube(), &[-1.0, 0.0, 0.1, 20.0, 20.1], SliceParams::default()),
         [vec![], vec![], vec![400.0], vec![400.0], vec![],]
     );
+}
+
+/// The sides are two triangles each, and the line between those makes no corner.
+#[test]
+fn a_flat_side_gets_no_points_between_its_corners() {
+    for transform in
+        [Transform::IDENTITY, Transform([[0.8, -0.6, 0.0, 3.0], [0.6, 0.8, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]])]
+    {
+        let params = SliceParams { transform, ..SliceParams::default() };
+        let layers = slice_mesh(&cube(), &[5.0, 10.0], &params, &|| false).unwrap();
+
+        assert_eq!(layers.iter().map(|layer| layer[0].points.len()).collect::<Vec<_>>(), [4, 4]);
+    }
+
+    // With one corner moved by 0.01 mm, two sides are no longer flat.
+    let mut bent = cube();
+    bent.vertices[4] = [20.01, 20.01, 20.0];
+    assert_eq!(slice_mesh(&bent, &[5.0], &SliceParams::default(), &|| false).unwrap()[0][0].points.len(), 6);
+}
+
+#[test]
+fn the_order_of_the_triangles_does_not_matter() {
+    let slice = |mesh: &TriangleMesh| slice_mesh(mesh, &[5.0, 20.0], &SliceParams::default(), &|| false).unwrap();
+    let mut bent = cube();
+    bent.vertices[4] = [20.01, 20.01, 20.0];
+    let layers = slice(&bent);
+    // The edges get their numbers from their vertices.
+    bent.triangles.reverse();
+
+    assert_eq!(slice(&bent), layers);
 }
 
 #[test]

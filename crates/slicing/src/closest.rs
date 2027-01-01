@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Point.hpp (ClosestPointInRadiusLookup).
+// Ported from OrcaSlicer 2.5.5: Point.hpp (ClosestPointInRadiusLookup).
 
 //! Finding the nearest path end within a radius, on a grid.
 

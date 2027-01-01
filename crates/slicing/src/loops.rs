@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: TriangleMeshSlicer.cpp (make_loops, chain_lines_by_triangle_connectivity,
+// Ported from OrcaSlicer 2.5.5: TriangleMeshSlicer.cpp (make_loops, chain_lines_by_triangle_connectivity,
 // chain_open_polylines_exact, chain_open_polylines_close_gaps).
 
 //! Joining a layer's cuts into closed contours, mending what a broken mesh leaves open.
@@ -29,9 +29,15 @@ impl OpenPath {
     }
 }
 
-pub(crate) fn make_loops(segments: Vec<Segment>, scale: Scale) -> Vec<Polygon> {
+/// Edges for which `is_flat` is true get no point.
+pub(crate) fn make_loops(mut segments: Vec<Segment>, is_flat: &[bool], scale: Scale) -> Vec<Polygon> {
+    // So that the order of the triangles does not matter.
+    segments.sort_by_key(|Segment { a, b, a_ref, b_ref }| {
+        ((a_ref.edge, b_ref.edge), (a_ref.vertex, b_ref.vertex), (a.x, a.y), (b.x, b.y))
+    });
+
     let mut loops = Vec::new();
-    let mut open = chain_segments(&segments, &mut loops);
+    let mut open = chain_segments(&segments, is_flat, &mut loops);
 
     // Each is tried with the paths' own directions first, and only then turning some of them round.
     chain_exact(&mut open, &mut loops, false);
@@ -45,7 +51,7 @@ pub(crate) fn make_loops(segments: Vec<Segment>, scale: Scale) -> Vec<Polygon> {
 }
 
 /// Follows the cuts from triangle to triangle. Closed ones go to `loops`; the rest are returned.
-fn chain_segments(segments: &[Segment], loops: &mut Vec<Polygon>) -> Vec<OpenPath> {
+fn chain_segments(segments: &[Segment], is_flat: &[bool], loops: &mut Vec<Polygon>) -> Vec<OpenPath> {
     let sorted_by = |key: fn(&Segment) -> Option<i32>| {
         let mut entries: Vec<(i32, usize)> =
             segments.iter().enumerate().filter_map(|(index, segment)| Some((key(segment)?, index))).collect();
@@ -55,6 +61,7 @@ fn chain_segments(segments: &[Segment], loops: &mut Vec<Polygon>) -> Vec<OpenPat
 
     let by_start_edge = sorted_by(|segment| segment.a_ref.edge);
     let by_start_vertex = sorted_by(|segment| segment.a_ref.vertex);
+    let starts_on_flat = |segment: &Segment| segment.a_ref.edge.is_some_and(|edge| is_flat[edge as usize]);
     let mut used = vec![false; segments.len()];
     let mut open = Vec::new();
 
@@ -78,7 +85,10 @@ fn chain_segments(segments: &[Segment], loops: &mut Vec<Polygon>) -> Vec<OpenPat
         while let Some(next) = find(&by_start_edge, segments[last].b_ref.edge, &used)
             .or_else(|| find(&by_start_vertex, segments[last].b_ref.vertex, &used))
         {
-            points.push(segments[next].a);
+            if !starts_on_flat(&segments[next]) {
+                points.push(segments[next].a);
+            }
+
             used[next] = true;
             last = next;
         }
@@ -86,6 +96,10 @@ fn chain_segments(segments: &[Segment], loops: &mut Vec<Polygon>) -> Vec<OpenPat
         let (start, end) = (segments[first].a_ref, segments[last].b_ref);
 
         if start.meets(end) {
+            if starts_on_flat(&segments[first]) {
+                points.remove(0);
+            }
+
             loops.push(Polygon::new(points));
             continue;
         }

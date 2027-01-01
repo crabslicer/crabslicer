@@ -175,6 +175,8 @@ impl Random {
         let (kind, corner) = (self.below(KINDS.len() as u64) as usize, self.below(3) as usize);
         // Thinner walls do not count as any, and thicker ones are refused.
         let grid = match kind {
+            // Further out, OrcaSlicer's numbers overflow when it looks for what lies in what.
+            8 => grid.min(1_000_000_000),
             9 => grid.clamp(1000, 100_000_000_000),
             // Of a size that can be printed.
             10 => [2_000_000, 10_000_000, 50_000_000][self.below(3) as usize],

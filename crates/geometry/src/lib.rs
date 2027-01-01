@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: libslic3r.h, Point.hpp, MultiPoint.hpp, Polygon.cpp,
-// ExPolygon.cpp, Line.hpp, and clipper.cpp's Orientation().
+// Ported from OrcaSlicer 2.5.5: libslic3r.h, Point.hpp, MultiPoint.hpp, Polygon.cpp,
+// ExPolygon.cpp and Line.hpp.
 
 //! Integer points and polygons.
 //!
@@ -85,6 +85,19 @@ impl Bounds {
     /// With every side `by` further out.
     pub fn grown(self, by: i64) -> Self {
         Self { min: Point::new(self.min.x - by, self.min.y - by), max: Point::new(self.max.x + by, self.max.y + by) }
+    }
+
+    /// Around both.
+    pub fn merged(self, other: Self) -> Self {
+        Self {
+            min: Point::new(self.min.x.min(other.min.x), self.min.y.min(other.min.y)),
+            max: Point::new(self.max.x.max(other.max.x), self.max.y.max(other.max.y)),
+        }
+    }
+
+    /// Whether all of `other` lies in it. It may touch the sides.
+    pub fn contains(self, other: Self) -> bool {
+        self.min.x <= other.min.x && self.min.y <= other.min.y && self.max.x >= other.max.x && self.max.y >= other.max.y
     }
 
     pub fn overlaps(self, other: Self) -> bool {
@@ -188,14 +201,14 @@ impl Polygon {
                 if from.x >= point.x && to.x > point.x {
                     is_inside = !is_inside;
                 } else if from.x >= point.x || to.x > point.x {
-                    let side = (from.x - point.x) as f64 * (to.y - point.y) as f64
-                        - (to.x - point.x) as f64 * (from.y - point.y) as f64;
+                    let side = i128::from(from.x - point.x) * i128::from(to.y - point.y)
+                        - i128::from(to.x - point.x) * i128::from(from.y - point.y);
 
-                    if side == 0.0 {
+                    if side == 0 {
                         return Place::OnSide;
                     }
 
-                    if (side > 0.0) == (to.y > from.y) {
+                    if (side > 0) == (to.y > from.y) {
                         is_inside = !is_inside;
                     }
                 }

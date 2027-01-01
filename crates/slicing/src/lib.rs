@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: TriangleMeshSlicer.cpp (slice_mesh, slice_mesh_ex and what they call).
+// Ported from OrcaSlicer 2.5.5: TriangleMeshSlicer.cpp (slice_mesh, slice_mesh_ex and what they call).
 
 //! Cuts a mesh with horizontal planes, joins the cuts into closed contours, and those into solid regions with holes.
 //! Then finds which parts of each layer are a top or a bottom of the model.
 
 mod closest;
 mod facet;
+mod flat;
 mod loops;
 mod regions;
 mod surfaces;
@@ -114,6 +115,7 @@ pub fn slice_mesh(
 
     // 1. Cut every triangle at the heights it reaches.
     let edge_ids = face_edge_ids(mesh);
+    let is_flat = flat::flat_edges(mesh, &edge_ids, params);
     let vertices = facet::scale_vertices(mesh, params, heights.len());
 
     if !vertices.iter().all(|[x, y, z]| x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE && z.is_finite()) {
@@ -136,7 +138,7 @@ pub fn slice_mesh(
             return Err(SliceError::Cancelled);
         }
 
-        Ok(apply_mode(loops::make_loops(segments, params.scale), params.mode_of(layer)))
+        Ok(apply_mode(loops::make_loops(segments, &is_flat, params.scale), params.mode_of(layer)))
     })
 }
 

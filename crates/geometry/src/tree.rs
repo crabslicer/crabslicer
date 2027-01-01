@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: KDTreeIndirect.hpp.
+// Ported from OrcaSlicer 2.5.5: KDTreeIndirect.hpp.
 
 //! Finds which of many places are close to another.
 
