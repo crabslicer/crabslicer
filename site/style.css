@@ -7,16 +7,6 @@
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body { margin: 0; background: #eef1f6; color: #1f2530; font: 18px/1.55 'Ubuntu Sans', system-ui, sans-serif; }
-
-/* A build plate behind the page: a line every 24 px and a stronger one every 120, so that the text starts on a line. */
-body {
-  background-image:
-    linear-gradient(to right, #cdd4e0 1px, transparent 1px), linear-gradient(#cdd4e0 1px, transparent 1px),
-    linear-gradient(to right, #e0e5ed 1px, transparent 1px), linear-gradient(#e0e5ed 1px, transparent 1px);
-  background-size: 120px 120px, 120px 120px, 24px 24px, 24px 24px;
-  background-position: calc(50% + 60px) 0, calc(50% + 60px) 0, calc(50% + 12px) 0, calc(50% + 12px) 0;
-}
-@media (max-width: 1200px) { body { background-position: 0 0; } }
 img { display: block; }
 a { color: #a93712; }
 a:hover { color: #7d2608; }
