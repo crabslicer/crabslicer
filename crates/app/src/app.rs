@@ -299,8 +299,8 @@ pub struct App {
     choices: Choices,
     /// The file of profiles that is on its way.
     arriving: Option<String>,
-    /// As soon as there are a model and profiles.
-    slices_soon: bool,
+    /// Until the first model is there, which in a browser is the one that the page starts with.
+    awaits_starter: bool,
     running: Option<Running>,
     finished: Option<Finished>,
     error: Option<String>,
@@ -372,7 +372,7 @@ impl App {
             brand: if brand.is_empty() { Profiles::GENERIC.into() } else { brand },
             choices,
             arriving: Some(files::BRANDS.into()),
-            slices_soon: cfg!(target_arch = "wasm32"),
+            awaits_starter: cfg!(target_arch = "wasm32"),
             running: None,
             finished: None,
             error: None,
@@ -434,7 +434,7 @@ impl App {
             self.look_at_all();
         }
 
-        if self.slices_soon && is_sample && is_first {
+        if std::mem::take(&mut self.awaits_starter) && is_sample && is_first {
             self.starter = Some(id);
             self.plate.forget_steps();
         }
@@ -650,15 +650,6 @@ impl App {
 
         for file in context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files)) {
             files::read_dropped(context, file, self.arrived.0.clone());
-        }
-
-        if self.slices_soon && !self.plate.is_empty() && self.arriving.is_none() {
-            self.slices_soon = false;
-
-            // Slicing would hide what went wrong.
-            if self.error.is_none() {
-                self.slice(context);
-            }
         }
 
         let Some(result) = self.running.as_ref().and_then(|running| running.task.result()) else { return };
