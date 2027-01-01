@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- The installer for Windows, which windows.sh makes with WiX 5. It asks nothing, and puts CrabSlicer in the Start menu. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- The UpgradeCode tells Windows that a later version replaces this one. Never change it. -->
+  <Package Name="CrabSlicer" Manufacturer="The CrabSlicer contributors" Version="$(Version)"
+           UpgradeCode="7A75936E-0A93-4F10-AECF-44584446C94E" Scope="perMachine" Compressed="yes">
+    <!-- Builds between two releases have the same version, and replace each other too. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer CrabSlicer is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="CrabSlicer.exe" SourceFile="$(Folder)/CrabSlicer.exe" />
+    <Property Id="ARPPRODUCTICON" Value="CrabSlicer.exe" />
+    <Property Id="ARPURLINFOABOUT" Value="https://crabslicer.org/" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="CrabSlicer" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <Component Directory="INSTALLFOLDER">
+        <File Id="Program" Source="$(Folder)/CrabSlicer.exe" KeyPath="yes">
+          <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="CrabSlicer" WorkingDirectory="INSTALLFOLDER"
+                    Advertise="no" />
+        </File>
+      </Component>
+
+      <Files Directory="INSTALLFOLDER" Subdirectory="licences" Include="$(Folder)/licences/**" />
+    </Feature>
+  </Package>
+</Wix>

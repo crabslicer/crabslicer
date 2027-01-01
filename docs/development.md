@@ -26,6 +26,15 @@ The script fetches OrcaSlicer's source into `reference/src` the first time, and 
 file in `target/profiles`. The app looks for a folder `profiles` beside the program or one folder up, or where
 `CRABSLICER_PROFILES` says. Without it, there are only a few generic printers.
 
+To have them in the program itself, which then needs no folder, name the folder when building. They take 1 MB:
+
+```sh
+CRABSLICER_BUILD_PROFILES=target/profiles cargo build --release -p crabslicer-app
+```
+
+Profiles from a folder that `CRABSLICER_PROFILES` names go before those in the program, and those go before a folder
+near it.
+
 For the browser, and any web server:
 
 ```sh
@@ -40,6 +49,24 @@ published to [the app's page](https://crabslicer.org/app/). The engine builds fo
 without the `parallel` feature.
 
 [app.md](app.md) tells how the app is made.
+
+## Package the desktop app
+
+Each of these runs on its own system, and puts its packages with their checksums into `target/packages`. The profiles are
+in the program, and the licences of everything in it are beside it.
+
+| | Makes | Needs |
+|---|---|---|
+| `packaging/macos.sh` | A disk image, for Apple and Intel processors | `rustup target add aarch64-apple-darwin x86_64-apple-darwin` |
+| `packaging/windows.sh` | An installer and a zip, for x64 | Git's shell, Python and WiX 5: `dotnet tool install --global wix --version 5.0.2` |
+| `packaging/linux.sh` | An AppImage, for x86_64 | Python, and a system that is as old as the oldest it should run on |
+
+[GitHub Actions](../.github/workflows/desktop.yml) does the same for a tag such as `v0.1.0`, or when started by hand. It
+opens each app to see that it stays open, runs the tests on macOS and Windows, and keeps the packages for two weeks.
+
+None of them are signed yet, so macOS and Windows warn about them, or refuse to open them until they are allowed in the
+system's settings. That, a version number and downloads are
+[still to come](https://github.com/crabslicer/crabslicer/issues/19).
 
 [The website](https://crabslicer.org/) has [a repository of its own](https://github.com/crabslicer/crabslicer.github.io).
 It repeats the numbers and the status of the README, so change them together.

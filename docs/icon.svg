@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="CrabSlicer: a crab built of printed layers">
+  <!-- The tile, with the margin that icons have on macOS -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#2f394b"/>
+  <!-- The crab of logo-simple.svg, in the lighter orange that the app has on dark -->
+  <g transform="translate(211 257) scale(2.35)">
+    <g fill="#f0693b">
+      <path d="M46 58 40 20A38 38 0 1 0 79 40Z"/>
+      <path d="M210 58 216 20A38 38 0 1 1 177 40Z"/>
+      <circle cx="108" cy="82" r="10"/>
+      <circle cx="148" cy="82" r="10"/>
+      <rect x="70" y="104" width="116" height="26" rx="13"/>
+      <rect x="44" y="138" width="168" height="26" rx="13"/>
+      <rect x="70" y="172" width="116" height="26" rx="13"/>
+    </g>
+    <path d="M42 90C42 116 50 134 62 148M214 90C214 116 206 134 194 148" fill="none" stroke="#f0693b" stroke-width="14" stroke-linecap="round"/>
+  </g>
+</svg>

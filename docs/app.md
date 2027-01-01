@@ -10,7 +10,8 @@ The brand, printer, process and filament are chosen among OrcaSlicer's own, with
 searched. The app loads one brand at a time, and remembers the choice. A setting that is changed gets a dot, and choosing
 another process undoes the changes. What the engine does not do as the profile asks is listed below the settings.
 
-Without OrcaSlicer's profiles, which are not in this repository, the desktop app has three generic Marlin printers.
+[Packages of the desktop app](development.md#package-the-desktop-app) have the profiles in the program. They are not in
+this repository, and an app that is built without them has three generic Marlin printers.
 
 ## egui and wgpu
 

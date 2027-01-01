@@ -29,11 +29,18 @@ rfd = "0.18"
 serde_json = "1"
 web-time = "1.1"
 
+[build-dependencies]
+flate2 = "1.2"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crabprint = { git = "https://github.com/crabslicer/crabprint", rev = "cd382c5", default-features = false, features = ["blocking", "moonraker", "octoprint"] }
 crabslicer-gcode = { workspace = true, features = ["parallel"] }
 crabslicer-slicing = { workspace = true, features = ["parallel"] }
 crabslicer-toolpaths = { workspace = true, features = ["parallel"] }
+flate2 = "1.2"
 keyring = { version = "3.6", default-features = false, features = ["apple-native", "async-io", "async-secret-service", "crypto-rust", "windows-native"] }
 tokio = { version = "1.55", default-features = false, features = ["macros", "rt", "sync"] }
 

@@ -2,6 +2,10 @@
 
 //! Opens and saves files, on the computer or in a browser.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::io::Read;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -64,18 +68,38 @@ pub fn sample(context: &Context, sample: &'static Sample, sender: Sender<Arrived
     });
 }
 
-/// Reads a file that get-profiles.sh made: from the folder in `CRABSLICER_PROFILES`, or `profiles` near the program.
+/// The profiles that are part of the program, compressed: the name of each file, and what is in it. Empty unless the
+/// program was built with `CRABSLICER_BUILD_PROFILES`.
+#[cfg(not(target_arch = "wasm32"))]
+const BUILT_IN: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/profiles.rs"));
+
+/// Reads a file that get-profiles.sh made: from the folder in `CRABSLICER_PROFILES`, from the program itself, or from
+/// `profiles` near the program.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_profiles(name: &str) -> Result<Vec<u8>, String> {
-    let program = std::env::current_exe().unwrap_or_default();
-    let near = program.ancestors().skip(1).take(2).map(|folder| folder.join("profiles"));
-    let folders = std::env::var_os("CRABSLICER_PROFILES").map(Into::into).into_iter().chain(near);
-    let path = folders.map(|folder| folder.join(format!("{name}.json"))).find(|path| path.exists());
+    let in_folder = |folder: PathBuf| Some(folder.join(format!("{name}.json"))).filter(|path| path.exists());
+    let read = |path: PathBuf| std::fs::read(path).map_err(|error| error.to_string());
 
-    match path {
-        Some(path) => std::fs::read(path).map_err(|error| error.to_string()),
-        None => Err(format!("there is no {name}.json")),
+    if let Some(path) = std::env::var_os("CRABSLICER_PROFILES").and_then(|folder| in_folder(folder.into())) {
+        return read(path);
     }
+
+    if let Some((_, packed)) = BUILT_IN.iter().find(|(file, _)| *file == name) {
+        return unpack(packed);
+    }
+
+    let program = std::env::current_exe().unwrap_or_default();
+    let near = program.ancestors().skip(1).take(2).find_map(|folder| in_folder(folder.join("profiles")));
+
+    near.map_or_else(|| Err(format!("there is no {name}.json")), read)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    flate2::read::DeflateDecoder::new(packed).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+
+    Ok(bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -218,4 +242,21 @@ pub fn save(name: &str, contents: &str) -> Result<bool, String> {
     };
 
     download().map(|()| true).map_err(|_| format!("{name} could not be saved"))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    // Only when it is built as for a download. Otherwise there are none.
+    #[test]
+    fn built_in_profiles_can_be_read() {
+        for (name, packed) in BUILT_IN {
+            let bytes = unpack(packed).unwrap();
+
+            assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_ok(), "{name}");
+        }
+
+        assert!(BUILT_IN.is_empty() || BUILT_IN.iter().any(|(name, _)| *name == BRANDS));
+    }
 }

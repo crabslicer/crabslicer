@@ -1,0 +1,119 @@
+# Builds the desktop app for macOS, Windows and Linux, for the tag of a release or when started by hand. The packages are
+# kept with the run for two weeks. They are not signed, and not published anywhere.
+name: Build the desktop app
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: macos
+            runner: macos-15
+          - system: windows
+            runner: windows-2025
+          # An old one, as the app runs only where glibc is at least as new.
+          - system: linux
+            runner: ubuntu-22.04
+    name: Package for ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      # Git on Windows would change the ends of lines, and has trouble with the long names of some profiles.
+      - if: matrix.system == 'windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - if: matrix.system == 'macos'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      # WiX 6 and later ask for a fee.
+      - if: matrix.system == 'windows'
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - run: ./packaging/${{ matrix.system }}.sh
+
+      - name: Open the app on macOS
+        if: matrix.system == 'macos'
+        run: |
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/image" target/packages/*.dmg
+          ./packaging/smoke.sh "$RUNNER_TEMP/image/CrabSlicer.app/Contents/MacOS/CrabSlicer"
+
+      - name: Install the app on Windows
+        if: matrix.system == 'windows'
+        shell: pwsh
+        run: |
+          $installer = (Get-Item target/packages/*.msi).FullName
+          $result = Start-Process msiexec -ArgumentList "/i `"$installer`" /qn /l*v install.log" -Wait -PassThru
+
+          if ($result.ExitCode -ne 0) {
+              Get-Content install.log
+              exit $result.ExitCode
+          }
+      - name: Open the app on Windows
+        if: matrix.system == 'windows'
+        run: ./packaging/smoke.sh "/c/Program Files/CrabSlicer/CrabSlicer.exe"
+
+      # There is no screen and no graphics card, so programs stand in for both.
+      - name: Open the app on Linux
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends xvfb xauth mesa-vulkan-drivers libxkbcommon-x11-0 \
+              libx11-xcb1 libxcursor1 libxi6 libxrandr2
+          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -s "-screen 0 1600x1000x24" ./packaging/smoke.sh target/packages/*.AppImage
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: crabslicer-${{ matrix.system }}
+          path: target/packages
+          if-no-files-found: error
+          retention-days: 14
+
+  # Linux has its tests in ci.yml.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, windows-2025]
+    name: Test on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - if: startsWith(matrix.runner, 'windows')
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+      - run: cargo test --workspace --locked

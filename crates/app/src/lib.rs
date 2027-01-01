@@ -36,7 +36,7 @@ pub use settings::{Changes, change};
 /// Opens the window, with the models in the files.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(files: &[std::path::PathBuf]) -> eframe::Result {
-    // docs/logo-simple.svg as a picture.
+    // docs/icon.svg as a picture, made with packaging/icon.swift.
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("icon.png")).expect("the icon is part of the program");
 
     let options = eframe::NativeOptions {
