@@ -787,6 +787,17 @@ mod tests {
         }
     }
 
+    /// The window closes then.
+    fn wait_until_saved(window: &mut Window) {
+        let start = Instant::now();
+
+        while window.state().editor.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(10), "it is not saved");
+            std::thread::sleep(Duration::from_millis(10));
+            window.step();
+        }
+    }
+
     fn click(window: &mut Window, button: &str) {
         window.get_by_role_and_label(Role::Button, button).click();
         window.step();
@@ -866,6 +877,9 @@ mod tests {
         window.step();
         write(&mut window, "Name", " 2");
         click(&mut window, "Save");
+
+        // The printer as it was can be ready before the change is kept.
+        wait_until_saved(&mut window);
         wait_for(&mut window, ", Ready");
 
         let machines = window.state().machines.clone();
