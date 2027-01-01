@@ -1,6 +1,7 @@
 # The desktop and browser app
 
-Not started yet. This is what has been decided.
+A first test runs on the desktop and in a browser, from the same code. [development.md](development.md) says how to
+start it. It opens an STL or OBJ file, slices it with a handful of settings, and shows the lines layer by layer.
 
 ## egui and wgpu
 
@@ -24,5 +25,30 @@ The price is that egui looks plain until it is given a design.
   rewriting the view.
 - **Standard egui**, not SolidCraft's patched copy. Parts of SolidCraft's interface code may be borrowed, as it is under
   MIT or Apache-2.0. Its name, logo and interface icons are not.
-- **The first step is a small test**: one window with a settings panel and a large sliced model, on desktop and in a
-  browser, to see that big previews stay smooth.
+
+## Do big previews stay smooth?
+
+Yes, up to a few million lines. Measured 1 January 2027 on an Apple M3 Pro, drawing 2880 × 1800 pixels while the model
+turns, with `extruder_idler.obj` scaled up:
+
+| Height | Layers | Lines | Slicing | One picture, typical |
+| --- | --- | --- | --- | --- |
+| 150 mm | 750 | 560,563 | 0.5 s | 3.7 ms |
+| 250 mm | 1,250 | 1,949,741 | 1.3 s | 10.9 ms |
+| 250 mm | 3,125 | 3,879,630 | 2.3 s | 24.5 ms |
+
+A screen that shows 60 pictures a second leaves 16.7 ms for each, so the last one is at about 40 a second. The view
+always draws every line; leaving out those hidden inside the model is the obvious next gain. A line takes 24 bytes of
+graphics memory.
+
+In the browser it was tried with WebGPU, and with WebGL 2 for those without it, up to 577,686 lines. Drawing was not
+timed there.
+
+## What the test does not do
+
+- **In a browser, the page stands still while it slices**: 2.6 s for those 577,686 lines, and it cannot be cancelled.
+  The slicing should move to a worker, as the demo in `web/` already does it.
+- The browser has to fetch 3.5 MB, compressed.
+- One model at a time, always in the middle of the bed. It can be scaled, but not moved or turned.
+- Settings that the engine lacks are shown as "Not yet".
+- Linux and Windows have not been tried.

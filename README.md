@@ -98,6 +98,8 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-toolpaths`](crates/toolpaths)** | Lays the walls and the infill of each layer. |
 | **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
 | **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |
+| **[`crabslicer-view`](crates/view)** | Draws the bed, the model and the sliced lines with wgpu. |
+| **[`crabslicer-app`](crates/app)** | The desktop and browser app, so far a first test. |
 | **[`crabslicer-web`](crates/web)** and **[`web/`](web)** | The browser demo. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
 

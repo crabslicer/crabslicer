@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The look: colours, sizes, and the few parts that egui does not have.
+
+use crabslicer_view::{Color, LineKind, Palette};
+use eframe::egui::{
+    Align2, Color32, Context, CornerRadius, FontId, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextStyle,
+    Theme, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, pos2, vec2,
+};
+
+pub struct Look {
+    pub bar: Color32,
+    pub bar_ink: Color32,
+    pub bar_accent: Color32,
+    pub panel: Color32,
+    pub rule: Color32,
+    pub field: Color32,
+    pub ink: Color32,
+    pub dim: Color32,
+    pub hover: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
+    /// Behind what is chosen.
+    pub chosen: Color32,
+    pub error: Color32,
+    pub backdrop: [Color32; 2],
+    pub bed: Color32,
+    pub grid: [Color32; 3],
+    pub model: Color32,
+}
+
+const DARK: Look = Look {
+    bar: Color32::from_rgb(0x19, 0x1d, 0x26),
+    bar_ink: Color32::from_rgb(0xe6, 0xe9, 0xef),
+    bar_accent: Color32::from_rgb(0xf0, 0x69, 0x3b),
+    panel: Color32::from_rgb(0x26, 0x2b, 0x35),
+    rule: Color32::from_rgb(0x40, 0x48, 0x57),
+    field: Color32::from_rgb(0x1b, 0x1f, 0x28),
+    ink: Color32::from_rgb(0xe6, 0xe9, 0xef),
+    dim: Color32::from_rgb(0xa9, 0xb1, 0xc0),
+    hover: Color32::from_rgb(0x36, 0x3d, 0x4b),
+    accent: Color32::from_rgb(0xf0, 0x69, 0x3b),
+    on_accent: Color32::from_rgb(0x1d, 0x0b, 0x04),
+    chosen: Color32::from_rgb(0x4a, 0x2f, 0x29),
+    error: Color32::from_rgb(0xff, 0x9a, 0x8a),
+    backdrop: [Color32::from_rgb(0x34, 0x3a, 0x47), Color32::from_rgb(0x26, 0x2b, 0x35)],
+    bed: Color32::from_rgb(0x2b, 0x30, 0x3b),
+    grid: [
+        Color32::from_rgb(0x3d, 0x44, 0x52),
+        Color32::from_rgb(0x50, 0x59, 0x69),
+        Color32::from_rgb(0x6d, 0x78, 0x8c),
+    ],
+    model: Color32::from_rgb(0xa8, 0xb6, 0xcd),
+};
+
+const LIGHT: Look = Look {
+    bar: Color32::from_rgb(0x2b, 0x30, 0x3b),
+    bar_ink: Color32::from_rgb(0xe6, 0xe9, 0xef),
+    bar_accent: Color32::from_rgb(0xf0, 0x69, 0x3b),
+    panel: Color32::from_rgb(0xf8, 0xf9, 0xfb),
+    rule: Color32::from_rgb(0xcd, 0xd3, 0xdd),
+    field: Color32::WHITE,
+    ink: Color32::from_rgb(0x1f, 0x25, 0x30),
+    dim: Color32::from_rgb(0x56, 0x60, 0x72),
+    hover: Color32::from_rgb(0xe6, 0xea, 0xf1),
+    accent: Color32::from_rgb(0xc4, 0x43, 0x1a),
+    on_accent: Color32::WHITE,
+    chosen: Color32::from_rgb(0xfb, 0xe3, 0xda),
+    error: Color32::from_rgb(0xb3, 0x26, 0x1e),
+    backdrop: [Color32::from_rgb(0xe9, 0xed, 0xf3), Color32::from_rgb(0xcc, 0xd3, 0xde)],
+    bed: Color32::from_rgb(0xdd, 0xe2, 0xea),
+    grid: [
+        Color32::from_rgb(0xc8, 0xcf, 0xda),
+        Color32::from_rgb(0xad, 0xb7, 0xc6),
+        Color32::from_rgb(0x7f, 0x8b, 0x9e),
+    ],
+    model: Color32::from_rgb(0x92, 0xa6, 0xc4),
+};
+
+/// Of the lines, by their kind.
+const LINES: [Color32; LineKind::ALL.len()] = [
+    Color32::from_rgb(0xdf, 0xe5, 0xee),
+    Color32::from_rgb(0x7d, 0x8b, 0xa3),
+    Color32::from_rgb(0xe0, 0x4f, 0x8a),
+    Color32::from_rgb(0xd9, 0xac, 0x3f),
+    Color32::from_rgb(0x7f, 0xa0, 0x63),
+    Color32::from_rgb(0xf0, 0x69, 0x3b),
+    Color32::from_rgb(0x3f, 0xa9, 0xbe),
+    Color32::from_rgb(0xa4, 0x81, 0xdc),
+];
+
+pub fn line_color(kind: LineKind) -> Color32 {
+    LINES[kind as usize]
+}
+
+/// From slow, 0, to fast, 1.
+pub fn speed_color(speed: f32) -> Color32 {
+    let slow = Color32::from_rgb(0x3a, 0x7a, 0xbe);
+    let middle = Color32::from_rgb(0xd6, 0xc4, 0x78);
+    let fast = Color32::from_rgb(0xe8, 0x56, 0x2c);
+
+    if speed < 0.5 { slow.lerp_to_gamma(middle, speed * 2.0) } else { middle.lerp_to_gamma(fast, speed * 2.0 - 1.0) }
+}
+
+impl Look {
+    pub fn of(theme: Theme) -> &'static Self {
+        match theme {
+            Theme::Dark => &DARK,
+            Theme::Light => &LIGHT,
+        }
+    }
+
+    pub fn palette(&self, lines: [Color32; LineKind::ALL.len()]) -> Palette {
+        Palette {
+            backdrop: self.backdrop.map(screen),
+            bed: screen(self.bed),
+            grid: self.grid.map(screen),
+            model: screen(self.model),
+            lines: lines.map(screen),
+        }
+    }
+
+    /// Gives egui's own parts the same look.
+    fn visuals(&self, theme: Theme) -> Visuals {
+        let mut visuals = theme.default_visuals();
+        let radius = CornerRadius::same(6);
+
+        visuals.override_text_color = Some(self.ink);
+        visuals.weak_text_color = Some(self.dim);
+        visuals.selection.bg_fill = self.chosen;
+        visuals.selection.stroke = Stroke::new(1.5, self.ink);
+        visuals.window_fill = self.panel;
+        visuals.window_stroke = Stroke::new(1.0, self.rule);
+        visuals.panel_fill = self.panel;
+        visuals.extreme_bg_color = self.field;
+        visuals.text_edit_bg_color = Some(self.field);
+        visuals.slider_trailing_fill = true;
+
+        for (widget, fill, rule) in [
+            (&mut visuals.widgets.noninteractive, self.panel, self.rule),
+            (&mut visuals.widgets.inactive, self.field, self.rule),
+            (&mut visuals.widgets.hovered, self.hover, self.dim),
+            (&mut visuals.widgets.active, self.hover, self.accent),
+            (&mut visuals.widgets.open, self.hover, self.dim),
+        ] {
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke = Stroke::new(1.0, rule);
+            widget.fg_stroke = Stroke::new(1.5, self.ink);
+            widget.corner_radius = radius;
+            widget.expansion = 0.0;
+        }
+
+        visuals
+    }
+}
+
+fn screen(color: Color32) -> Color {
+    [color.r(), color.g(), color.b()].map(|value| f32::from(value) / 255.0)
+}
+
+pub fn install(context: &Context) {
+    for theme in [Theme::Dark, Theme::Light] {
+        context.set_visuals_of(theme, Look::of(theme).visuals(theme));
+    }
+
+    context.all_styles_mut(|style| {
+        style.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+        style.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
+        style.text_styles.insert(TextStyle::Heading, FontId::proportional(15.0));
+        style.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
+        style.spacing.item_spacing = vec2(8.0, 6.0);
+        style.spacing.button_padding = vec2(9.0, 5.0);
+        style.spacing.interact_size.y = 28.0;
+        style.interaction.selectable_labels = false;
+    });
+}
+
+/// A box that floats over the 3D view and keeps the pointer from it.
+pub fn panel<R>(ui: &mut Ui, look: &Look, name: &str, rect: Rect, margin: Vec2, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.interact(rect, ui.scope_id().with(name), Sense::click_and_drag());
+    ui.painter().rect(rect, 9.0, look.panel, Stroke::new(1.0, look.rule), StrokeKind::Inside);
+    ui.scope_builder(UiBuilder::new().id_salt(name).max_rect(rect.shrink2(margin)), |ui| {
+        ui.set_clip_rect(rect.shrink(1.0));
+        add(ui)
+    })
+    .inner
+}
+
+/// The one button that matters most.
+pub fn main_button(ui: &mut Ui, look: &Look, text: &str) -> Response {
+    let font = FontId::proportional(15.0);
+    let width = ui.painter().layout_no_wrap(text.into(), font.clone(), look.on_accent).size().x + 44.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 42.0), Sense::click());
+    let fill = if response.hovered() { look.accent.gamma_multiply(0.88) } else { look.accent };
+
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    ui.painter().rect_filled(rect, 7.0, fill);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, font, look.on_accent);
+    focus_ring(ui, look, &response);
+    response
+}
+
+/// Lines from point to point, in a square of 24 by 24.
+pub type Icon = &'static [&'static [[f32; 2]]];
+
+/// A button with an icon above its name. One that is not enabled says why when pointed at.
+pub fn tool(ui: &mut Ui, look: &Look, icon: Icon, name: &str, is_chosen: bool, is_enabled: bool) -> Response {
+    let font = TextStyle::Button.resolve(ui.style());
+    let width = ui.painter().layout_no_wrap(name.into(), font.clone(), look.ink).size().x + 18.0;
+    let sense = if is_enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(66.0), 54.0), sense);
+    let ink = if is_enabled { look.ink } else { look.dim.gamma_multiply(0.7) };
+
+    response.widget_info(|| WidgetInfo::selected(Role::Button, is_enabled, is_chosen, name));
+
+    if is_chosen {
+        ui.painter().rect_filled(rect, 6.0, look.chosen);
+    } else if is_enabled && response.hovered() {
+        ui.painter().rect_filled(rect, 6.0, look.hover);
+    }
+
+    draw_icon(ui, icon, rect.center_top() + vec2(0.0, 18.0), 21.0, ink);
+    ui.painter().text(rect.center_bottom() - vec2(0.0, 7.0), Align2::CENTER_BOTTOM, name, font, ink);
+    focus_ring(ui, look, &response);
+
+    if is_enabled { response } else { response.on_hover_text("Not yet") }
+}
+
+pub fn draw_icon(ui: &Ui, icon: Icon, center: eframe::egui::Pos2, size: f32, color: Color32) {
+    for line in icon {
+        let points = line.iter().map(|&[x, y]| center + vec2(x - 12.0, y - 12.0) * size / 24.0).collect();
+        ui.painter().add(Shape::line(points, Stroke::new(1.5, color)));
+    }
+}
+
+/// Filled shapes without dents, in a square of 24 by 24.
+pub type Solid = &'static [&'static [[f32; 2]]];
+
+pub fn draw_solid(ui: &Ui, shape: Solid, center: eframe::egui::Pos2, size: f32, color: Color32) {
+    for part in shape {
+        let points = part.iter().map(|&[x, y]| center + vec2(x - 12.0, y - 12.0) * size / 24.0).collect();
+        ui.painter().add(Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+}
+
+/// So that it can be seen where the keyboard is.
+pub fn focus_ring(ui: &Ui, look: &Look, response: &Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(response.rect, 7.0, Stroke::new(2.0, look.accent), StrokeKind::Outside);
+    }
+}
+
+/// A line below the tab that is chosen.
+pub fn tab(ui: &mut Ui, look: &Look, name: &str, is_chosen: bool) -> Response {
+    let font = TextStyle::Button.resolve(ui.style());
+    let color = if is_chosen { look.ink } else { look.dim };
+    let width = ui.painter().layout_no_wrap(name.into(), font.clone(), color).size().x;
+    let (rect, response) = ui.allocate_exact_size(vec2(width + 12.0, 30.0), Sense::click());
+
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, is_chosen, name));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        name,
+        font,
+        if response.hovered() { look.ink } else { color },
+    );
+
+    if is_chosen {
+        let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom());
+        ui.painter().rect_filled(line, 1.0, look.accent);
+    }
+
+    focus_ring(ui, look, &response);
+    response
+}

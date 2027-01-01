@@ -26,6 +26,27 @@ push to `main` that passes the tests is published to [the demo's page](https://s
 
 The engine builds for `wasm32-unknown-unknown` without the `parallel` feature.
 
+## Run the app
+
+The [desktop and browser app](app.md) is a first test.
+
+```sh
+cargo run --release -p crabslicer-app -- tests/data/extruder_idler.obj
+```
+
+For the browser, with the same `wasm-bindgen` as the demo, and any web server:
+
+```sh
+./crates/app/build-web.sh
+python3 -m http.server 8377 --directory target/app-web
+```
+
+This measures slicing and drawing, here for a model scaled to 250 mm high with layers of 0.2 mm:
+
+```sh
+cargo run --release -p crabslicer-app --example speed -- tests/data/extruder_idler.obj 250 0.2
+```
+
 ## Compare with OrcaSlicer
 
 This builds OrcaSlicer's own code and compares its output with the port's. On macOS with Homebrew:

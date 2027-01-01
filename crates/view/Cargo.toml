@@ -1,0 +1,17 @@
+[package]
+name = "crabslicer-view"
+description = "Draws the bed, a model and the lines of a print, on wgpu"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = { version = "0.30", features = ["bytemuck"] }
+# The same version as egui-wgpu's.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+pollster = "0.4"
+wgpu = { version = "30", default-features = false, features = ["dx12", "metal", "vulkan"] }

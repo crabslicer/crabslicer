@@ -16,6 +16,7 @@ crabslicer-mesh = { path = "crates/mesh" }
 crabslicer-profiles = { path = "crates/profiles" }
 crabslicer-slicing = { path = "crates/slicing", default-features = false }
 crabslicer-toolpaths = { path = "crates/toolpaths", default-features = false }
+crabslicer-view = { path = "crates/view" }
 
 [profile.release]
 debug = 1

@@ -1,0 +1,33 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CrabSlicer</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #262b35; color: #e6e9ef; font: 15px system-ui, sans-serif; }
+      canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+      p { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 2rem; text-align: center; }
+    </style>
+  </head>
+  <body>
+    <p id="status" role="status">Loading CrabSlicer</p>
+    <canvas id="app"></canvas>
+    <script type="module">
+      import init, { start } from './crabslicer_app.js';
+
+      const status = document.getElementById('status');
+
+      try {
+        await init();
+        await start(document.getElementById('app'));
+        status.remove();
+      } catch (error) {
+        console.error(error);
+        document.getElementById('app').remove();
+        status.textContent = 'CrabSlicer could not start. It needs a recent browser with WebGPU or WebGL 2.';
+      }
+    </script>
+  </body>
+</html>

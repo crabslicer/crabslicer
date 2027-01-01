@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use std::ops::Range;
+
+use bytemuck::{Pod, Zeroable};
+
+/// What a line is for, which gives it its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    OuterWall,
+    InnerWall,
+    Overhang,
+    Sparse,
+    Solid,
+    Top,
+    Bottom,
+    Bridge,
+}
+
+impl LineKind {
+    pub const ALL: [LineKind; 8] = [
+        LineKind::OuterWall,
+        LineKind::InnerWall,
+        LineKind::Overhang,
+        LineKind::Sparse,
+        LineKind::Solid,
+        LineKind::Top,
+        LineKind::Bottom,
+        LineKind::Bridge,
+    ];
+}
+
+/// One straight line, as the graphics card gets it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct Line {
+    /// x and y of the start, then of the end.
+    ends: [f32; 4],
+    top: f32,
+    /// From the lowest bit up: 12 bits of width and 12 of height, both in micrometres, and 8 for the colour.
+    shape: u32,
+}
+
+/// The lines of a print, from the lowest layer up. In millimetres.
+#[derive(Default)]
+pub struct Lines {
+    pub(crate) lines: Vec<Line>,
+    /// For each layer, the number of the first line after it.
+    layer_ends: Vec<usize>,
+}
+
+impl Lines {
+    /// Adds lines from point to point to the layer that is not ended yet. `top` is the height of its upper side.
+    pub fn add_path(
+        &mut self,
+        points: impl IntoIterator<Item = [f32; 2]>,
+        top: f32,
+        width: f32,
+        height: f32,
+        kind: LineKind,
+    ) {
+        let micrometres = |length: f32| (length * 1000.0).round().clamp(1.0, 4095.0) as u32;
+        let color = crate::FIRST_LINE_COLOR + kind as u32;
+        let shape = micrometres(width) | micrometres(height) << 12 | color << 24;
+        let mut points = points.into_iter();
+        let Some(mut from) = points.next() else { return };
+
+        for to in points {
+            if from != to {
+                self.lines.push(Line { ends: [from[0], from[1], to[0], to[1]], top, shape });
+            }
+
+            from = to;
+        }
+    }
+
+    pub fn end_layer(&mut self) {
+        self.layer_ends.push(self.lines.len());
+    }
+
+    pub fn layer_count(&self) -> usize {
+        self.layer_ends.len()
+    }
+
+    /// How many straight lines there are in all.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub(crate) fn into_layer_ends(self) -> Vec<usize> {
+        self.layer_ends
+    }
+}
+
+/// The lines of the lowest `count` layers.
+pub(crate) fn lowest(layer_ends: &[usize], count: usize) -> Range<usize> {
+    0..count.min(layer_ends.len()).checked_sub(1).map_or(0, |last| layer_ends[last])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_a_line_between_each_two_points() {
+        let mut lines = Lines::default();
+        lines.add_path([[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 2.0]], 0.4, 0.45, 0.2, LineKind::Sparse);
+
+        assert_eq!(lines.lines.iter().map(|line| line.ends).collect::<Vec<_>>(), [[0., 0., 1., 0.], [1., 0., 1., 2.]]);
+        assert_eq!(lines.lines[0].shape & 0xfff, 450);
+        assert_eq!(lines.lines[0].shape >> 12 & 0xfff, 200);
+        assert_eq!(lines.lines[0].shape >> 24, crate::FIRST_LINE_COLOR + 3);
+        assert_eq!(size_of::<Line>(), 24);
+    }
+
+    #[test]
+    fn too_short_a_path_has_no_lines() {
+        let mut lines = Lines::default();
+        lines.add_path([], 0.2, 0.4, 0.2, LineKind::Top);
+        lines.add_path([[1.0, 1.0]], 0.2, 0.4, 0.2, LineKind::Top);
+        assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn layers_are_counted_from_below() {
+        assert_eq!(lowest(&[3, 3, 10], 0), 0..0);
+        assert_eq!(lowest(&[3, 3, 10], 1), 0..3);
+        assert_eq!(lowest(&[3, 3, 10], 2), 0..3);
+        assert_eq!(lowest(&[3, 3, 10], 99), 0..10);
+        assert_eq!(lowest(&[], 5), 0..0);
+    }
+
+    #[test]
+    fn every_kind_has_its_own_color() {
+        for (index, kind) in LineKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, index);
+        }
+    }
+}
