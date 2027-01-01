@@ -1,6 +1,6 @@
 # The desktop and browser app
 
-The app runs on the desktop and [in a browser](https://srs.github.io/crabslicer/app/), from the same code.
+The app runs on the desktop and [in a browser](https://crabslicer.github.io/crabslicer/app/), from the same code.
 [development.md](development.md) says how to start it. It opens an STL or OBJ file or one of a few samples, slices it
 with OrcaSlicer's profiles, shows the lines layer by layer, and saves the G-code.
 

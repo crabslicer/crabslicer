@@ -2203,7 +2203,7 @@ impl App {
                     "Free software under the AGPL-3.0. An independent project, not made or endorsed by the OrcaSlicer \
                      project, whose profiles of printers, processes and filaments it uses.",
                 );
-                ui.hyperlink_to("Get the source", "https://github.com/srs/crabslicer");
+                ui.hyperlink_to("Get the source", "https://github.com/crabslicer/crabslicer");
             });
     }
 

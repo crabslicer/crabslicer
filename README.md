@@ -1,18 +1,18 @@
 <div align="center">
-  <a href="https://srs.github.io/crabslicer/">
+  <a href="https://crabslicer.github.io/crabslicer/">
     <img src="docs/logo.svg" alt="" width="180">
   </a>
   <h1>CrabSlicer</h1>
   <p><strong>OrcaSlicer's slicing engine in Rust, for the browser, the desktop and servers.</strong></p>
 
   <p>
-    <a href="https://github.com/srs/crabslicer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/srs/crabslicer/ci.yml?branch=main&label=tests" alt="Tests"></a>
+    <a href="https://github.com/crabslicer/crabslicer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/crabslicer/crabslicer/ci.yml?branch=main&label=tests" alt="Tests"></a>
     <a href="docs/porting.md"><img src="https://img.shields.io/badge/ported_from-OrcaSlicer_2.4.2-e2562c" alt="Ported from OrcaSlicer 2.4.2"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-e2562c" alt="Licence: AGPL-3.0"></a>
   </p>
 
   <p>
-    <a href="https://srs.github.io/crabslicer/app/"><strong>Try it in your browser</strong></a> ·
+    <a href="https://crabslicer.github.io/crabslicer/app/"><strong>Try it in your browser</strong></a> ·
     <a href="#where-it-stands"><strong>Status</strong></a> ·
     <a href="docs/porting.md"><strong>How it is ported</strong></a> ·
     <a href="docs/development.md"><strong>Development</strong></a>
@@ -45,13 +45,13 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 ## Quickstart
 
-[Open the app](https://srs.github.io/crabslicer/app/), drop in an STL or OBJ file, choose your printer, slice, scroll
+[Open the app](https://crabslicer.github.io/crabslicer/app/), drop in an STL or OBJ file, choose your printer, slice, scroll
 through the layers or play the print move by move, and save the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
 ```bash
-cargo add --git https://github.com/srs/crabslicer crabslicer-mesh crabslicer-slicing
+cargo add --git https://github.com/crabslicer/crabslicer crabslicer-mesh crabslicer-slicing
 ```
 
 ```rust
