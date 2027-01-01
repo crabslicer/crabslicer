@@ -4,8 +4,9 @@
 
     packaging/licences.py aarch64-apple-darwin x86_64-apple-darwin
 
-Each library's own licence files are taken from where cargo keeps its source. A library without any is named with the
-licence that it says it has. The same text is written only once, below the names of all that have it.
+Each library's own licence files are taken from where cargo keeps its source. Some are published without any: theirs are
+in the folder beside this file, copied from their repositories. A library without a text stops the build. The same text
+is written only once, below the names of all that have it.
 """
 
 import json
@@ -16,6 +17,22 @@ import sys
 
 LICENCE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense|ofl|ufl)|[-_.](licen[cs]e|ofl|ufl)\b", re.I)
 NOT_TEXT = {".rs", ".py", ".html", ".ttf", ".otf", ".toml", ".json", ".c", ".h", ".go", ".pl"}
+
+HERE = pathlib.Path(__file__).parent
+APACHE = HERE.parent / "LICENSES" / "Apache-2.0.txt"
+BOOST = HERE.parent / "LICENSES" / "BSL-1.0.txt"
+
+# The licences of libraries that are published without them, by the start of their repository's address.
+KEPT = {
+    "https://github.com/AccessKit/accesskit": [HERE / "licences" / "accesskit.txt", APACHE],
+    "https://github.com/DoumanAsh/clipboard-win": [BOOST],
+    "https://github.com/aclysma/profiling": [HERE / "licences" / "profiling.txt"],
+    "https://github.com/emilk/egui": [HERE / "licences" / "egui.txt"],
+    "https://github.com/gfx-rs/rspirv": [APACHE],
+    "https://github.com/madsmtm/objc2": [HERE / "licences" / "objc2.txt"],
+    # Has no licence file anywhere, but says MIT, and is by the author whom objc2's licence names.
+    "http://github.com/SSheldon/rust-dispatch": [HERE / "licences" / "objc2.txt"],
+}
 
 
 def libraries(target):
@@ -61,8 +78,19 @@ def texts(package):
         above = next((above for above in folder.parents if (above / ".git").exists()), folder)
         paths = [path for path in sorted(above.iterdir()) if is_licence(path)]
 
+    if not paths:
+        paths = next((kept for start, kept in KEPT.items() if (package["repository"] or "").startswith(start)), [])
+
     for path in paths:
         yield path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
+
+
+def title(package):
+    """What a library is called above its licence, with its authors, as not every licence names them."""
+    authors = ", ".join(re.sub(r"\s*<[^>]*>", "", author) for author in package["authors"])
+    name = f"{package['name']} {package['version']} ({package['license'] or 'see its licence'})"
+
+    return f"{name}, by {authors}" if authors else name
 
 
 def main():
@@ -75,7 +103,7 @@ def main():
     without = []
 
     for package in sorted(found.values(), key=lambda package: (package["name"], package["version"])):
-        name = f"{package['name']} {package['version']} ({package['license'] or 'see its licence'})"
+        name = title(package)
         own = list(dict.fromkeys(text for text in texts(package) if text))
 
         for text in own:
@@ -84,11 +112,11 @@ def main():
         if not own:
             without.append(f"{name}  {package['repository'] or ''}".rstrip())
 
+    if without:
+        sys.exit("Without the text of their licence, which belongs in KEPT:\n" + "\n".join(without))
+
     parts = ["The app has these libraries and fonts in it, each under its own licence."]
     parts += ["\n".join(names) + "\n\n" + text for text, names in owners.items()]
-
-    if without:
-        parts.append("These come without the text of their licence. The folder LICENSES has the usual ones:\n\n" + "\n".join(without))
 
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     print(f"\n\n{'=' * 80}\n\n".join(parts))
