@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crabprint::{State, Status, blocking};
 use eframe::egui::Context;
 
-use crate::printers::{Keys, Way, sentence};
+use crate::printers::{Keys, Line, Way, sentence};
 
 /// Between two looks at a printer.
 pub const EVERY: Duration = Duration::from_secs(2);
@@ -25,19 +25,39 @@ pub const REMEMBERED: Duration = Duration::from_secs(600);
 /// What a printer said, or why it said nothing.
 pub type News = Result<Status, String>;
 
-/// Tells the thread to end, also while it waits.
-#[derive(Default)]
-struct Stop {
-    is_wanted: Mutex<bool>,
-    bell: Condvar,
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Wish {
+    #[default]
+    None,
+
+    /// To look now, and not only when it is time.
+    Look,
+    End,
 }
 
-impl Stop {
+/// Reaches the thread also while it waits.
+#[derive(Default)]
+struct Bell {
+    wish: Mutex<Wish>,
+    rung: Condvar,
+}
+
+impl Bell {
+    fn ring(&self, wish: Wish) {
+        *self.wish.lock().unwrap() = wish;
+        self.rung.notify_all();
+    }
+
     /// Waits, and then gives whether to end.
     fn wait(&self, time: Duration) -> bool {
-        let is_wanted = self.is_wanted.lock().unwrap();
+        let wish = self.wish.lock().unwrap();
+        let mut wish = self.rung.wait_timeout_while(wish, time, |wish| *wish == Wish::None).unwrap().0;
 
-        *self.bell.wait_timeout_while(is_wanted, time, |is_wanted| !*is_wanted).unwrap().0
+        if *wish == Wish::Look {
+            *wish = Wish::None;
+        }
+
+        *wish == Wish::End
     }
 }
 
@@ -66,8 +86,8 @@ pub struct Print {
 /// A printer that is followed until this is dropped.
 pub struct Followed {
     arrived: Receiver<(Instant, News)>,
-    stop: Arc<Stop>,
-    printer: Arc<OnceLock<blocking::Printer>>,
+    bell: Arc<Bell>,
+    line: Arc<OnceLock<Line>>,
 
     /// Whether a print was under way the last time that the printer answered.
     was_busy: bool,
@@ -84,13 +104,13 @@ pub struct Followed {
 impl Followed {
     pub fn start(context: &Context, keys: &Arc<dyn Keys>, way: Way, every: Duration) -> Self {
         let (sender, arrived) = channel();
-        let stop = Arc::<Stop>::default();
+        let bell = Arc::<Bell>::default();
         let opened = Arc::<OnceLock<_>>::default();
-        let (context, keys, stopped, shared) = (context.clone(), keys.clone(), stop.clone(), opened.clone());
+        let (context, keys, heard, shared) = (context.clone(), keys.clone(), bell.clone(), opened.clone());
 
         std::thread::spawn(move || {
-            let printer = match way.open(&*keys) {
-                Ok(printer) => shared.get_or_init(|| printer),
+            let printer = match way.line(&*keys) {
+                Ok(line) => &shared.get_or_init(|| line).calls,
                 Err(error) => {
                     // Trying again could make the system ask for the keychain again and again.
                     let _ = sender.send((Instant::now(), Err(error)));
@@ -109,13 +129,13 @@ impl Followed {
 
                 context.request_repaint();
 
-                if stopped.wait(pause) {
+                if heard.wait(pause) {
                     return;
                 }
             }
         });
 
-        Self { arrived, stop, printer: opened, was_busy: false, print: None, news: None, samples: VecDeque::new() }
+        Self { arrived, bell, line: opened, was_busy: false, print: None, news: None, samples: VecDeque::new() }
     }
 
     /// Takes what has come since the last time.
@@ -166,7 +186,17 @@ impl Followed {
 
     /// To ask it for more, on another thread. None until it is asked for the first time.
     pub fn printer(&self) -> Option<blocking::Printer> {
-        self.printer.get().cloned()
+        self.line.get().map(|line| line.calls.clone())
+    }
+
+    /// The same, also for uploads.
+    pub fn line(&self) -> Option<Line> {
+        self.line.get().cloned()
+    }
+
+    /// Looks at the printer now, for something has been done to it.
+    pub fn look(&self) {
+        self.bell.ring(Wish::Look);
     }
 
     pub fn status(&self) -> Option<&Status> {
@@ -186,8 +216,7 @@ impl Followed {
 
 impl Drop for Followed {
     fn drop(&mut self) {
-        *self.stop.is_wanted.lock().unwrap() = true;
-        self.stop.bell.notify_all();
+        self.bell.ring(Wish::End);
     }
 }
 
@@ -316,6 +345,19 @@ mod tests {
 
         shelf.lock().unwrap().is_broken = false;
         wait_until(&mut followed, |followed| followed.status().is_some());
+    }
+
+    #[test]
+    fn looks_at_once_when_asked() {
+        let (address, shelf) = stand("");
+        let keys: Arc<dyn Keys> = Arc::new(Pocket::default());
+        let way = Way { kind: Kind::Moonraker, address, key: Key::None };
+        let mut followed = Followed::start(&Context::default(), &keys, way, Duration::from_secs(600));
+        wait_until(&mut followed, |followed| followed.status().is_some());
+        shelf.lock().unwrap().state = "printing";
+        followed.look();
+
+        wait_until(&mut followed, |followed| followed.status().unwrap().state == State::Printing);
     }
 
     #[test]

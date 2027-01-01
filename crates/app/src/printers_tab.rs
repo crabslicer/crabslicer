@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crabprint::Info;
+use crabprint::{Error, Info, State, blocking};
 use eframe::egui::{
     self, Align, Align2, ComboBox, Key as Press, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
     pos2, vec2,
@@ -20,7 +20,8 @@ use crate::files::{self, Arrived};
 use crate::follow::{EVERY, Followed};
 use crate::live;
 use crate::print_view::PrintView;
-use crate::printers::{Job, Key, Keychain, Keys, Kind, Machine, Way, from_text, keep, new_id, to_text};
+use crate::printers::{Job, Key, Keychain, Keys, Kind, Machine, Way, from_text, keep, new_id, sentence, to_text};
+use crate::send::{Parcel, Sender as Post};
 use crate::theme::{self, Look};
 
 /// Of the names before the fields, as in [`show_list`].
@@ -33,6 +34,12 @@ const GAP: f32 = 8.0;
 /// How high the boxes are that say how the print goes, and how the printer is reached.
 const PRINT: f32 = 176.0;
 const CONNECTION: f32 = 204.0;
+
+/// Of the line at the bottom, while there is something to tell about a file.
+const FOOTER: f32 = 60.0;
+
+/// After this it says why a printer may take its time.
+const SLOW: Duration = Duration::from_secs(3);
 
 type Answer = Result<Info, String>;
 
@@ -190,6 +197,47 @@ enum Wish {
     Save,
 }
 
+/// What a printer can be told about its print.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Order {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+impl Order {
+    /// Only once, for the printer may have done it without an answer.
+    fn give(self, printer: &blocking::Printer) -> Result<(), String> {
+        let answer = match self {
+            Self::Pause => printer.pause(),
+            Self::Resume => printer.resume(),
+            Self::Cancel => printer.cancel(),
+        };
+
+        answer.map_err(|error| match error {
+            Error::NoAnswer(_) => {
+                "The printer did not answer. It may still do it, for instance when it is warm.".into()
+            }
+            error => sentence(&error.to_string()),
+        })
+    }
+
+    fn doing(self) -> &'static str {
+        match self {
+            Self::Pause => "Pausing",
+            Self::Resume => "Resuming",
+            Self::Cancel => "Canceling",
+        }
+    }
+}
+
+/// An order that has no answer yet.
+struct Given {
+    order: Order,
+    since: Instant,
+    job: Job<Result<(), String>>,
+}
+
 pub struct Printers {
     machines: Vec<Machine>,
 
@@ -201,6 +249,16 @@ pub struct Printers {
     followed: HashMap<String, Followed>,
 
     print_view: PrintView,
+    post: Post,
+
+    /// What they were told and have not answered yet, by their ids.
+    orders: HashMap<String, Given>,
+
+    /// Why one did not do it, which is shown for as long as it stays in that state.
+    refusals: HashMap<String, (State, String)>,
+
+    /// The printer and the number of the print that may be canceled, once that is confirmed.
+    cancels: Option<(String, u64)>,
 
     /// How often each is looked at.
     every: Duration,
@@ -230,6 +288,10 @@ impl Printers {
             keys,
             followed: HashMap::new(),
             print_view: PrintView::default(),
+            post: Post::default(),
+            orders: HashMap::new(),
+            refusals: HashMap::new(),
+            cancels: None,
             every: EVERY,
             editor: None,
             removes: None,
@@ -253,6 +315,28 @@ impl Printers {
 
     pub fn has_chosen(&self) -> bool {
         self.machine().is_some()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.machines.is_empty()
+    }
+
+    /// Opens the window to print it.
+    pub fn ask_to_print(&mut self, parcel: Parcel) {
+        let chosen = self.machine().cloned();
+
+        self.post.ask(parcel, &self.machines, chosen.as_ref());
+    }
+
+    /// The window before something is sent, over any tab. Gives whether it is on its way now.
+    pub fn show_print_window(&mut self, context: &egui::Context, look: &Look) -> bool {
+        let to = self.post.show_ask(context, look, &self.machines, &self.followed);
+        let is_sent = to.is_some();
+
+        // To follow it there.
+        self.chosen = to.or(self.chosen.take());
+
+        is_sent
     }
 
     /// The brand and the profile are those to start with.
@@ -288,10 +372,47 @@ impl Printers {
 
             self.followed.entry(machine.id.clone()).or_insert_with(start).receive();
         }
+
+        self.post.receive(context, &self.followed);
+        self.take_answers();
+    }
+
+    fn take_answers(&mut self) {
+        let (followed, refusals) = (&self.followed, &mut self.refusals);
+        let state = |id: &str| Some(followed.get(id)?.status()?.state);
+
+        self.orders.retain(|id, given| {
+            let Some(answer) = given.job.result() else { return true };
+
+            if let (Err(error), Some(state)) = (answer, state(id)) {
+                refusals.insert(id.clone(), (state, error));
+            }
+
+            followed.get(id).into_iter().for_each(Followed::look);
+
+            false
+        });
+
+        refusals.retain(|id, (then, _)| state(id).is_none_or(|now| now == *then));
+    }
+
+    fn give(&mut self, context: &egui::Context, id: &str, order: Order) {
+        let Some(printer) = self.followed.get(id).and_then(Followed::printer) else { return };
+
+        self.refusals.remove(id);
+        self.orders.entry(id.into()).or_insert_with(|| Given {
+            order,
+            since: Instant::now(),
+            job: Job::run(context, move || order.give(&printer)),
+        });
     }
 
     /// How far the print is, or how many there are, also those that are paused. None when nothing prints.
     pub fn progress(&self) -> Option<String> {
+        if self.post.is_sending() {
+            return Some("Sending".into());
+        }
+
         let mut busy = self.followed.values().filter_map(Followed::percent);
 
         match (busy.next(), busy.count()) {
@@ -325,6 +446,8 @@ impl Printers {
         }
 
         self.followed.remove(id);
+        self.orders.remove(id);
+        self.refusals.remove(id);
         self.chosen = None;
         self.error = None;
         self.is_changed = true;
@@ -381,6 +504,16 @@ impl Printers {
         usual: [&str; 2],
     ) {
         let context = ui.ctx().clone();
+        let (mut side, mut free) = (side, free);
+
+        if self.post.has_footer() {
+            let whole = side.union(free);
+            let footer = whole.with_min_y(whole.bottom() - FOOTER);
+            self.post.show_footer(ui, look, footer, &self.followed);
+            side.max.y = footer.top() - GAP;
+            free.max.y = footer.top() - GAP;
+        }
+
         theme::panel(ui, look, "printers", side, vec2(12.0, 12.0), |ui| self.show_machines(ui, look));
 
         if let Some(machine) = self.machine().cloned() {
@@ -421,6 +554,7 @@ impl Printers {
 
         self.show_editor(&context, look, brands);
         self.show_removal(&context, look);
+        self.show_cancel(&context, look);
     }
 
     fn show_machines(&mut self, ui: &mut Ui, look: &Look) {
@@ -475,18 +609,97 @@ impl Printers {
         let (upper, lower) = left.split_top_bottom_at_y(left.bottom() - PRINT - GAP);
         let (warm, connection) = right.split_top_bottom_at_y(right.bottom() - CONNECTION - GAP);
 
+        let given = self.orders.get(&machine.id);
+        let mut wish = None;
+
         self.print_view.show(ui, look, upper, graphics, machine, followed);
 
         theme::panel(ui, look, "print", lower.with_min_y(lower.top() + GAP), margin, |ui| {
-            ui.add(egui::Label::new(RichText::new(&machine.name).heading().size(19.0)).truncate());
-            ui.add_space(4.0);
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| live::show_status(ui, look, followed));
+            buttons(ui, 30.0, |ui| {
+                wish = show_orders(ui, followed, given.map(|given| given.order));
+
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&machine.name).heading().size(19.0)).truncate());
+                });
+            });
+            ui.add_space(2.0);
+
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                if let Some((_, refusal)) = self.refusals.get(&machine.id) {
+                    ui.label(RichText::new(refusal).color(look.error));
+                }
+
+                // Klipper does nothing else while it heats up.
+                if given.is_some_and(|given| given.since.elapsed() > SLOW) {
+                    ui.label("The printer may do this only when it is warm, or done with its current move.");
+                }
+
+                live::show_status(ui, look, followed);
+            });
         });
 
         theme::panel(ui, look, "temperatures", warm, margin, |ui| live::show_temperatures(ui, look, followed));
 
         let connection = connection.with_min_y(connection.top() + GAP);
         theme::panel(ui, look, "connection", connection, margin, |ui| show_connection(ui, look, machine));
+
+        match wish {
+            // That can't be undone.
+            Some(Order::Cancel) => {
+                let print = followed.and_then(|followed| followed.print.as_ref());
+                self.cancels = print.map(|print| (machine.id.clone(), print.number));
+            }
+            Some(order) => self.give(ui.ctx(), &machine.id, order),
+            None => {}
+        }
+    }
+
+    fn show_cancel(&mut self, context: &egui::Context, look: &Look) {
+        let Some((id, number)) = self.cancels.clone() else { return };
+        let machine = self.machines.iter().find(|machine| machine.id == id);
+
+        // It may be over by now, and another one may have begun.
+        let is_same = |followed: &&Followed| {
+            let is_busy = followed.status().is_none_or(|status| status.state.is_busy());
+
+            is_busy && followed.print.as_ref().is_some_and(|print| print.number == number)
+        };
+
+        let print = self.followed.get(&id).filter(is_same).and_then(|followed| followed.print.as_ref());
+
+        let (Some(machine), Some(print)) = (machine, print) else {
+            self.cancels = None;
+
+            return;
+        };
+
+        let mut cancels = None;
+
+        let modal = window(context, "print cancel").show(context, |ui| {
+            ui.set_width(360.0);
+            ui.heading(format!("Cancel the print on {}?", machine.name));
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("{} can't go on after that.", print.file)).color(look.dim));
+            ui.add_space(8.0);
+
+            buttons(ui, 32.0, |ui| {
+                if ui.add_sized([104.0, 32.0], egui::Button::new("Cancel it")).clicked() {
+                    cancels = Some(true);
+                }
+
+                if ui.add_sized([104.0, 32.0], egui::Button::new("Keep printing")).clicked() {
+                    cancels = Some(false);
+                }
+            });
+        });
+
+        if cancels == Some(true) {
+            self.give(context, &id, Order::Cancel);
+        }
+
+        if cancels.is_some() || modal.should_close() {
+            self.cancels = None;
+        }
     }
 
     fn show_editor(&mut self, context: &egui::Context, look: &Look, brands: &[(String, String)]) {
@@ -583,6 +796,32 @@ impl Printers {
     }
 }
 
+/// From right to left. Gives the one that is clicked.
+fn show_orders(ui: &mut Ui, followed: Option<&Followed>, given: Option<Order>) -> Option<Order> {
+    if let Some(order) = given {
+        ui.label(order.doing());
+        ui.add(egui::Spinner::new().size(16.0));
+
+        return None;
+    }
+
+    let other = match followed?.status()?.state {
+        State::Printing => (Order::Pause, "Pause"),
+        State::Paused => (Order::Resume, "Resume"),
+        _ => return None,
+    };
+
+    let mut clicked = None;
+
+    for (order, text) in [(Order::Cancel, "Cancel print"), other] {
+        if ui.add_sized([if order == Order::Cancel { 104.0 } else { 84.0 }, 30.0], egui::Button::new(text)).clicked() {
+            clicked = Some(order);
+        }
+    }
+
+    clicked
+}
+
 /// A line of the list, with its state if it has one. Gives whether it was clicked.
 fn show_entry(ui: &mut Ui, look: &Look, is_chosen: bool, name: &str, state: Option<(egui::Color32, String)>) -> bool {
     let height = if state.is_some() { 50.0 } else { 34.0 };
@@ -636,17 +875,20 @@ fn show_connection(ui: &mut Ui, look: &Look, machine: &Machine) {
 }
 
 /// A window that the rest waits for.
-fn window(context: &egui::Context, name: &str) -> egui::Modal {
+pub fn window(context: &egui::Context, name: &str) -> egui::Modal {
     let frame = egui::Frame::popup(&context.global_style()).inner_margin(18.0);
 
     egui::Modal::new(egui::Id::unique(name)).frame(frame)
 }
 
 /// A row that starts at the right, and is no higher than it has to be.
-fn buttons(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
-    let size = vec2(ui.available_width(), height);
+/// Once in each window or panel. They keep their ids when something appears before them, as in [`theme::panel`].
+pub fn buttons(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let id = ui.scope_id().with("buttons");
+    let layout = Layout::right_to_left(Align::Center);
 
-    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), add);
+    ui.scope_builder(egui::UiBuilder::new().scope_id(id).max_rect(rect).layout(layout), add);
 }
 
 fn show_fields(ui: &mut Ui, look: &Look, editor: &mut Editor, brands: &[(String, String)]) {
@@ -699,7 +941,7 @@ fn show_fields(ui: &mut Ui, look: &Look, editor: &mut Editor, brands: &[(String,
     }
 }
 
-fn row(ui: &mut Ui, look: &Look, name: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
+pub fn row(ui: &mut Ui, look: &Look, name: &str, add: impl FnOnce(&mut Ui) -> egui::Response) {
     ui.horizontal(|ui| {
         let size = vec2(NAMES, ui.spacing().interact_size.y);
         let layout = Layout::left_to_right(Align::Center);
@@ -746,7 +988,6 @@ fn show_check(ui: &mut Ui, look: &Look, check: &Check) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
 
     use eframe::egui::{Theme, accesskit::Role};
     use egui_kittest::{Harness, kittest::Queryable};
@@ -766,6 +1007,7 @@ mod tests {
             let (side, free) = whole.split_left_right_at_x(whole.left() + 320.0);
 
             printers.follow(ui.ctx());
+            printers.show_print_window(ui.ctx(), Look::of(Theme::Dark));
             printers.show(ui, Look::of(Theme::Dark), [side, free], None, &brands, [Profiles::GENERIC, ""]);
         };
 
@@ -969,5 +1211,154 @@ mod tests {
         wait_for(&mut window, "Move out of range");
 
         assert!(window.state().needs_help());
+    }
+
+    fn parcel(profile: &str) -> Parcel {
+        Parcel {
+            name: "crab".into(),
+            gcode: "G28\n".into(),
+            time: "0:21:33".into(),
+            filament: "3.21 m".into(),
+            profile: profile.into(),
+        }
+    }
+
+    fn with_stand() -> (Window, Arc<std::sync::Mutex<Stand>>) {
+        let (address, shelf) = stand("");
+        let machine = Machine { kind: Kind::Moonraker, name: "Voron".into(), address, has_key: false, ..machine() };
+        let mut window = window(&[machine], Arc::new(Pocket::default()));
+        wait_for(&mut window, "Voron, Ready");
+
+        (window, shelf)
+    }
+
+    #[test]
+    fn prints_pauses_resumes_and_cancels() {
+        let (mut window, shelf) = with_stand();
+        window.state_mut().ask_to_print(parcel("Voron 2.4 0.4 nozzle"));
+        window.step();
+        window.step();
+
+        assert!(window.query_by_label_contains("This was sliced for").is_none());
+
+        click(&mut window, "Print");
+        wait_for(&mut window, "Voron has started crab.gcode");
+        wait_for(&mut window, "Voron, Printing");
+        click(&mut window, "Pause");
+        wait_for(&mut window, "Voron, Paused");
+        click(&mut window, "Resume");
+        wait_for(&mut window, "Voron, Printing");
+        click(&mut window, "Cancel print");
+        click(&mut window, "Keep printing");
+
+        assert_eq!(shelf.lock().unwrap().commands, ["upload", "start", "pause", "resume"]);
+
+        click(&mut window, "Cancel print");
+        click(&mut window, "Cancel it");
+        wait_for(&mut window, "Voron, Canceled");
+
+        assert_eq!(shelf.lock().unwrap().commands, ["upload", "start", "pause", "resume", "cancel"]);
+    }
+
+    /// As when the 3D view arrives while a button is held down.
+    #[test]
+    fn a_click_counts_when_something_appears_meanwhile() {
+        let draw = |ui: &mut Ui, (is_more, clicks): &mut (bool, [u32; 2])| {
+            if *is_more {
+                ui.painter().text(
+                    pos2(0.0, 0.0),
+                    Align2::LEFT_TOP,
+                    "",
+                    egui::FontId::default(),
+                    ui.visuals().text_color(),
+                );
+                ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
+            }
+
+            let look = Look::of(Theme::Dark);
+            let whole = Rect::from_min_size(pos2(20.0, 20.0), vec2(300.0, 60.0));
+
+            theme::panel(ui, look, "panel", whole, vec2(8.0, 8.0), |ui| {
+                clicks[0] += u32::from(ui.button("In a panel").clicked());
+            });
+
+            theme::panel(ui, look, "row", whole.translate(vec2(0.0, 80.0)), vec2(8.0, 8.0), |ui| {
+                if *is_more {
+                    ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
+                }
+
+                buttons(ui, 30.0, |ui| clicks[1] += u32::from(ui.button("In a row").clicked()));
+            });
+        };
+
+        for (which, name) in ["In a panel", "In a row"].into_iter().enumerate() {
+            let mut window = Harness::builder().build_ui_state(draw, (false, [0; 2]));
+            let pos = window.get_by_label(name).rect().center();
+            window.event(egui::Event::PointerMoved(pos));
+            window.step();
+
+            for pressed in [true, false] {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                window.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
+                window.step();
+                window.state_mut().0 = true;
+            }
+
+            assert_eq!(window.state().1[which], 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn sends_first_and_starts_later() {
+        let (mut window, shelf) = with_stand();
+        window.state_mut().ask_to_print(parcel("Another printer"));
+        window.step();
+        window.step();
+
+        assert!(window.query_by_label_contains("This was sliced for Another printer").is_some());
+
+        window.get_by_label_contains("Start printing when").click();
+        window.step();
+        click(&mut window, "Send");
+        wait_for(&mut window, "crab.gcode is on Voron");
+
+        assert_eq!(shelf.lock().unwrap().commands, ["upload"]);
+
+        click(&mut window, "Start it");
+        wait_for(&mut window, "Voron, Printing");
+
+        assert_eq!(shelf.lock().unwrap().commands, ["upload", "start"]);
+    }
+
+    #[test]
+    fn sends_nothing_to_a_printer_that_is_printing() {
+        let (mut window, shelf) = with_stand();
+        shelf.lock().unwrap().state = "printing";
+        wait_for(&mut window, "Voron, Printing");
+        window.state_mut().ask_to_print(parcel(""));
+        window.step();
+        window.step();
+
+        assert!(window.query_by_label_contains("It is already printing.").is_some());
+
+        click(&mut window, "Print");
+
+        assert!(!window.state().post.is_sending() && shelf.lock().unwrap().commands.is_empty());
+    }
+
+    #[test]
+    fn does_not_cancel_the_next_print() {
+        let (mut window, shelf) = with_stand();
+        shelf.lock().unwrap().state = "printing";
+        wait_for(&mut window, "Voron, Printing");
+        click(&mut window, "Cancel print");
+
+        assert!(window.state().cancels.is_some());
+
+        shelf.lock().unwrap().state = "complete";
+        wait_for(&mut window, "Voron, Finished");
+        window.step();
+
+        assert!(window.state().cancels.is_none() && window.query_by_label("Cancel it").is_none());
     }
 }

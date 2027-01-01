@@ -26,6 +26,8 @@ use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, 
 use crate::printers_tab::Printers;
 use crate::reader::{Asked, Reader};
 use crate::rings::{Rings, Screen, Turning};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::send::Parcel;
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
@@ -2129,7 +2131,23 @@ impl App {
                     }
                 } else if !self.plate.is_empty() {
                     if self.mode == Mode::Preview && is_fresh {
-                        if theme::main_button(ui, look, "Save G-code").clicked() {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let prints = !self.printers.is_empty();
+                        #[cfg(target_arch = "wasm32")]
+                        let prints = false;
+
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if prints && theme::main_button(ui, look, "Print").clicked() {
+                            self.ask_to_print();
+                        }
+
+                        let saves = if prints {
+                            ui.add_sized([104.0, 42.0], egui::Button::new("Save G-code")).clicked()
+                        } else {
+                            theme::main_button(ui, look, "Save G-code").clicked()
+                        };
+
+                        if saves {
                             self.save_gcode();
                         }
                     } else {
@@ -2385,6 +2403,21 @@ impl App {
             });
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ask_to_print(&mut self) {
+        let (Some(finished), Some(item)) = (&self.finished, self.plate.items().first()) else { return };
+        let volume = finished.playback.totals.all().volume;
+        let (length, amount) = (finished.filament.metres(volume), finished.filament.amount(volume));
+
+        self.printers.ask_to_print(Parcel {
+            name: item.model.name.clone(),
+            gcode: finished.gcode.clone(),
+            time: clock(finished.playback.time()),
+            filament: if length == amount { length } else { format!("{length}, {amount}") },
+            profile: finished.wanted.choice.printer.clone(),
+        });
+    }
+
     fn save_gcode(&mut self) {
         let (Some(finished), Some(item)) = (&self.finished, self.plate.items().first()) else { return };
 
@@ -2435,7 +2468,6 @@ impl eframe::App for App {
             let top = Rect::from_min_max(pos2(modes.right() + GAP, modes.top()), pos2(free.right(), modes.bottom()));
             self.show_tools(ui, look, top);
 
-            // There is no footer yet.
             let side = Rect::from_min_max(pos2(inside.left(), free.top()), pos2(modes.right(), inside.bottom()));
             self.show_printers(ui, look, side, free.with_max_y(inside.bottom()), _frame);
             self.show_about(&context);
@@ -2479,6 +2511,13 @@ impl eframe::App for App {
 
         self.show_cameras(ui, look, free);
         self.show_footer(ui, look, footer);
+
+        // Goes where the print is followed.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.printers.show_print_window(&context, look) {
+            self.mode = Mode::Printer;
+        }
+
         self.show_about(&context);
         self.show_help(&context, look);
     }
