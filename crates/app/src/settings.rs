@@ -2,84 +2,12 @@
 
 //! The settings that can be changed, and where the panel shows them. Names and order are OrcaSlicer's.
 
-use crabslicer_toolpaths::Pattern;
+use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Settings {
-    pub layer_height: f64,
-    pub walls: f64,
-    pub top_layers: f64,
-    pub bottom_layers: f64,
-    pub top_pattern: Pattern,
-    pub density: f64,
-    pub sparse_pattern: Pattern,
-    pub direction: f64,
-    pub first_layer_speed: f64,
-    pub outer_wall_speed: f64,
-    pub inner_wall_speed: f64,
-    pub sparse_speed: f64,
-    pub solid_speed: f64,
-    pub top_speed: f64,
-    pub travel_speed: f64,
-}
+use crabslicer_profiles::{Item, Plan, Settings};
 
-impl Default for Settings {
-    /// OrcaSlicer's own.
-    fn default() -> Self {
-        Self {
-            layer_height: 0.2,
-            walls: 2.0,
-            top_layers: 4.0,
-            bottom_layers: 3.0,
-            top_pattern: Pattern::MonotonicLine,
-            density: 20.0,
-            sparse_pattern: Pattern::CrossHatch,
-            direction: 45.0,
-            first_layer_speed: 30.0,
-            outer_wall_speed: 60.0,
-            inner_wall_speed: 60.0,
-            sparse_speed: 100.0,
-            solid_speed: 100.0,
-            top_speed: 100.0,
-            travel_speed: 120.0,
-        }
-    }
-}
-
-impl Settings {
-    /// One number for each setting, in the order of the rows, for `from_numbers`.
-    #[cfg(any(test, target_arch = "wasm32"))]
-    pub fn to_numbers(&self) -> Vec<f64> {
-        let mut settings = self.clone();
-
-        ROWS.iter()
-            .filter_map(|row| match row.field {
-                Field::Number { of, .. } => Some(*of(&mut settings)),
-                Field::Pattern { of, choices } => {
-                    let pattern = *of(&mut settings);
-                    choices.iter().position(|choice| choice.1 == pattern).map(|index| index as f64)
-                }
-                Field::NotYet => None,
-            })
-            .collect()
-    }
-
-    #[cfg(any(test, target_arch = "wasm32"))]
-    pub fn from_numbers(numbers: &[f64]) -> Self {
-        let mut settings = Self::default();
-        let fields = ROWS.iter().map(|row| &row.field).filter(|field| !matches!(field, Field::NotYet));
-
-        for (field, &number) in fields.zip(numbers) {
-            match field {
-                Field::Number { of, .. } => *of(&mut settings) = number,
-                Field::Pattern { of, choices } => *of(&mut settings) = choices[number as usize].1,
-                Field::NotYet => {}
-            }
-        }
-
-        settings
-    }
-}
+/// What is changed from the profiles: values, as profiles write them, by their keys.
+pub type Changes = BTreeMap<&'static str, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -104,19 +32,20 @@ impl Tab {
     }
 }
 
-type Choice = (&'static str, Pattern);
+/// What the panel calls it, and what profiles do.
+type Name = (&'static str, &'static str);
 
 pub enum Field {
     Number {
-        of: fn(&mut Settings) -> &mut f64,
+        key: &'static str,
         least: f64,
         most: f64,
         decimals: usize,
         unit: &'static str,
     },
-    Pattern {
-        of: fn(&mut Settings) -> &mut Pattern,
-        choices: &'static [Choice],
+    Choice {
+        key: &'static str,
+        names: &'static [Name],
     },
     /// The slicer cannot do it.
     NotYet,
@@ -130,12 +59,16 @@ pub struct Row {
 }
 
 impl Row {
-    pub fn is_changed(&self, settings: &mut Settings, usual: &mut Settings) -> bool {
+    /// None for what the slicer cannot do.
+    pub fn key(&self) -> Option<&'static str> {
         match self.field {
-            Field::Number { of, .. } => of(settings) != of(usual),
-            Field::Pattern { of, .. } => of(settings) != of(usual),
-            Field::NotYet => false,
+            Field::Number { key, .. } | Field::Choice { key, .. } => Some(key),
+            Field::NotYet => None,
         }
+    }
+
+    pub fn is_changed(&self, changes: &Changes) -> bool {
+        self.key().is_some_and(|key| changes.contains_key(key))
     }
 
     /// Whether the search finds it, which must be in lower case.
@@ -144,29 +77,76 @@ impl Row {
     }
 }
 
-const SPARSE: &[Choice] = &[
-    ("Cross hatch", Pattern::CrossHatch),
-    ("Grid", Pattern::Grid),
-    ("Rectilinear", Pattern::Rectilinear),
-    ("Aligned rectilinear", Pattern::AlignedRectilinear),
-    ("Triangles", Pattern::Triangles),
-    ("Tri-hexagon", Pattern::Stars),
-    ("Cubic", Pattern::Cubic),
-];
-
-const SOLID: &[Choice] = &[
-    ("Monotonic line", Pattern::MonotonicLine),
-    ("Monotonic", Pattern::Monotonic),
-    ("Rectilinear", Pattern::Rectilinear),
-    ("Aligned rectilinear", Pattern::AlignedRectilinear),
-];
-
-const fn count(of: fn(&mut Settings) -> &mut f64, least: f64) -> Field {
-    Field::Number { of, least, most: 100.0, decimals: 0, unit: "" }
+/// The value with the changes, or else that of the profiles.
+pub fn number(key: &str, profile: &Settings, changes: &Changes) -> f64 {
+    let changed = changes.get(key).and_then(|text| text.trim_end_matches('%').parse().ok());
+    changed.unwrap_or_else(|| profile.number(key, 0))
 }
 
-const fn speed(of: fn(&mut Settings) -> &mut f64) -> Field {
-    Field::Number { of, least: 5.0, most: 1000.0, decimals: 0, unit: " mm/s" }
+pub fn set_number(key: &'static str, value: f64, profile: &Settings, changes: &mut Changes) {
+    // Without what is left from adding and multiplying.
+    let value = (value * 1e6).round() / 1e6;
+    let unit = if matches!(profile.item(key, 0), Some(Item::Percent(_))) { "%" } else { "" };
+
+    if value == profile.number(key, 0) {
+        changes.remove(key);
+    } else {
+        changes.insert(key, format!("{value}{unit}"));
+    }
+}
+
+pub fn choice<'a>(key: &str, profile: &'a Settings, changes: &'a Changes) -> &'a str {
+    changes.get(key).map_or_else(|| profile.choice(key), |text| text)
+}
+
+pub fn choose(key: &'static str, name: &str, profile: &Settings, changes: &mut Changes) {
+    if name == profile.choice(key) {
+        changes.remove(key);
+    } else {
+        changes.insert(key, name.to_owned());
+    }
+}
+
+/// How to print with the changes.
+pub fn change(plan: &Plan, changes: &Changes) -> Result<Plan, String> {
+    let mut settings = plan.settings.clone();
+
+    for (key, text) in changes {
+        settings.set(key, text).map_err(crate::choice::in_words)?;
+    }
+
+    Plan::from_settings(settings).map_err(crate::choice::in_words)
+}
+
+const SPARSE: &[Name] = &[
+    ("Cross hatch", "crosshatch"),
+    ("Grid", "grid"),
+    ("Rectilinear", "rectilinear"),
+    ("Aligned rectilinear", "alignedrectilinear"),
+    ("Monotonic", "monotonic"),
+    ("Monotonic line", "monotonicline"),
+    ("Triangles", "triangles"),
+    ("Tri-hexagon", "tri-hexagon"),
+    ("Cubic", "cubic"),
+];
+
+const SOLID: &[Name] = &[
+    ("Monotonic line", "monotonicline"),
+    ("Monotonic", "monotonic"),
+    ("Rectilinear", "rectilinear"),
+    ("Aligned rectilinear", "alignedrectilinear"),
+];
+
+const fn height(key: &'static str) -> Field {
+    Field::Number { key, least: 0.04, most: 1.0, decimals: 2, unit: " mm" }
+}
+
+const fn count(key: &'static str, least: f64) -> Field {
+    Field::Number { key, least, most: 100.0, decimals: 0, unit: "" }
+}
+
+const fn speed(key: &'static str) -> Field {
+    Field::Number { key, least: 5.0, most: 1000.0, decimals: 0, unit: " mm/s" }
 }
 
 const fn row(tab: Tab, group: &'static str, label: &'static str, field: Field) -> Row {
@@ -175,80 +155,77 @@ const fn row(tab: Tab, group: &'static str, label: &'static str, field: Field) -
 
 #[rustfmt::skip]
 pub const ROWS: &[Row] = &[
-    row(Tab::Quality, "Layer height", "Layer height", Field::Number { of: |settings| &mut settings.layer_height, least: 0.05, most: 0.3, decimals: 2, unit: " mm" }),
-    row(Tab::Quality, "Layer height", "First layer height", Field::NotYet),
+    row(Tab::Quality, "Layer height", "Layer height", height("layer_height")),
+    row(Tab::Quality, "Layer height", "First layer height", height("initial_layer_print_height")),
     row(Tab::Quality, "Line width", "Line widths", Field::NotYet),
     row(Tab::Quality, "Seam", "Seam position", Field::NotYet),
     row(Tab::Quality, "Seam", "Scarf joint seam", Field::NotYet),
     row(Tab::Quality, "Ironing", "Ironing", Field::NotYet),
-    row(Tab::Strength, "Walls", "Wall loops", count(|settings| &mut settings.walls, 1.0)),
+    row(Tab::Strength, "Walls", "Wall loops", count("wall_loops", 1.0)),
     row(Tab::Strength, "Walls", "Arachne walls", Field::NotYet),
-    row(Tab::Strength, "Top and bottom shells", "Top shell layers", count(|settings| &mut settings.top_layers, 0.0)),
-    row(Tab::Strength, "Top and bottom shells", "Bottom shell layers", count(|settings| &mut settings.bottom_layers, 0.0)),
-    row(Tab::Strength, "Top and bottom shells", "Top surface pattern", Field::Pattern { of: |settings| &mut settings.top_pattern, choices: SOLID }),
-    row(Tab::Strength, "Infill", "Sparse infill density", Field::Number { of: |settings| &mut settings.density, least: 1.0, most: 100.0, decimals: 0, unit: " %" }),
-    row(Tab::Strength, "Infill", "Sparse infill pattern", Field::Pattern { of: |settings| &mut settings.sparse_pattern, choices: SPARSE }),
-    row(Tab::Strength, "Infill", "Infill direction", Field::Number { of: |settings| &mut settings.direction, least: 0.0, most: 360.0, decimals: 0, unit: "°" }),
-    row(Tab::Speed, "First layer", "First layer", speed(|settings| &mut settings.first_layer_speed)),
-    row(Tab::Speed, "Other layers", "Outer wall", speed(|settings| &mut settings.outer_wall_speed)),
-    row(Tab::Speed, "Other layers", "Inner wall", speed(|settings| &mut settings.inner_wall_speed)),
-    row(Tab::Speed, "Other layers", "Sparse infill", speed(|settings| &mut settings.sparse_speed)),
-    row(Tab::Speed, "Other layers", "Internal solid infill", speed(|settings| &mut settings.solid_speed)),
-    row(Tab::Speed, "Other layers", "Top surface", speed(|settings| &mut settings.top_speed)),
-    row(Tab::Speed, "Travel", "Travel", speed(|settings| &mut settings.travel_speed)),
+    row(Tab::Strength, "Top and bottom shells", "Top shell layers", count("top_shell_layers", 0.0)),
+    row(Tab::Strength, "Top and bottom shells", "Bottom shell layers", count("bottom_shell_layers", 0.0)),
+    row(Tab::Strength, "Top and bottom shells", "Top surface pattern", Field::Choice { key: "top_surface_pattern", names: SOLID }),
+    row(Tab::Strength, "Infill", "Sparse infill density", Field::Number { key: "sparse_infill_density", least: 0.0, most: 100.0, decimals: 0, unit: " %" }),
+    row(Tab::Strength, "Infill", "Sparse infill pattern", Field::Choice { key: "sparse_infill_pattern", names: SPARSE }),
+    row(Tab::Strength, "Infill", "Infill direction", Field::Number { key: "infill_direction", least: 0.0, most: 360.0, decimals: 0, unit: "°" }),
+    row(Tab::Speed, "First layer", "First layer", speed("initial_layer_speed")),
+    row(Tab::Speed, "First layer", "First layer infill", speed("initial_layer_infill_speed")),
+    row(Tab::Speed, "Other layers", "Outer wall", speed("outer_wall_speed")),
+    row(Tab::Speed, "Other layers", "Inner wall", speed("inner_wall_speed")),
+    row(Tab::Speed, "Other layers", "Sparse infill", speed("sparse_infill_speed")),
+    row(Tab::Speed, "Other layers", "Internal solid infill", speed("internal_solid_infill_speed")),
+    row(Tab::Speed, "Other layers", "Top surface", speed("top_surface_speed")),
+    row(Tab::Speed, "Other layers", "Bridge", speed("bridge_speed")),
+    row(Tab::Speed, "Travel", "Travel", speed("travel_speed")),
     row(Tab::Speed, "Overhangs", "Slow down for overhangs", Field::NotYet),
     row(Tab::Support, "Support", "Enable support", Field::NotYet),
     row(Tab::Support, "Raft", "Raft layers", Field::NotYet),
-    row(Tab::Others, "Bed adhesion", "Skirt loops", Field::NotYet),
+    row(Tab::Others, "Bed adhesion", "Skirt loops", count("skirt_loops", 0.0)),
     row(Tab::Others, "Bed adhesion", "Brim", Field::NotYet),
     row(Tab::Others, "Special mode", "Spiral vase", Field::NotYet),
 ];
 
 #[cfg(test)]
 mod tests {
+    use crate::choice::tests::example;
+
     use super::*;
 
     #[test]
-    fn each_usual_value_is_one_the_panel_allows() {
-        let mut settings = Settings::default();
+    fn every_key_is_a_setting_that_can_be_changed() {
+        let plan = example().plan.unwrap();
 
         for row in ROWS {
+            let mut changes = Changes::new();
+
             match row.field {
-                Field::Number { of, least, most, .. } => {
-                    assert!((least..=most).contains(of(&mut settings)), "{}", row.label);
+                Field::Number { key, least, most, .. } => {
+                    let usual = number(key, &plan.settings, &changes);
+                    assert!((least..=most).contains(&usual), "{key} {usual}");
+
+                    let other = if key.contains("height") { 0.16 } else { usual + 1.0 };
+                    set_number(key, other, &plan.settings, &mut changes);
+                    assert!(row.is_changed(&changes));
+                    assert_eq!(number(key, &plan.settings, &changes), other);
+                    assert_eq!(super::change(&plan, &changes).unwrap().settings.number(key, 0), other, "{key}");
+
+                    set_number(key, usual, &plan.settings, &mut changes);
+                    assert!(!row.is_changed(&changes));
                 }
-                Field::Pattern { of, choices } => {
-                    let value = *of(&mut settings);
-                    assert!(choices.iter().any(|choice| choice.1 == value), "{}", row.label);
+                Field::Choice { key, names } => {
+                    let usual = choice(key, &plan.settings, &changes).to_owned();
+                    assert!(names.iter().any(|name| name.1 == usual), "{key} {usual}");
+
+                    for (_, name) in names {
+                        choose(key, name, &plan.settings, &mut changes);
+                        assert_eq!(row.is_changed(&changes), *name != usual);
+                        assert_eq!(super::change(&plan, &changes).unwrap().settings.choice(key), *name);
+                    }
                 }
-                Field::NotYet => {}
+                Field::NotYet => assert!(!row.is_changed(&changes)),
             }
         }
-    }
-
-    #[test]
-    fn settings_survive_as_numbers() {
-        // All are named here, so that a new one without a row is noticed.
-        let settings = Settings {
-            layer_height: 0.12,
-            walls: 3.0,
-            top_layers: 5.0,
-            bottom_layers: 6.0,
-            top_pattern: Pattern::Rectilinear,
-            density: 35.0,
-            sparse_pattern: Pattern::Cubic,
-            direction: 30.0,
-            first_layer_speed: 21.0,
-            outer_wall_speed: 22.0,
-            inner_wall_speed: 23.0,
-            sparse_speed: 24.0,
-            solid_speed: 25.0,
-            top_speed: 26.0,
-            travel_speed: 27.0,
-        };
-
-        assert_eq!(Settings::from_numbers(&settings.to_numbers()), settings);
-        assert_eq!(Settings::from_numbers(&Settings::default().to_numbers()), Settings::default());
     }
 
     #[test]
@@ -264,12 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_setting_is_known_by_its_row() {
-        let changed = ROWS.iter().filter(|row| {
-            let mut settings = Settings { density: 35.0, ..Settings::default() };
-            row.is_changed(&mut settings, &mut Settings::default())
-        });
-
-        assert_eq!(changed.map(|row| row.label).collect::<Vec<_>>(), ["Sparse infill density"]);
+    fn says_what_cannot_be_printed() {
+        let changes = Changes::from([("layer_height", "0.9".to_owned())]);
+        assert!(super::change(&example().plan.unwrap(), &changes).unwrap_err().contains("nozzle"));
     }
 }

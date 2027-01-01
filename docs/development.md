@@ -6,40 +6,31 @@ You need a recent stable [Rust](https://rustup.rs).
 cargo test --workspace
 ```
 
-## Run the demo
+## Run the app
 
-You also need [Bun](https://bun.sh).
+```sh
+./crates/app/get-profiles.sh
+cargo run --release -p crabslicer-app -- tests/data/extruder_idler.obj
+```
+
+The script fetches OrcaSlicer's source into `reference/src` the first time, and packs the profiles of each brand into one
+file in `target/profiles`. The app looks for a folder `profiles` beside the program or one folder up, or where
+`CRABSLICER_PROFILES` says. Without it, there are only a few generic printers.
+
+For the browser, and any web server:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130
-cd web
-bun install
-bun run dev
-```
-
-The first time, this also fetches OrcaSlicer's source into `reference/src`, for its profiles. `web/pack-profiles.mjs`
-puts those of each brand in one file, and the page loads the one it needs.
-
-`bun run build` puts the finished page in `web/dist`. It is only files, so any web host will do, in any folder. Every
-push to `main` that passes the tests is published to [the demo's page](https://srs.github.io/crabslicer/).
-
-The engine builds for `wasm32-unknown-unknown` without the `parallel` feature.
-
-## Run the app
-
-The [desktop and browser app](app.md) is a first test.
-
-```sh
-cargo run --release -p crabslicer-app -- tests/data/extruder_idler.obj
-```
-
-For the browser, with the same `wasm-bindgen` as the demo, and any web server:
-
-```sh
 ./crates/app/build-web.sh
 python3 -m http.server 8377 --directory target/app-web
 ```
+
+`target/app-web` is only files, so any web host will do, in any folder. Every push to `main` that passes the tests is
+published to [the app's page](https://srs.github.io/crabslicer/). The engine builds for `wasm32-unknown-unknown` without
+the `parallel` feature.
+
+[app.md](app.md) tells how the app is made.
 
 This measures slicing and drawing, here for a model scaled to 250 mm high with layers of 0.2 mm:
 

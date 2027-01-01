@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use crabslicer_app::{Model, Printer, Settings, slice};
+use crabslicer_app::{Changes, Choice, Model, Profiles, change, slice};
 use crabslicer_view::glam::{Vec2, Vec3};
 use crabslicer_view::{Camera, LineKind, Palette, Picture, Shown, View, wgpu};
 
@@ -23,10 +23,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         model = model.scaled(height / model.size[2]);
     }
 
-    let settings = Settings { layer_height: f64::from(number(2)?.unwrap_or(0.2)), ..Settings::default() };
-    let printer = Printer { bed: [1000.0; 2], nozzle_temperature: 210, bed_temperature: 60 };
+    let layer_height = number(2)?.unwrap_or(0.2).to_string();
+    let changes = Changes::from([
+        ("layer_height", layer_height.clone()),
+        ("initial_layer_print_height", layer_height),
+        ("printable_area", "0x0,1000x0,1000x1000,0x1000".into()),
+        ("printable_height", "1000".into()),
+    ]);
+    let plan = change(&Profiles::generic().choose(&Choice::default())?.plan?, &changes)?;
     let start = Instant::now();
-    let sliced = slice(&model, &settings, &printer, &|| false)?;
+    let sliced = slice(&model, &plan, Default::default(), &|| false)?;
     let (layers, count) = (sliced.lines.layer_count(), sliced.lines.len());
 
     println!("{:.0?} mm, {layers} layers, {count} lines, {} MB of G-code", model.size, sliced.gcode.len() / 1_000_000);

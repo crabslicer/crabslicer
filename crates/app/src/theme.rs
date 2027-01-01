@@ -5,7 +5,7 @@
 use crabslicer_view::{Color, LineKind, Palette};
 use eframe::egui::{
     Align2, Color32, Context, CornerRadius, FontId, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextStyle,
-    Theme, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, pos2, vec2,
+    Theme, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, epaint::CubicBezierShape, pos2, vec2,
 };
 
 pub struct Look {
@@ -130,6 +130,7 @@ impl Look {
         visuals.selection.bg_fill = self.chosen;
         visuals.selection.stroke = Stroke::new(1.5, self.ink);
         visuals.window_fill = self.panel;
+        visuals.hyperlink_color = self.accent;
         visuals.window_stroke = Stroke::new(1.0, self.rule);
         visuals.panel_fill = self.panel;
         visuals.extreme_bg_color = self.field;
@@ -174,6 +175,46 @@ pub fn install(context: &Context) {
         style.spacing.interact_size.y = 28.0;
         style.interaction.selectable_labels = false;
     });
+}
+
+/// The same as docs/logo-simple.svg, as high as it is told to be.
+pub fn logo(ui: &mut Ui, height: f32) {
+    const COLOR: Color32 = Color32::from_rgb(0xe2, 0x56, 0x2c);
+
+    // The drawing goes from 8 to 248, and from 20 to 198.
+    let scale = height / 178.0;
+    let (place, _) = ui.allocate_exact_size(vec2(240.0, 178.0) * scale, Sense::hover());
+    let at = |x: f32, y: f32| place.min + vec2(x - 8.0, y - 20.0) * scale;
+    let painter = ui.painter();
+
+    for side in [-1.0, 1.0] {
+        let mirrored = |x: f32, y: f32| at(128.0 + side * x, y);
+
+        // A claw is a disc with a slice taken out. egui fills it from its first point, so that is the middle.
+        let edge = (0..=40).map(|step| {
+            let angle = (-29.0 + 290.0 * step as f32 / 40.0).to_radians();
+            mirrored(82.0 - 38.0 * angle.cos(), 58.0 + 38.0 * angle.sin())
+        });
+        let mut claw: Vec<_> = std::iter::once(mirrored(82.0, 58.0)).chain(edge).collect();
+
+        // egui wants the points clockwise.
+        if side > 0.0 {
+            claw[1..].reverse();
+        }
+
+        painter.add(Shape::convex_polygon(claw, COLOR, Stroke::NONE));
+        painter.circle_filled(mirrored(20.0, 82.0), 10.0 * scale, COLOR);
+
+        let arm = [(86.0, 90.0), (86.0, 116.0), (78.0, 134.0), (66.0, 148.0)].map(|(x, y)| mirrored(x, y));
+        let stroke = Stroke::new(14.0 * scale, COLOR);
+        painter.add(CubicBezierShape::from_points_stroke(arm, false, Color32::TRANSPARENT, stroke));
+        painter.circle_filled(arm[0], 7.0 * scale, COLOR);
+    }
+
+    // The shell, layer by layer.
+    for (left, top) in [(70.0, 104.0), (44.0, 138.0), (70.0, 172.0)] {
+        painter.rect_filled(Rect::from_min_max(at(left, top), at(256.0 - left, top + 26.0)), 13.0 * scale, COLOR);
+    }
 }
 
 /// A box that floats over the 3D view and keeps the pointer from it.

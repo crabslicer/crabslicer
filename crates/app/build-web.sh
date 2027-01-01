@@ -1,17 +1,33 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
-# Builds the app for the browser, into target/app-web. Any web server can serve that folder.
+# Builds the app for the browser, into target/app-web. Any web server can serve that folder, at any address.
 set -eu
 cd "$(dirname "$0")/../.."
 
 VERSION=0.2.130
+OUT=target/app-web
 
 if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $VERSION" ]; then
     echo "This needs wasm-bindgen $VERSION: cargo install wasm-bindgen-cli --version $VERSION" >&2
     exit 1
 fi
 
+./crates/app/get-profiles.sh
+
 cargo build --release --lib --target wasm32-unknown-unknown -p crabslicer-app
-wasm-bindgen --target web --no-typescript --remove-producers-section --out-dir target/app-web \
+rm -rf "$OUT"
+mkdir -p "$OUT/samples"
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$OUT/engine" \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/crabslicer_app.wasm"
-cp crates/app/web/* target/app-web/
+cp crates/app/web/worker.js "$OUT/engine/"
+
+# A browser may keep files for a while. With a new address for each build, it never mixes those of two.
+ENGINE=engine-$(cat "$OUT"/engine/* | cksum | cut -d ' ' -f 1)
+mv "$OUT/engine" "$OUT/$ENGINE"
+sed "s/ENGINE/$ENGINE/g" crates/app/web/index.html > "$OUT/index.html"
+
+cp docs/logo-simple.svg "$OUT/icon.svg"
+cp -R target/profiles "$OUT/"
+for model in $(sed -n 's/.*sample!("[^"]*", "\([^"]*\)").*/\1/p' crates/app/src/files.rs); do
+    cp "tests/data/$model" "$OUT/samples/"
+done

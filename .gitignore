@@ -1,7 +1,3 @@
 /target
 /reference/build
 /reference/src
-/web/node_modules
-/web/dist
-/web/engine
-/web/public/profiles

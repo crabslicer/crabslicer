@@ -3,25 +3,30 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- The panels need this much room. A phone shows them smaller. -->
+    <meta name="viewport" content="width=1000">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="Slices a 3D model for your printer, in your browser, with OrcaSlicer's engine ported to Rust.">
     <title>CrabSlicer</title>
+    <link rel="icon" href="icon.svg">
     <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #262b35; color: #e6e9ef; font: 15px system-ui, sans-serif; }
-      canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-      p { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 2rem; text-align: center; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #dde2ea; color: #1f2530; font: 15px system-ui, sans-serif; }
+      canvas { position: absolute; inset: 0; width: 100%; height: 100%; outline: none; }
+      #status { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 2rem; text-align: center; }
+      @media (prefers-color-scheme: dark) { html, body { background: #262b35; color: #e6e9ef; } }
     </style>
   </head>
   <body>
     <p id="status" role="status">Loading CrabSlicer</p>
-    <canvas id="app"></canvas>
+    <canvas id="app" aria-label="CrabSlicer"></canvas>
+    <noscript>CrabSlicer needs JavaScript. <a href="https://github.com/srs/crabslicer">Read about it instead</a>.</noscript>
     <script type="module">
-      import init, { start } from './crabslicer_app.js';
-
       const status = document.getElementById('status');
 
       try {
+        const { default: init, start } = await import('./ENGINE/crabslicer_app.js');
         await init();
-        await start(document.getElementById('app'));
+        await start(document.getElementById('app'), new URL('./ENGINE/worker.js', document.baseURI).href);
         status.remove();
       } catch (error) {
         console.error(error);

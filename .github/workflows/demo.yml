@@ -1,5 +1,5 @@
-# Tests every change, and publishes the browser demo from main.
-name: Test and publish the demo
+# Tests every change, and publishes the browser app from main.
+name: Test and publish the app
 
 on:
   push:
@@ -28,22 +28,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked
 
-      # The same version as in web/build-engine.sh.
+      # The same version as in crates/app/build-web.sh.
       - uses: taiki-e/install-action@2e53f2042a857e0917426871cbe3f2a9280eba17 # v2.91.14
         with:
           tool: wasm-bindgen@0.2.130
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.5.0
-      - run: |
-          bun install --frozen-lockfile
-          bun run build
-        working-directory: web
+      - run: ./crates/app/build-web.sh
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main'
         with:
-          path: web/dist
+          path: target/app-web
 
   publish:
     needs: build

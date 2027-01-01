@@ -4,36 +4,18 @@
 
 use std::sync::Arc;
 
-use crabslicer_gcode::{CustomGcode, GcodeParams, Temperatures, make_gcode};
+use crabslicer_gcode::make_gcode;
 use crabslicer_geometry::{Point, Scale};
 use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
-use crabslicer_slicing::{RegionParams, SliceParams, SurfaceParams, find_surfaces, slice_regions};
-use crabslicer_toolpaths::{
-    FillKind, Flow, InfillParams, WallKind, WallParams, find_fill_areas, make_infill, make_walls,
-};
+use crabslicer_profiles::{LocalTime, Plan};
+use crabslicer_slicing::{find_surfaces, slice_regions};
+use crabslicer_toolpaths::{FillKind, WallKind, find_fill_areas, make_infill, make_walls};
 use crabslicer_view::{LineKind, Lines};
 
-use crate::settings::Settings;
+use crate::choice::in_words;
 
 /// More than any printer makes of one model.
 const MAX_LAYERS: f64 = 10_000.0;
-
-/// Gaps up to twice this many millimetres are closed: what OrcaSlicer does unless told otherwise.
-const CLOSING_RADIUS: f32 = 0.049;
-
-/// In millimetres, as on most printers.
-const NOZZLE_DIAMETER: f32 = 0.4;
-
-/// In millimetres on each side of the model, for the line around it.
-const SKIRT_MARGIN: f32 = 3.0;
-
-/// Finds the corner of the printer, and gets the nozzle out of the way while it heats up.
-const START: &str =
-    "G90 ; absolute coordinates\nG21 ; in millimetres\nG28 ; home all axes\nG1 Z5 F5000 ; lift nozzle\n";
-
-/// Leaves the printer cold, with the nozzle beside the print.
-const END: &str = "G91\nG1 Z2 F600 ; lift nozzle\nG90\nM104 S0 ; turn off nozzle heater\nM140 S0 ; turn off bed heater\n\
-                   G28 X0 ; home X axis\nM84 ; turn off motors\n";
 
 /// Stands on the bed, with the bed's middle at the origin.
 #[derive(Clone)]
@@ -86,113 +68,58 @@ impl Model {
     }
 }
 
-pub struct Printer {
-    /// Width and depth in millimetres.
-    pub bed: [f32; 2],
-    pub nozzle_temperature: u32,
-    pub bed_temperature: u32,
-}
-
 pub struct Sliced {
     pub lines: Lines,
-    pub layer_height: f32,
+    /// How high the upper side of each layer is, in millimetres.
+    pub layer_tops: Vec<f32>,
     pub gcode: String,
 }
 
-/// Everything a printer with Marlin firmware needs to print the model in the middle of its bed, and the lines to show.
+/// Everything the printer needs to print the model in the middle of its bed, and the lines to show. `time` is now.
 pub fn slice(
     model: &Model,
-    settings: &Settings,
-    printer: &Printer,
+    plan: &Plan,
+    time: LocalTime,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Sliced, String> {
-    for (size, bed) in model.size.into_iter().zip(printer.bed) {
-        let needed = size + 2.0 * SKIRT_MARGIN;
-
-        if !(bed.is_finite() && needed <= bed) {
-            return Err(format!("the model needs {needed:.0} mm of the bed, which has {bed} mm"));
-        }
-    }
-
     let words = |error: &dyn std::fmt::Display| error.to_string();
-    let layer_height = settings.layer_height;
+    let height = f64::from(model.size[2]);
 
-    if !(layer_height.is_finite() && layer_height > 0.0) {
-        return Err("the layer height must be more than zero".into());
+    if height / plan.infill.layer_height > MAX_LAYERS {
+        return Err(format!("that would be more than {MAX_LAYERS} layers, which is the most that is sliced here"));
     }
 
-    // A model that is a whole number of layers high should not get one more for a rounding error.
-    let count = (f64::from(model.size[2]) / layer_height - 1e-4).ceil().max(1.0);
-
-    if count > MAX_LAYERS {
-        return Err(format!("that would be {count} layers; at most {MAX_LAYERS} are sliced here"));
-    }
-
-    let heights: Vec<f32> = (0..count as usize).map(|layer| ((layer as f64 + 0.5) * layer_height) as f32).collect();
-    let cut = SliceParams { transform: Transform::IDENTITY, ..SliceParams::default() };
-    let cut = RegionParams { slice: cut, closing_radius: CLOSING_RADIUS, ..RegionParams::default() };
-    let layers = slice_regions(&model.mesh, &heights, &cut, is_cancelled).map_err(|error| words(&error))?;
-
-    let surfaces = SurfaceParams {
-        outer_wall_width: Flow::usual_width(NOZZLE_DIAMETER),
-        inner_wall_width: Flow::usual_width(NOZZLE_DIAMETER),
-        walls: settings.walls as u32,
-        ..SurfaceParams::default()
-    };
-    let surfaces = find_surfaces(&layers, &surfaces, is_cancelled).map_err(|error| words(&error))?;
-
-    let mut walls = WallParams::usual(NOZZLE_DIAMETER, layer_height as f32).map_err(|error| words(&error))?;
-    walls.walls = settings.walls as u32;
-    walls.infill_density = settings.density;
-    let walls = make_walls(&layers, &walls, is_cancelled).map_err(|error| words(&error))?;
+    let heights: Vec<f32> = plan.layer_middles(height).collect();
+    let layers = slice_regions(&model.mesh, &heights, &plan.regions_of(Transform::IDENTITY), is_cancelled);
+    let layers = layers.map_err(|error| words(&error))?;
+    let surfaces = find_surfaces(&layers, &plan.surfaces, is_cancelled).map_err(|error| words(&error))?;
+    let walls = make_walls(&layers, &plan.walls, is_cancelled).map_err(|error| words(&error))?;
 
     if walls.iter().all(|layer| layer.islands.iter().all(Vec::is_empty)) {
         return Err("all of the model is thinner than a line".into());
     }
 
-    let print = InfillParams {
-        walls: settings.walls as u32,
-        top_layers: settings.top_layers as u32,
-        bottom_layers: settings.bottom_layers as u32,
-        sparse_pattern: settings.sparse_pattern,
-        top_pattern: settings.top_pattern,
-        sparse_density: settings.density,
-        sparse_direction: settings.direction,
-        ..InfillParams::usual(NOZZLE_DIAMETER, layer_height)
-    };
-    let areas = find_fill_areas(&layers, &surfaces, &walls, &print, is_cancelled).map_err(|error| words(&error))?;
-    let infill = make_infill(&areas, &print, is_cancelled).map_err(|error| words(&error))?;
+    let areas =
+        find_fill_areas(&layers, &surfaces, &walls, &plan.infill, is_cancelled).map_err(|error| words(&error))?;
+    let infill = make_infill(&areas, &plan.infill, is_cancelled).map_err(|error| words(&error))?;
 
-    let middle = printer.bed.map(|size| print.scale.scaled(f64::from(size) / 2.0) as i64);
-    let mut params = GcodeParams {
-        position: Point::new(middle[0], middle[1]),
-        temperatures: Temperatures {
-            first_layer_nozzle: printer.nozzle_temperature,
-            nozzle: printer.nozzle_temperature,
-            first_layer_bed: printer.bed_temperature,
-            bed: printer.bed_temperature,
-            chamber: 0,
-        },
-        ..GcodeParams::usual(NOZZLE_DIAMETER.into())
-    };
-    params.speeds.first_layer = settings.first_layer_speed;
-    params.speeds.outer_wall = settings.outer_wall_speed;
-    params.speeds.inner_wall = settings.inner_wall_speed;
-    params.speeds.sparse = settings.sparse_speed;
-    params.speeds.solid = settings.solid_speed;
-    params.speeds.top = settings.top_speed;
-    params.speeds.travel = settings.travel_speed;
-    let custom = CustomGcode { start: START.into(), end: END.into(), ..CustomGcode::default() };
-    let gcode =
-        make_gcode(&layers, &walls, &infill, &print, &params, &custom, is_cancelled).map_err(|error| words(&error))?;
+    let facts = plan.facts(&model.name, time, &layers).map_err(in_words)?;
+    plan.check_place(&facts, &layers).map_err(in_words)?;
+    let custom = plan.custom_gcode(&facts).map_err(|error| words(&error))?;
+    let gcode = make_gcode(&layers, &walls, &infill, &plan.infill, &plan.gcode, &custom, is_cancelled)
+        .map_err(|error| words(&error))?;
     let header = format!("; generated by CrabSlicer {}\n", env!("CARGO_PKG_VERSION"));
-    let gcode = [&header, &gcode.start[..], &gcode.layers.concat(), &gcode.end].concat();
+    let names = ["printer_settings_id", "print_settings_id", "filament_settings_id"];
+    let profiles = format!("; for {}\n", names.map(|key| plan.settings.text(key)).join(", "));
+    let gcode = [&header, &profiles, &gcode.start[..], &gcode.layers.concat(), &gcode.end].concat();
 
+    let layer_tops: Vec<f32> = (0..layers.len()).map(|layer| plan.infill.top_of(layer) as f32).collect();
     let mut lines = Lines::default();
-    let height = layer_height as f32;
+    let mut bottom = 0.0;
 
-    for (layer, (walls, infill)) in walls.iter().zip(&infill).enumerate() {
-        let top = ((layer + 1) as f64 * layer_height) as f32;
+    for ((walls, infill), &top) in walls.iter().zip(&infill).zip(&layer_tops) {
+        let height = top - bottom;
+        bottom = top;
 
         for path in walls.islands.iter().flatten().flat_map(|wall| &wall.paths) {
             let kind = match path.kind {
@@ -200,7 +127,7 @@ pub fn slice(
                 WallKind::Inner => LineKind::InnerWall,
                 WallKind::Overhang => LineKind::Overhang,
             };
-            lines.add_path(places(&path.points, print.scale), top, path.flow.width(), height, kind);
+            lines.add_path(places(&path.points, plan.infill.scale), top, path.flow.width(), height, kind);
         }
 
         for infill in infill {
@@ -213,14 +140,14 @@ pub fn slice(
             };
 
             for path in &infill.paths {
-                lines.add_path(places(path, print.scale), top, infill.flow.width(), height, kind);
+                lines.add_path(places(path, plan.infill.scale), top, infill.flow.width(), height, kind);
             }
         }
 
         lines.end_layer();
     }
 
-    Ok(Sliced { lines, layer_height: height, gcode })
+    Ok(Sliced { lines, layer_tops, gcode })
 }
 
 fn places(points: &[Point], scale: Scale) -> impl Iterator<Item = [f32; 2]> {
@@ -229,12 +156,20 @@ fn places(points: &[Point], scale: Scale) -> impl Iterator<Item = [f32; 2]> {
 
 #[cfg(test)]
 mod tests {
+    use crate::choice::tests::example;
+    use crate::choice::{Choice, Profiles};
+    use crate::settings::{Changes, change};
+
     use super::*;
 
-    const PRINTER: Printer = Printer { bed: [220.0, 220.0], nozzle_temperature: 210, bed_temperature: 60 };
+    const TIME: LocalTime = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
 
     fn cube() -> Model {
         Model::read("Cube.OBJ", include_bytes!("../../../tests/data/20mm_cube.obj")).unwrap()
+    }
+
+    fn generic() -> Plan {
+        Profiles::generic().choose(&Choice::default()).unwrap().plan.unwrap()
     }
 
     #[test]
@@ -251,64 +186,93 @@ mod tests {
 
     #[test]
     fn a_cube_becomes_lines_and_gcode() {
-        let sliced = slice(&cube(), &Settings::default(), &PRINTER, &|| false).unwrap();
+        let sliced = slice(&cube(), &generic(), TIME, &|| false).unwrap();
 
-        assert_eq!(sliced.lines.layer_count(), 100);
+        assert_eq!((sliced.lines.layer_count(), sliced.layer_tops.len()), (100, 100));
         assert_eq!(sliced.gcode.lines().filter(|line| *line == ";LAYER_CHANGE").count(), 100);
         assert!(sliced.gcode.contains("M104 S0") && sliced.gcode.contains("M140 S0"));
+        assert!(sliced.gcode.contains("; for Marlin, 220 × 220 mm, 0.20 mm Standard, Generic PLA\n"));
+    }
+
+    #[test]
+    fn a_cube_can_be_printed_with_a_profile() {
+        // 0.25 mm for the first layer, and 0.2 mm for the others.
+        let sliced = slice(&cube(), &example().plan.unwrap(), TIME, &|| false).unwrap();
+        let lines: Vec<&str> = sliced.gcode.lines().collect();
+        let position = |text: &str| lines.iter().position(|line| line.starts_with(text)).unwrap();
+        let places = |axis: char| {
+            let words = lines.iter().filter(|line| line.starts_with("G1 ")).flat_map(|line| line.split(' '));
+            words.filter_map(move |word| word.strip_prefix(axis)?.parse::<f64>().ok())
+        };
+
+        // The profile's own commands, filled in.
+        assert!(position("G28") < position("M190 S60") && position("M109 S220") < position("G1 X"));
+        assert!(position("; layer 0 at 0.25") < position("; layer 99 at 20.05"));
+        assert!(position("; 20.05 mm high") < position("TURN_OFF_HEATERS"));
+        assert!(lines.iter().any(|line| line.starts_with("SET_VELOCITY_LIMIT")));
+        assert_eq!(lines.iter().filter(|line| **line == ";LAYER_CHANGE").count(), 100);
+
+        // In the middle of the bed, with a skirt around it.
+        assert!(places('X').all(|x| (95.0..=125.0).contains(&x)));
+        assert!(places('Y').all(|y| (85.0..=115.0).contains(&y)));
+
+        assert_eq!((sliced.layer_tops[0], sliced.layer_tops[99]), (0.25, 20.05));
     }
 
     #[test]
     fn settings_reach_the_print() {
-        let usual = slice(&cube(), &Settings::default(), &PRINTER, &|| false).unwrap();
-        let changed = |change: fn(&mut Settings)| {
-            let mut settings = Settings::default();
-            change(&mut settings);
-            slice(&cube(), &settings, &PRINTER, &|| false).unwrap()
+        let (cube, plan) = (cube(), generic());
+        let changed = |key: &'static str, text: &str| {
+            let plan = change(&plan, &Changes::from([(key, text.to_owned())])).unwrap();
+            slice(&cube, &plan, TIME, &|| false).unwrap()
         };
+        let usual = slice(&cube, &plan, TIME, &|| false).unwrap();
 
-        assert_eq!(changed(|settings| settings.layer_height = 0.1).lines.layer_count(), 200);
-        assert!(changed(|settings| settings.density = 40.0).lines.len() > usual.lines.len());
+        assert_eq!(changed("layer_height", "0.1").lines.layer_count(), 199);
+        assert!(changed("sparse_infill_density", "40%").lines.len() > usual.lines.len());
 
         // Every other one shows in the G-code.
-        let changes: [fn(&mut Settings); 13] = [
-            |settings| settings.walls += 1.0,
-            |settings| settings.top_layers += 1.0,
-            |settings| settings.bottom_layers += 1.0,
-            |settings| settings.direction = 30.0,
-            |settings| settings.sparse_pattern = crabslicer_toolpaths::Pattern::Grid,
-            |settings| settings.top_pattern = crabslicer_toolpaths::Pattern::Rectilinear,
-            |settings| settings.first_layer_speed -= 10.0,
-            |settings| settings.outer_wall_speed = 11.0,
-            |settings| settings.inner_wall_speed = 11.0,
-            |settings| settings.sparse_speed = 11.0,
-            |settings| settings.solid_speed = 11.0,
-            |settings| settings.top_speed = 11.0,
-            |settings| settings.travel_speed -= 10.0,
-        ];
-
-        for (index, change) in changes.into_iter().enumerate() {
-            assert!(changed(change).gcode != usual.gcode, "change {index}");
+        for (key, text) in [
+            ("initial_layer_print_height", "0.3"),
+            ("wall_loops", "3"),
+            ("top_shell_layers", "6"),
+            ("bottom_shell_layers", "6"),
+            ("infill_direction", "30"),
+            ("sparse_infill_pattern", "grid"),
+            ("top_surface_pattern", "rectilinear"),
+            ("initial_layer_speed", "11"),
+            ("initial_layer_infill_speed", "11"),
+            ("outer_wall_speed", "11"),
+            ("inner_wall_speed", "11"),
+            ("sparse_infill_speed", "11"),
+            ("internal_solid_infill_speed", "11"),
+            ("top_surface_speed", "11"),
+            ("travel_speed", "77"),
+            ("skirt_loops", "3"),
+        ] {
+            assert!(changed(key, text).gcode != usual.gcode, "{key}");
         }
     }
 
     #[test]
-    fn says_what_is_wrong() {
-        let slice = |settings: &Settings, bed: f32| {
-            slice(&cube(), settings, &Printer { bed: [bed; 2], ..PRINTER }, &|| false).map(|_| ())
-        };
-        let usual = Settings::default();
+    fn makes_no_gcode_that_cannot_be_printed() {
+        let plan = example().plan.unwrap();
+        let of_size = |scale: f32| slice(&cube().scaled(scale), &plan, TIME, &|| false).map(|_| ());
 
         assert!(Model::read("a.stl", b"hello").is_err());
-        assert!(slice(&usual, 25.0).is_err());
-        assert!(slice(&usual, f32::NAN).is_err());
-        assert!(slice(&Settings { layer_height: 0.0, ..usual.clone() }, 220.0).is_err());
-        assert!(slice(&Settings { layer_height: 0.000001, ..usual.clone() }, 220.0).is_err());
-        assert!(slice(&Settings { layer_height: 5.0, ..usual }, 220.0).is_err());
+        assert!(Model::read("a.obj", b"v 0 0 0").is_err());
+        assert!(of_size(1.0).is_ok());
+        // The printer reaches 180 mm, and has a bed of 220 by 200.
+        assert!(of_size(9.5).unwrap_err().contains("high"));
+        let flat = Model::read("flat.obj", FLAT.as_bytes()).unwrap();
+        assert!(slice(&flat, &plan, TIME, &|| false).map(|_| ()).unwrap_err().contains("fit"));
     }
+
+    /// As wide as the bed, with no room for the skirt.
+    const FLAT: &str = "v 0 0 0\nv 220 0 0\nv 0 100 0\nv 0 0 5\nf 1 3 2\nf 1 2 4\nf 2 3 4\nf 3 1 4\n";
 
     #[test]
     fn can_be_stopped() {
-        assert!(super::slice(&cube(), &Settings::default(), &PRINTER, &|| true).is_err());
+        assert!(slice(&cube(), &generic(), TIME, &|| true).is_err());
     }
 }

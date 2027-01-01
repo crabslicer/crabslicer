@@ -3,20 +3,25 @@
 //! The app, for the desktop and the browser: an interface in egui around the 3D view of `crabslicer-view`.
 
 mod app;
+mod choice;
 mod files;
 mod job;
 mod settings;
 mod task;
 mod theme;
 
-pub use job::{Model, Printer, Sliced, slice};
-pub use settings::Settings;
+pub use choice::{Choice, Profiles};
+pub use job::{Model, Sliced, slice};
+pub use settings::{Changes, change};
 
 /// Opens the window, with the model in the file if there is one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(file: Option<&std::path::Path>) -> eframe::Result {
+    // docs/logo-simple.svg as a picture.
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("icon.png")).expect("the icon is part of the program");
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_icon(icon)
             .with_title("CrabSlicer")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1000.0, 640.0]),
@@ -27,10 +32,11 @@ pub fn run(file: Option<&std::path::Path>) -> eframe::Result {
     eframe::run_native("CrabSlicer", options, Box::new(|context| Ok(Box::new(app::App::new(context, file)?))))
 }
 
-/// Fills the canvas with the app.
+/// Fills the canvas with the app. `worker` is the address of worker.js.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn start(canvas: web_sys::HtmlCanvasElement) -> Result<(), wasm_bindgen::JsValue> {
+pub async fn start(canvas: web_sys::HtmlCanvasElement, worker: String) -> Result<(), wasm_bindgen::JsValue> {
+    task::set_worker(worker);
     let options = eframe::WebOptions::default();
     eframe::WebRunner::new()
         .start(canvas, options, Box::new(|context| Ok(Box::new(app::App::new(context, None)?))))

@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="https://srs.github.io/crabslicer/"><strong>Try the demo</strong></a> ·
+    <a href="https://srs.github.io/crabslicer/"><strong>Try it in your browser</strong></a> ·
     <a href="#where-it-stands"><strong>Status</strong></a> ·
     <a href="docs/porting.md"><strong>How it is ported</strong></a> ·
     <a href="docs/development.md"><strong>Development</strong></a>
@@ -45,8 +45,8 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 ## Quickstart
 
-[Open the demo](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, choose your printer, scroll through the
-layers, and download the G-code.
+[Open the app](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, choose your printer, slice, scroll through
+the layers, and save the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
@@ -99,8 +99,7 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
 | **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |
 | **[`crabslicer-view`](crates/view)** | Draws the bed, the model and the sliced lines with wgpu. |
-| **[`crabslicer-app`](crates/app)** | The desktop and browser app, so far a first test. |
-| **[`crabslicer-web`](crates/web)** and **[`web/`](web)** | The browser demo. |
+| **[`crabslicer-app`](crates/app)** | The app, for the desktop and the browser. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
 
 The engine crates keep no global state and touch no files or network. Threads are optional.
@@ -112,12 +111,12 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Turn contours into solid regions with holes
 - [x] Find top, bottom and bridge surfaces
 - [x] Classic walls, but for [the thinnest parts](docs/porting.md#stages)
-- [x] A browser demo that shows them, layer by layer
 - [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
 - [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
 - [x] OrcaSlicer's profiles, for Marlin, Klipper, RepRapFirmware and Repetier, [but not Bambu Lab's](docs/porting.md#stages)
+- [x] An app for the desktop and the browser, [in egui and wgpu](docs/app.md)
 - [ ] The first cube from a real printer
-- [ ] A desktop and browser app with a preview, [in egui and wgpu](docs/app.md)
+- [ ] Several models, moved and turned on the bed
 - [ ] Lines in thin walls and gaps, Arachne walls
 - [ ] The other infill patterns
 - [ ] Supports, brims, seams anywhere but at the back
@@ -133,7 +132,7 @@ Resin printing, CAD tools and Bambu Lab's closed networking plugin are not plann
 cargo test --workspace
 ```
 
-[docs/development.md](docs/development.md) shows how to run the demo yourself and compare with OrcaSlicer's own code.
+[docs/development.md](docs/development.md) shows how to run the app yourself and compare with OrcaSlicer's own code.
 
 ## Licence
 

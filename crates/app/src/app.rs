@@ -3,6 +3,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use crabslicer_profiles::{Brand, Settings};
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Picture, Shown, View};
 use eframe::egui::{
@@ -12,25 +13,22 @@ use eframe::egui::{
 use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
 
-use crate::files::{self, Opened};
-use crate::job::{Model, Printer};
-use crate::settings::{Field, ROWS, Settings, Tab};
+use crate::choice::{Choice, Choices, Profiles};
+use crate::files::{self, Arrived, Opened};
+use crate::job::Model;
+use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
-
-const EXAMPLE: &[u8] = include_bytes!("../../../tests/data/extruder_idler.obj");
 
 /// Between panels, and around them.
 const GAP: f32 = 8.0;
 const SIDE: f32 = 320.0;
 
-const PRINTERS: [(&str, [f32; 2]); 3] =
-    [("Marlin, 220 × 220 mm", [220.0; 2]), ("Marlin, 256 × 256 mm", [256.0; 2]), ("Marlin, 300 × 300 mm", [300.0; 2])];
+/// For firmware that is made for no brand in particular, among OrcaSlicer's.
+const USUAL_BRAND: &str = "Custom";
 
-/// Name, nozzle and bed in degrees Celsius.
-const FILAMENTS: [(&str, u32, u32); 2] = [("Generic PLA", 210, 60), ("Generic PETG", 240, 80)];
-
-const PROCESSES: [(&str, f64); 3] = [("0.20 mm Standard", 0.2), ("0.12 mm Fine", 0.12), ("0.28 mm Draft", 0.28)];
+/// Where the choice of profiles is kept for the next time.
+const REMEMBERED: &str = "profiles";
 
 const BOX: Icon = &[
     &[[12.0, 3.0], [20.0, 7.5], [20.0, 16.5], [12.0, 21.0], [4.0, 16.5], [4.0, 7.5], [12.0, 3.0]],
@@ -121,21 +119,21 @@ struct Wanted {
     file: usize,
     /// In percent.
     scale: f32,
-    printer: usize,
-    filament: usize,
-    settings: Settings,
+    choice: Choice,
+    changes: Changes,
 }
 
 struct Running {
     wanted: Wanted,
+    speeds: [f64; LineKind::ALL.len()],
     since: Instant,
     task: Task,
 }
 
 struct Finished {
     wanted: Wanted,
-    layers: usize,
-    layer_height: f32,
+    speeds: [f64; LineKind::ALL.len()],
+    layer_tops: Vec<f32>,
     lines: usize,
     gcode: String,
     took: Duration,
@@ -146,11 +144,19 @@ pub struct App {
     view: View,
     texture: Option<TextureId>,
     camera: Camera,
-    opened: (Sender<Opened>, Receiver<Opened>),
+    arrived: (Sender<Arrived>, Receiver<Arrived>),
     /// As in the file, and as large as it is wanted.
     model: Option<(Model, Model)>,
     wanted: Wanted,
-    process: usize,
+    profiles: Profiles,
+    /// The names of the files, and of the brands.
+    brands: Vec<(String, String)>,
+    brand: String,
+    choices: Choices,
+    /// The file of profiles that is on its way.
+    arriving: Option<String>,
+    /// As soon as there are a model and profiles.
+    slices_soon: bool,
     running: Option<Running>,
     finished: Option<Finished>,
     error: Option<String>,
@@ -162,28 +168,46 @@ pub struct App {
     playing: Option<Instant>,
     colors_speed: bool,
     shows_shadow: bool,
+    shows_about: bool,
 }
 
 impl App {
     /// Opens the file, if there is one.
     pub fn new(context: &eframe::CreationContext<'_>, file: Option<Opened>) -> Result<Self, String> {
         let graphics = context.wgpu_render_state.clone().ok_or("there is no graphics card to draw with")?;
-        let opened = channel();
+        let arrived = channel();
         theme::install(&context.egui_ctx);
 
         if let Some(file) = file {
-            let _ = opened.0.send(file);
+            let _ = arrived.0.send(Arrived::Model(file));
+        } else if cfg!(target_arch = "wasm32") {
+            files::sample(&context.egui_ctx, &files::SAMPLES[0], arrived.0.clone());
         }
 
+        let remembered = context.storage.and_then(|storage| storage.get_string(REMEMBERED)).unwrap_or_default();
+        let mut remembered = remembered.lines().map(str::to_owned);
+        let brand = remembered.next().unwrap_or_default();
+        let [printer, process, filament] = [(); 3].map(|()| remembered.next().unwrap_or_default());
+        let choice = Choice { printer, process, filament };
+        let profiles = Profiles::generic();
+        let choices = profiles.choose(&choice)?;
+        files::load_profiles(&context.egui_ctx, files::BRANDS.into(), arrived.0.clone());
+
         Ok(Self {
-            view: View::new(&graphics.device, PRINTERS[0].1),
+            view: View::new(&graphics.device, [220.0; 2]),
             graphics,
             texture: None,
             camera: Camera::home(Place::ZERO, 90.0),
-            opened,
+            arrived,
             model: None,
-            wanted: Wanted { file: 0, scale: 100.0, printer: 0, filament: 0, settings: Settings::default() },
-            process: 0,
+            wanted: Wanted { file: 0, scale: 100.0, choice, changes: Changes::new() },
+            profiles,
+            brands: vec![(Profiles::GENERIC.into(), Profiles::GENERIC.into())],
+            // Until the others are there, this is the only one.
+            brand: if brand.is_empty() { Profiles::GENERIC.into() } else { brand },
+            choices,
+            arriving: Some(files::BRANDS.into()),
+            slices_soon: cfg!(target_arch = "wasm32"),
             running: None,
             finished: None,
             error: None,
@@ -194,6 +218,7 @@ impl App {
             playing: None,
             colors_speed: false,
             shows_shadow: true,
+            shows_about: false,
         })
     }
 
@@ -241,25 +266,108 @@ impl App {
     }
 
     fn slice(&mut self, context: &egui::Context) {
-        let Some((_, model)) = &self.model else { return };
-        let (model, wanted) = (model.clone(), self.wanted.clone());
-        let (_, nozzle_temperature, bed_temperature) = FILAMENTS[wanted.filament];
-        let printer = Printer { bed: PRINTERS[wanted.printer].1, nozzle_temperature, bed_temperature };
-        let settings = wanted.settings.clone();
+        let (Some((_, model)), Ok(plan)) = (&self.model, &self.choices.plan) else { return };
 
-        self.error = None;
-        self.running =
-            Some(Running { wanted, since: Instant::now(), task: Task::start(context, model, settings, printer) });
+        match settings::change(plan, &self.wanted.changes) {
+            Ok(plan) => {
+                self.error = None;
+                self.running = Some(Running {
+                    wanted: self.wanted.clone(),
+                    speeds: speeds(&plan.gcode.speeds),
+                    since: Instant::now(),
+                    task: Task::start(context, model.clone(), &plan),
+                });
+            }
+            Err(error) => self.error = Some(format!("Could not slice: {error}")),
+        }
+    }
+
+    /// Asks for a file of profiles.
+    fn load(&mut self, context: &egui::Context, name: String) {
+        self.arriving = Some(name.clone());
+        files::load_profiles(context, name, self.arrived.0.clone());
+    }
+
+    /// First comes the list of brands, then the filaments that they share, and then the brand that is wanted.
+    fn open_profiles(&mut self, context: &egui::Context, name: &str, bytes: Result<Vec<u8>, String>) {
+        // Something else has been chosen since.
+        if self.arriving.as_deref() != Some(name) {
+            return;
+        }
+
+        self.arriving = None;
+        let opened = bytes.and_then(|bytes| match name {
+            files::BRANDS => {
+                self.brands = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                Ok(Some(Brand::FILAMENT_LIBRARY.into()))
+            }
+            Brand::FILAMENT_LIBRARY => {
+                self.profiles.open_library(&bytes)?;
+                let is_there = |id: &str| self.brands.iter().any(|brand| brand.0 == id);
+
+                if !is_there(&self.brand) {
+                    self.brand = if is_there(USUAL_BRAND) { USUAL_BRAND } else { &self.brands[0].0 }.into();
+                }
+
+                Ok(Some(self.brand.clone()))
+            }
+            _ => {
+                self.profiles.open(name, &bytes)?;
+                self.choose(&self.wanted.choice.clone());
+                Ok(None)
+            }
+        });
+
+        match opened {
+            Ok(Some(next)) => self.load(context, next),
+            Ok(None) => {}
+            // On a computer they may just not be there.
+            Err(_) if name == files::BRANDS && cfg!(not(target_arch = "wasm32")) => {}
+            Err(error) => self.error = Some(format!("Could not open the profiles: {error}")),
+        }
+    }
+
+    fn choose(&mut self, wanted: &Choice) {
+        match self.profiles.choose(wanted) {
+            Ok(choices) => {
+                // What was changed was in another process.
+                if choices.chosen.process != self.choices.chosen.process {
+                    self.wanted.changes.clear();
+                }
+
+                match &choices.plan {
+                    Ok(plan) => {
+                        let (low, high) = plan.settings.bed();
+                        let size = [0, 1].map(|axis| (high[axis] - low[axis]) as f32);
+                        self.view.set_bed(&self.graphics.device, size);
+                        self.error = None;
+                    }
+                    Err(error) => self.error = Some(format!("Could not use these profiles: {error}")),
+                }
+
+                self.wanted.choice = choices.chosen.clone();
+                self.choices = choices;
+            }
+            Err(error) => self.error = Some(format!("Could not use these profiles: {error}")),
+        }
     }
 
     /// Takes what has been sent since the last picture.
     fn receive(&mut self, context: &egui::Context) {
-        while let Ok(file) = self.opened.1.try_recv() {
-            self.open(file);
+        while let Ok(arrived) = self.arrived.1.try_recv() {
+            match arrived {
+                Arrived::Model(file) => self.open(file),
+                Arrived::Profiles(name, bytes) => self.open_profiles(context, &name, bytes),
+            }
         }
 
         for file in context.input_mut(|input| std::mem::take(&mut input.raw.dropped_files)) {
-            files::read_dropped(context, file, self.opened.0.clone());
+            files::read_dropped(context, file, self.arrived.0.clone());
+        }
+
+        if self.slices_soon && self.model.is_some() && self.arriving.is_none() {
+            self.slices_soon = false;
+            self.slice(context);
         }
 
         let Some(result) = self.running.as_ref().and_then(|running| running.task.result()) else { return };
@@ -268,13 +376,13 @@ impl App {
         match result {
             Ok(sliced) => {
                 let layers = sliced.lines.layer_count();
-                let showed_all = self.finished.as_ref().is_none_or(|finished| self.layer >= finished.layers);
+                let showed_all = self.finished.as_ref().is_none_or(|finished| self.layer >= finished.layer_tops.len());
 
                 self.layer = if showed_all { layers } else { self.layer.min(layers) };
                 self.finished = Some(Finished {
                     wanted: running.wanted,
-                    layers,
-                    layer_height: sliced.layer_height,
+                    speeds: running.speeds,
+                    layer_tops: sliced.layer_tops,
                     lines: sliced.lines.len(),
                     gcode: sliced.gcode,
                     took: running.since.elapsed(),
@@ -290,7 +398,7 @@ impl App {
         const STEP: Duration = Duration::from_millis(50);
         let (Some(last), Some(finished)) = (self.playing, &self.finished) else { return };
 
-        if self.layer >= finished.layers || self.mode != Mode::Preview {
+        if self.layer >= finished.layer_tops.len() || self.mode != Mode::Preview {
             self.playing = None;
         } else if last.elapsed() >= STEP {
             self.layer += 1;
@@ -301,17 +409,7 @@ impl App {
     }
 
     fn speeds(&self) -> [f64; LineKind::ALL.len()] {
-        let settings = self.finished.as_ref().map_or(&self.wanted.settings, |finished| &finished.wanted.settings);
-
-        LineKind::ALL.map(|kind| match kind {
-            LineKind::OuterWall | LineKind::Overhang => settings.outer_wall_speed,
-            LineKind::InnerWall => settings.inner_wall_speed,
-            LineKind::Sparse => settings.sparse_speed,
-            LineKind::Solid | LineKind::Bottom => settings.solid_speed,
-            LineKind::Top => settings.top_speed,
-            // The slicer has its own for bridges.
-            LineKind::Bridge => 25.0,
-        })
+        self.finished.as_ref().map_or([0.0; _], |finished| finished.speeds)
     }
 
     fn line_colors(&self) -> [Color32; LineKind::ALL.len()] {
@@ -349,8 +447,8 @@ impl App {
         let shown = match (self.mode, &self.finished) {
             (Mode::Preview, Some(finished)) => Shown::Lines {
                 layers: self.layer,
-                shadow_above: (self.shows_shadow && self.layer < finished.layers)
-                    .then_some(self.layer as f32 * finished.layer_height),
+                shadow_above: (self.shows_shadow && self.layer < finished.layer_tops.len())
+                    .then(|| self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last])),
             },
             _ => Shown::Model,
         };
@@ -395,6 +493,7 @@ impl App {
         ui.painter().rect_filled(rect, 0.0, look.bar);
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 4.0))), |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                theme::logo(ui, 20.0);
                 ui.label(RichText::new("CrabSlicer").color(look.bar_accent).heading());
                 ui.add_space(10.0);
 
@@ -408,6 +507,10 @@ impl App {
 
                     if ui.button(name).on_hover_text("Change the colours").clicked() {
                         ui.ctx().set_theme(other);
+                    }
+
+                    if ui.button("About").clicked() {
+                        self.shows_about ^= true;
                     }
                 });
             });
@@ -472,12 +575,18 @@ impl App {
                 Mode::Prepare => {
                     group(ui, "Model", &mut |ui| {
                         if theme::tool(ui, look, OPEN, "Open", false, true).clicked() {
-                            files::open(ui.ctx(), self.opened.0.clone());
+                            files::open(ui.ctx(), self.arrived.0.clone());
                         }
 
-                        if theme::tool(ui, look, BOX, "Example", false, true).clicked() {
-                            self.open(Ok(("Extruder idler.obj".into(), EXAMPLE.to_vec())));
-                        }
+                        let samples = theme::tool(ui, look, BOX, "Samples", false, true);
+
+                        egui::Popup::menu(&samples).show(|ui| {
+                            for sample in &files::SAMPLES {
+                                if ui.button(sample.name).clicked() {
+                                    files::sample(ui.ctx(), sample, self.arrived.0.clone());
+                                }
+                            }
+                        });
                     });
                     group(ui, "Transform", &mut |ui| {
                         for (icon, name) in [(MOVE, "Move"), (ROTATE, "Rotate"), (LAY_FLAT, "Lay flat")] {
@@ -508,40 +617,68 @@ impl App {
         });
     }
 
+    /// The brand, and what it has. Something else may have to go with a new choice.
+    fn show_profiles(&mut self, ui: &mut Ui, look: &Look) {
+        let choose = |ui: &mut Ui, kind: &str, chosen: &str, names: &[String]| -> Option<usize> {
+            ui.horizontal(|ui| {
+                let (place, _) = ui.allocate_exact_size(vec2(56.0, 28.0), Sense::hover());
+                let font = TextStyle::Body.resolve(ui.style());
+                ui.painter().text(place.left_center(), Align2::LEFT_CENTER, kind, font, look.dim);
+
+                let mut clicked = None;
+                let list = ComboBox::from_id_salt(kind).width(ui.available_width()).height(420.0).truncate();
+
+                list.selected_text(chosen).show_ui(ui, |ui| {
+                    for (index, name) in names.iter().enumerate() {
+                        let is_chosen = name == chosen;
+
+                        if ui.selectable_label(is_chosen, name).clicked() && !is_chosen {
+                            clicked = Some(index);
+                        }
+                    }
+                });
+                clicked
+            })
+            .inner
+        };
+
+        let brands: Vec<String> = self.brands.iter().map(|brand| brand.1.clone()).collect();
+        let brand = self.brands.iter().find(|brand| brand.0 == self.brand).map_or("", |brand| &brand.1);
+
+        if let Some(index) = choose(ui, "Brand", brand, &brands) {
+            self.brand = self.brands[index].0.clone();
+            self.load(ui.ctx(), self.brand.clone());
+        }
+
+        let Choices { printers, processes, filaments, chosen, .. } = &self.choices;
+        let mut wanted = chosen.clone();
+
+        for (kind, names, chosen) in [
+            ("Printer", printers, &mut wanted.printer),
+            ("Process", processes, &mut wanted.process),
+            ("Filament", filaments, &mut wanted.filament),
+        ] {
+            if let Some(index) = choose(ui, kind, chosen, names) {
+                *chosen = names[index].clone();
+            }
+        }
+
+        if wanted != self.choices.chosen {
+            self.choose(&wanted);
+        }
+    }
+
     fn show_settings(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
-        let mut usual = Settings { layer_height: PROCESSES[self.process].1, ..Settings::default() };
-        let settings = &mut self.wanted.settings;
-        let changes = ROWS.iter().filter(|row| row.is_changed(settings, &mut usual)).count();
-
         theme::panel(ui, look, "settings", rect, vec2(12.0, 10.0), |ui| {
-            let preset = |ui: &mut Ui, kind: &str, chosen: &mut usize, names: &[&str]| {
-                ui.horizontal(|ui| {
-                    let (place, _) = ui.allocate_exact_size(vec2(56.0, 28.0), Sense::hover());
-                    let font = TextStyle::Body.resolve(ui.style());
-                    ui.painter().text(place.left_center(), Align2::LEFT_CENTER, kind, font, look.dim);
-                    let before = *chosen;
-                    ComboBox::from_id_salt(kind).width(ui.available_width()).show_index(
-                        ui,
-                        chosen,
-                        names.len(),
-                        |index| names[index],
-                    );
-                    before != *chosen
-                })
-                .inner
-            };
-
-            if preset(ui, "Printer", &mut self.wanted.printer, &PRINTERS.map(|printer| printer.0)) {
-                self.view.set_bed(&self.graphics.device, PRINTERS[self.wanted.printer].1);
-            }
-
-            preset(ui, "Filament", &mut self.wanted.filament, &FILAMENTS.map(|filament| filament.0));
-
-            if preset(ui, "Process", &mut self.process, &PROCESSES.map(|process| process.0)) {
-                settings.layer_height = PROCESSES[self.process].1;
-            }
-
+            self.show_profiles(ui, look);
             ui.separator();
+
+            let Ok(plan) = &self.choices.plan else {
+                ui.label(RichText::new("There is no printing with these profiles yet.").color(look.dim));
+                return;
+            };
+            let changes = &mut self.wanted.changes;
+
             ui.add(TextEdit::singleline(&mut self.search).hint_text("Search settings").desired_width(f32::INFINITY));
             let search = self.search.trim().to_lowercase();
 
@@ -557,7 +694,7 @@ impl App {
             });
             ui.separator();
 
-            let footer = if changes > 0 { 42.0 } else { 0.0 };
+            let footer = if changes.is_empty() { 0.0 } else { 42.0 };
             let height = ui.available_height() - footer;
 
             ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink(false).show(ui, |ui| {
@@ -574,22 +711,36 @@ impl App {
                         last = Some((row.tab, row.group));
                     }
 
-                    let is_changed = row.is_changed(settings, &mut usual);
-                    show_row(ui, look, row, settings, is_changed);
+                    show_row(ui, look, row, &plan.settings, changes);
                 }
 
                 if last.is_none() {
                     ui.label(RichText::new("No setting has that name.").color(look.dim));
                 }
+
+                if search.is_empty() && !plan.changes.is_empty() {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    egui::CollapsingHeader::new(format!("Not as the profile says ({})", plan.changes.len())).show(
+                        ui,
+                        |ui| {
+                            for change in &plan.changes {
+                                ui.label(RichText::new(*change).color(look.dim));
+                            }
+                        },
+                    );
+                }
             });
 
-            if changes > 0 {
+            let count = changes.len();
+
+            if count > 0 {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(format!("{changes} {} changed", if changes == 1 { "setting" } else { "settings" }));
+                    ui.label(format!("{count} {} changed", if count == 1 { "setting" } else { "settings" }));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Reset").clicked() {
-                            *settings = usual;
+                            changes.clear();
                         }
                     });
                 });
@@ -627,7 +778,7 @@ impl App {
 
     fn show_legend(&mut self, ui: &mut Ui, look: &Look, corner: egui::Pos2) {
         let Some(finished) = &self.finished else { return };
-        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, 262.0));
+        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, 304.0));
         let names = [
             "Outer wall",
             "Inner wall",
@@ -658,6 +809,9 @@ impl App {
             let took = finished.took.as_secs_f32();
             let count = thousands(finished.lines);
             ui.label(RichText::new(format!("{count} lines, sliced in {took:.1} s")).color(look.dim).small());
+            ui.label(
+                RichText::new("Not tried on a printer yet. Look through the G-code first.").color(look.dim).small(),
+            );
         });
     }
 
@@ -693,7 +847,7 @@ impl App {
                 } else if self.model.is_some() {
                     if self.mode == Mode::Preview && is_fresh {
                         if theme::main_button(ui, look, "Save G-code").clicked() {
-                            self.save();
+                            self.save_gcode();
                         }
                     } else {
                         let text = if self.mode == Mode::Preview { "Slice again" } else { "Slice plate" };
@@ -707,8 +861,9 @@ impl App {
                 let is_quiet = self.running.is_none() && self.error.is_none();
 
                 if let (Mode::Preview, Some(finished), true) = (self.mode, &self.finished, is_quiet) {
-                    let (layers, height) = (finished.layers, finished.layer_height);
-                    self.show_layers(ui, look, layers, height);
+                    let layers = finished.layer_tops.len();
+                    let top = self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last]);
+                    self.show_layers(ui, look, layers, top);
                     return;
                 }
 
@@ -731,11 +886,8 @@ impl App {
     }
 
     /// From right to left.
-    fn show_layers(&mut self, ui: &mut Ui, look: &Look, layers: usize, layer_height: f32) {
-        ui.add_sized(
-            [170.0, 28.0],
-            egui::Label::new(format!("Layer {} of {layers} ({:.2} mm)", self.layer, self.layer as f32 * layer_height)),
-        );
+    fn show_layers(&mut self, ui: &mut Ui, look: &Look, layers: usize, top: f32) {
+        ui.add_sized([170.0, 28.0], egui::Label::new(format!("Layer {} of {layers} ({top:.2} mm)", self.layer)));
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.heading("Layers");
             let before = self.layer;
@@ -791,7 +943,33 @@ impl App {
         });
     }
 
-    fn save(&mut self) {
+    fn show_about(&mut self, context: &egui::Context) {
+        egui::Window::new("About CrabSlicer")
+            .open(&mut self.shows_about)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(context, |ui| {
+                ui.vertical_centered(|ui| theme::logo(ui, 72.0));
+                ui.add_space(6.0);
+                ui.label("OrcaSlicer's slicing engine, ported to Rust. Your model never leaves your computer.");
+                ui.add_space(6.0);
+                ui.strong("Not tried on a printer yet.");
+                ui.label(
+                    "The G-code is made as OrcaSlicer makes it, but without supports or a brim. Look through it first, \
+                     and stay with the print.",
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    "Free software under the AGPL-3.0. An independent project, not made or endorsed by the OrcaSlicer \
+                     project, whose profiles of printers, processes and filaments it uses.",
+                );
+                ui.hyperlink_to("Get the source", "https://github.com/srs/crabslicer");
+            });
+    }
+
+    fn save_gcode(&mut self) {
         let (Some(finished), Some((model, _))) = (&self.finished, &self.model) else { return };
 
         if let Err(error) = files::save(&format!("{}.gcode", model.name), &finished.gcode) {
@@ -841,43 +1019,71 @@ impl eframe::App for App {
 
         self.show_cameras(ui, look, free);
         self.show_footer(ui, look, footer);
+        self.show_about(&context);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // Not before the profiles of the last time are open.
+        if self.arriving.is_none() {
+            let Choice { printer, process, filament } = &self.wanted.choice;
+            storage.set_string(REMEMBERED, [&self.brand, printer, process, filament].map(|name| &name[..]).join("\n"));
+        }
     }
 }
 
-fn show_row(ui: &mut Ui, look: &Look, row: &crate::settings::Row, settings: &mut Settings, is_changed: bool) {
+/// In the order of the kinds of lines.
+fn speeds(speeds: &crabslicer_gcode::Speeds) -> [f64; LineKind::ALL.len()] {
+    LineKind::ALL.map(|kind| match kind {
+        LineKind::OuterWall | LineKind::Overhang => speeds.outer_wall,
+        LineKind::InnerWall => speeds.inner_wall,
+        LineKind::Sparse => speeds.sparse,
+        LineKind::Solid | LineKind::Bottom => speeds.solid,
+        LineKind::Top => speeds.top,
+        LineKind::Bridge => speeds.bridge,
+    })
+}
+
+fn show_row(ui: &mut Ui, look: &Look, row: &Row, profile: &Settings, changes: &mut Changes) {
     ui.horizontal(|ui| {
         let (dot, _) = ui.allocate_exact_size(vec2(6.0, 28.0), Sense::hover());
 
-        if is_changed {
+        if row.is_changed(changes) {
             ui.painter().circle_filled(dot.center(), 3.0, look.accent);
         }
 
         let is_missing = matches!(row.field, Field::NotYet);
         ui.label(RichText::new(row.label).color(if is_missing { look.dim } else { look.ink }));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| match row.field {
-            Field::Number { of, least, most, decimals, unit } => {
+            Field::Number { key, least, most, decimals, unit } => {
+                let mut value = settings::number(key, profile, changes);
                 let speed = (most - least) / 400.0;
-                let number = DragValue::new(of(settings))
+                // Some profiles are more precise than usual.
+                let is_whole = |decimals: &usize| (value * 10_f64.powi(*decimals as i32)).fract().abs() < 1e-6;
+                let shown = (decimals..3).find(is_whole).unwrap_or(3);
+                let number = DragValue::new(&mut value)
                     .range(least..=most)
-                    .fixed_decimals(decimals)
+                    .clamp_existing_to_range(false)
+                    .fixed_decimals(shown)
                     .custom_parser(|text| text.trim().replace(',', ".").parse().ok())
                     .suffix(unit)
                     .speed(speed.min(0.5));
                 let response = ui.add_sized([112.0, 28.0], number);
 
-                // Whole numbers stay whole while they are dragged.
-                if response.changed() && decimals == 0 {
-                    let value = of(settings);
-                    *value = value.round();
+                if response.changed() {
+                    // Whole numbers stay whole while they are dragged.
+                    let value = if decimals == 0 { value.round() } else { value };
+                    settings::set_number(key, value, profile, changes);
                 }
             }
-            Field::Pattern { of, choices } => {
-                let value = of(settings);
-                let name = choices.iter().find(|choice| choice.1 == *value).map_or("", |choice| choice.0);
+            Field::Choice { key, names } => {
+                let chosen = settings::choice(key, profile, changes).to_owned();
+                let shown = names.iter().find(|name| name.1 == chosen).map_or(&chosen[..], |name| name.0);
 
-                ComboBox::from_id_salt(row.label).width(134.0).selected_text(name).show_ui(ui, |ui| {
-                    for (name, pattern) in choices {
-                        ui.selectable_value(value, *pattern, *name);
+                ComboBox::from_id_salt(row.label).width(134.0).selected_text(shown).show_ui(ui, |ui| {
+                    for (shown, name) in names {
+                        if ui.selectable_label(*name == chosen, *shown).clicked() {
+                            settings::choose(key, name, profile, changes);
+                        }
                     }
                 });
             }
@@ -913,15 +1119,5 @@ mod tests {
         assert_eq!(thousands(7), "7");
         assert_eq!(thousands(1234567), "1\u{202f}234\u{202f}567");
         assert_eq!(thousands(123456), "123\u{202f}456");
-    }
-
-    #[test]
-    fn the_example_can_be_opened() {
-        assert!(Model::read("Example.obj", EXAMPLE).is_ok());
-    }
-
-    #[test]
-    fn the_first_process_is_the_usual_one() {
-        assert_eq!(PROCESSES[0].1, Settings::default().layer_height);
     }
 }

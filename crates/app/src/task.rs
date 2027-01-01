@@ -4,10 +4,10 @@
 
 use std::sync::mpsc::{Receiver, channel};
 
+use crabslicer_profiles::{LocalTime, Plan};
 use eframe::egui::Context;
 
-use crate::job::{Model, Printer, Sliced, slice};
-use crate::settings::Settings;
+use crate::job::{Model, Sliced, slice};
 
 /// Stops when it is dropped.
 pub struct Task {
@@ -27,15 +27,15 @@ impl Task {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Task {
-    pub fn start(context: &Context, model: Model, settings: Settings, printer: Printer) -> Self {
+    pub fn start(context: &Context, model: Model, plan: &Plan) -> Self {
         use std::sync::atomic::Ordering;
 
         let (sender, result) = channel();
         let is_cancelled = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
-        let (cancelled, context) = (is_cancelled.clone(), context.clone());
+        let (cancelled, context, plan) = (is_cancelled.clone(), context.clone(), plan.clone());
 
         std::thread::spawn(move || {
-            let _ = sender.send(slice(&model, &settings, &printer, &|| cancelled.load(Ordering::Relaxed)));
+            let _ = sender.send(slice(&model, &plan, now(), &|| cancelled.load(Ordering::Relaxed)));
             context.request_repaint();
         });
 
@@ -52,10 +52,10 @@ impl Drop for Task {
 
 #[cfg(target_arch = "wasm32")]
 impl Task {
-    pub fn start(context: &Context, model: Model, settings: Settings, printer: Printer) -> Self {
+    pub fn start(context: &Context, model: Model, plan: &Plan) -> Self {
         let (sender, result) = channel();
         let context = context.clone();
-        let worker = web::Worker::start(&model, &settings, &printer, move |answer| {
+        let worker = web::Worker::start(&model, plan, move |answer| {
             let _ = sender.send(answer);
             context.request_repaint();
         });
@@ -71,22 +71,40 @@ impl Drop for Task {
     }
 }
 
+fn now() -> LocalTime {
+    use chrono::{Datelike, Timelike};
+
+    let now = chrono::Local::now();
+    let [month, day, hour, minute, second] =
+        [now.month(), now.day(), now.hour(), now.minute(), now.second()].map(|part| part as u8);
+
+    LocalTime { year: now.year() as u16, month, day, hour, minute, second }
+}
+
 /// Each slicing has a new worker, so that it can be stopped halfway, and its memory goes with it. The page's engine is
 /// passed on ready to run, and is not fetched again.
+#[cfg(target_arch = "wasm32")]
+pub use web::set_worker;
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use std::rc::Rc;
 
     use crabslicer_mesh::TriangleMesh;
+    use crabslicer_profiles::Settings;
     use crabslicer_view::Lines;
-    use js_sys::{Array, Float32Array, Float64Array, Uint8Array, Uint32Array};
+    use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
     use wasm_bindgen::prelude::*;
     use web_sys::{Event, MessageEvent, WorkerOptions, WorkerType};
 
     use super::*;
 
-    /// Beside the page.
-    const SCRIPT: &str = "./worker.js";
+    /// The address of worker.js.
+    static SCRIPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    pub fn set_worker(address: String) {
+        let _ = SCRIPT.set(address);
+    }
 
     pub struct Worker {
         worker: Option<web_sys::Worker>,
@@ -95,16 +113,12 @@ mod web {
     }
 
     impl Worker {
-        pub fn start(
-            model: &Model,
-            settings: &Settings,
-            printer: &Printer,
-            answer: impl Fn(Result<Sliced, String>) + 'static,
-        ) -> Self {
+        pub fn start(model: &Model, plan: &Plan, answer: impl Fn(Result<Sliced, String>) + 'static) -> Self {
             let options = WorkerOptions::new();
             options.set_type(WorkerType::Module);
 
-            let Ok(worker) = web_sys::Worker::new_with_options(SCRIPT, &options) else {
+            let script = SCRIPT.get().map_or("", |address| address);
+            let Ok(worker) = web_sys::Worker::new_with_options(script, &options) else {
                 answer(Err("the browser did not start the engine".into()));
                 return Self { worker: None, _listeners: None };
             };
@@ -124,10 +138,8 @@ mod web {
                 Float32Array::from(model.mesh.vertices.as_flattened()).into(),
                 Uint32Array::from(model.mesh.triangles.as_flattened()).into(),
                 Float32Array::from(&model.size[..]).into(),
-                Float64Array::from(&settings.to_numbers()[..]).into(),
-                Float32Array::from(&printer.bed[..]).into(),
-                printer.nozzle_temperature.into(),
-                printer.bed_temperature.into(),
+                model.name.as_str().into(),
+                plan.settings.to_texts().into_iter().map(JsValue::from).collect::<Array>().into(),
             ]);
 
             if worker.post_message(&order).is_err() {
@@ -153,21 +165,22 @@ mod web {
         vertices: &[f32],
         triangles: &[u32],
         size: &[f32],
-        settings: &[f64],
-        bed: &[f32],
-        nozzle_temperature: u32,
-        bed_temperature: u32,
+        name: String,
+        settings: Vec<String>,
     ) -> JsValue {
         let mesh = TriangleMesh::new(vertices.as_chunks().0.to_vec(), triangles.as_chunks().0.to_vec());
-        let model = Model { name: String::new(), mesh: mesh.into(), size: [size[0], size[1], size[2]] };
-        let printer = Printer { bed: [bed[0], bed[1]], nozzle_temperature, bed_temperature };
+        let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]] };
 
         // Stopping the worker is how it is cancelled.
-        match slice(&model, &Settings::from_numbers(settings), &printer, &|| false) {
+        let sliced = Plan::from_settings(Settings::from_texts(&settings))
+            .map_err(crate::choice::in_words)
+            .and_then(|plan| slice(&model, &plan, now(), &|| false));
+
+        match sliced {
             Ok(sliced) => Array::<JsValue>::of(&[
                 Uint8Array::from(sliced.lines.as_bytes()).into(),
                 Uint32Array::from(sliced.lines.layer_ends()).into(),
-                sliced.layer_height.into(),
+                Float32Array::from(&sliced.layer_tops[..]).into(),
                 Uint8Array::from(sliced.gcode.as_bytes()).into(),
             ])
             .into(),
@@ -184,8 +197,9 @@ mod web {
         let bytes = |index| parts.get(index).unchecked_into::<Uint8Array>();
         let layer_ends = parts.get(1).unchecked_into::<Uint32Array>().to_vec();
         let lines = Lines::read(bytes(0).length() as usize, layer_ends, |into| bytes(0).copy_to(into));
+        let layer_tops = parts.get(2).unchecked_into::<Float32Array>().to_vec();
         let gcode = String::from_utf8(bytes(3).to_vec()).map_err(|error| error.to_string())?;
 
-        Ok(Sliced { lines, layer_height: parts.get(2).as_f64().unwrap_or_default() as f32, gcode })
+        Ok(Sliced { lines, layer_tops, gcode })
     }
 }

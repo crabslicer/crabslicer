@@ -10,13 +10,118 @@ use eframe::egui::{Context, DroppedFile};
 /// A file's name and what is in it, or why it could not be read.
 pub type Opened = Result<(String, Vec<u8>), String>;
 
+/// What was asked for earlier.
+pub enum Arrived {
+    Model(Opened),
+    /// The name of a file of profiles, and what is in it.
+    Profiles(String, Result<Vec<u8>, String>),
+}
+
+/// The list of all brands, as the name of a file of profiles.
+pub const BRANDS: &str = "index";
+
+/// A model to try, from the repository's tests.
+pub struct Sample {
+    pub name: &'static str,
+    file: &'static str,
+    #[cfg(not(target_arch = "wasm32"))]
+    bytes: &'static [u8],
+}
+
+macro_rules! sample {
+    ($name:literal, $file:literal) => {
+        Sample {
+            name: $name,
+            file: $file,
+            #[cfg(not(target_arch = "wasm32"))]
+            bytes: include_bytes!(concat!("../../../tests/data/", $file)),
+        }
+    };
+}
+
+// For a browser, build-web.sh copies the same files.
+pub const SAMPLES: [Sample; 6] = [
+    sample!("Extruder idler", "extruder_idler.obj"),
+    sample!("Frog legs", "frog_legs.obj"),
+    sample!("Sloping hole", "sloping_hole.obj"),
+    sample!("Tablet stand", "ipadstand.obj"),
+    sample!("Overhang", "overhang.obj"),
+    sample!("20 mm cube", "20mm_cube.obj"),
+];
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sample(context: &Context, sample: &Sample, sender: Sender<Arrived>) {
+    let _ = sender.send(Arrived::Model(Ok((sample.file.into(), sample.bytes.into()))));
+    context.request_repaint();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn sample(context: &Context, sample: &'static Sample, sender: Sender<Arrived>) {
+    fetch(context, format!("samples/{}", sample.file), move |bytes| {
+        let _ = sender.send(Arrived::Model(bytes.map(|bytes| (sample.file.into(), bytes))));
+    });
+}
+
+/// Reads a file that get-profiles.sh made: from the folder in `CRABSLICER_PROFILES`, or `profiles` near the program.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_profiles(context: &Context, name: String, sender: Sender<Arrived>) {
+    let program = std::env::current_exe().unwrap_or_default();
+    let near = program.ancestors().skip(1).take(2).map(|folder| folder.join("profiles"));
+    let folders = std::env::var_os("CRABSLICER_PROFILES").map(Into::into).into_iter().chain(near);
+    let path = folders.map(|folder| folder.join(format!("{name}.json"))).find(|path| path.exists());
+    let bytes = match path {
+        Some(path) => std::fs::read(path).map_err(|error| error.to_string()),
+        None => Err(format!("there is no {name}.json")),
+    };
+    let _ = sender.send(Arrived::Profiles(name, bytes));
+    context.request_repaint();
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_profiles(context: &Context, name: String, sender: Sender<Arrived>) {
+    let file = js_sys::encode_uri_component(&name);
+
+    fetch(context, format!("profiles/{file}.json"), move |bytes| {
+        let _ = sender.send(Arrived::Profiles(name, bytes));
+    });
+}
+
+/// Gets a file from beside the page.
+#[cfg(target_arch = "wasm32")]
+fn fetch(context: &Context, address: String, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
+
+    let context = context.clone();
+
+    wasm_bindgen_futures::spawn_local(async move {
+        let bytes = async {
+            let window = web_sys::window().ok_or("there is no page")?;
+            let response: web_sys::Response = JsFuture::from(window.fetch_with_str(&address)).await?.unchecked_into();
+
+            if !response.ok() {
+                return Err(JsValue::from(format!("the server answered {}", response.status())));
+            }
+
+            Ok(js_sys::Uint8Array::new(&JsFuture::from(response.array_buffer()?).await?).to_vec())
+        };
+
+        done(
+            bytes
+                .await
+                .map_err(|error: JsValue| error.as_string().unwrap_or_else(|| format!("{address} did not arrive"))),
+        );
+        context.request_repaint();
+    });
+}
+
 const ENDINGS: [&str; 4] = ["stl", "obj", "STL", "OBJ"];
 
 /// Asks for a file, which is sent when it has been read. Nothing is sent when none is chosen.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open(context: &Context, sender: Sender<Opened>) {
+pub fn open(context: &Context, sender: Sender<Arrived>) {
     if let Some(path) = rfd::FileDialog::new().add_filter("Models", &ENDINGS).pick_file() {
-        let _ = sender.send(read(&path));
+        let _ = sender.send(Arrived::Model(read(&path)));
         context.request_repaint();
     }
 }
@@ -33,8 +138,8 @@ pub fn read(path: &std::path::Path) -> Opened {
 
 /// Reads a file that was dropped on the window, and sends it.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_dropped(context: &Context, file: Arc<dyn DroppedFile + Send + Sync>, sender: Sender<Opened>) {
-    let _ = sender.send(read(file.path()));
+pub fn read_dropped(context: &Context, file: Arc<dyn DroppedFile + Send + Sync>, sender: Sender<Arrived>) {
+    let _ = sender.send(Arrived::Model(read(file.path())));
     context.request_repaint();
 }
 
@@ -46,28 +151,28 @@ pub fn save(name: &str, contents: &str) -> Result<bool, String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn open(context: &Context, sender: Sender<Opened>) {
+pub fn open(context: &Context, sender: Sender<Arrived>) {
     let context = context.clone();
 
     wasm_bindgen_futures::spawn_local(async move {
         if let Some(file) = rfd::AsyncFileDialog::new().add_filter("Models", &ENDINGS).pick_file().await {
-            let _ = sender.send(Ok((file.file_name(), file.read().await)));
+            let _ = sender.send(Arrived::Model(Ok((file.file_name(), file.read().await))));
             context.request_repaint();
         }
     });
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn read_dropped(context: &Context, file: Arc<dyn DroppedFile + Send + Sync>, sender: Sender<Opened>) {
+pub fn read_dropped(context: &Context, file: Arc<dyn DroppedFile + Send + Sync>, sender: Sender<Arrived>) {
     let context = context.clone();
 
     wasm_bindgen_futures::spawn_local(async move {
         let name = file.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
         let bytes = file.bytes_async().await;
-        let _ = sender.send(match bytes {
+        let _ = sender.send(Arrived::Model(match bytes {
             Ok(bytes) => Ok((name, bytes)),
             Err(error) => Err(format!("{name} could not be read: {error}")),
-        });
+        }));
         context.request_repaint();
     });
 }

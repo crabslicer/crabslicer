@@ -1,7 +1,16 @@
 # The desktop and browser app
 
-A first test runs on the desktop and in a browser, from the same code. [development.md](development.md) says how to
-start it. It opens an STL or OBJ file, slices it with a handful of settings, and shows the lines layer by layer.
+The app runs on the desktop and [in a browser](https://srs.github.io/crabslicer/), from the same code.
+[development.md](development.md) says how to start it. It opens an STL or OBJ file or one of a few samples, slices it
+with OrcaSlicer's profiles, shows the lines layer by layer, and saves the G-code.
+
+## Profiles
+
+The brand, printer, process and filament are chosen among OrcaSlicer's own, without those of Bambu Lab. The app loads one
+brand at a time, and remembers the choice. A setting that is changed gets a dot, and choosing another process undoes the
+changes. What the engine does not do as the profile asks is listed below the settings.
+
+Without OrcaSlicer's profiles, which are not in this repository, the desktop app has three generic Marlin printers.
 
 ## egui and wgpu
 
@@ -50,9 +59,13 @@ On the desktop, slicing has its own thread. In a browser, each slicing gets a ne
 engine ready to run. Cancelling stops the worker, and its memory goes with it. Slicing those 577,686 lines took 2.6 s,
 and the page never stood still for more than 0.12 s. The worker uses one processor core; the desktop uses them all.
 
-## What the test does not do
+## What it does not do yet
 
-- The browser has to fetch 3.5 MB, compressed.
+- The browser has to fetch 3.5 MB, compressed, and then the profiles.
 - One model at a time, always in the middle of the bed. It can be scaled, but not moved or turned.
-- Settings that the engine lacks are shown as "Not yet".
+- Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
+  "Not yet".
+- Profiles of your own cannot be opened.
+- In a browser, screen readers find nothing in the app: egui draws it as one picture.
+- On a phone the page is the desktop's, made smaller.
 - Linux and Windows have not been tried.

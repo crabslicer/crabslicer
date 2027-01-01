@@ -254,6 +254,25 @@ impl Settings {
         Ok(())
     }
 
+    /// Each key with its value after it, for [`Settings::from_texts`] in another part of the same program.
+    pub fn to_texts(&self) -> Vec<String> {
+        self.iter().flat_map(|(definition, value)| [definition.key.to_owned(), value.to_text(definition)]).collect()
+    }
+
+    pub fn from_texts(texts: &[String]) -> Self {
+        let mut settings = Self::default();
+
+        for [key, text] in texts.as_chunks().0 {
+            if let Some(definition) = definition(key)
+                && let Some(value) = Value::parse(text, definition)
+            {
+                settings.put(definition, value);
+            }
+        }
+
+        settings
+    }
+
     pub(crate) fn put(&mut self, definition: &'static Definition, value: Value) {
         self.0.insert(definition.key, Arc::new(value));
     }
