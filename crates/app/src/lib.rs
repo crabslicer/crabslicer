@@ -10,6 +10,10 @@ mod job;
 mod place;
 mod plate;
 mod playback;
+#[cfg(not(target_arch = "wasm32"))]
+mod printers;
+#[cfg(not(target_arch = "wasm32"))]
+mod printers_tab;
 mod reader;
 mod rings;
 mod settings;

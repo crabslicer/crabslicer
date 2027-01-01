@@ -48,6 +48,14 @@ impl Profiles {
         Ok(())
     }
 
+    /// The names of the printers that can be chosen.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn printers(&self) -> Vec<String> {
+        let can_print = |printer: &&Preset| self.brand.processes_for(printer).next().is_some();
+
+        names(&self.brand.printers.iter().filter(can_print).collect::<Vec<_>>())
+    }
+
     /// Everything that goes with the choice. What the brand does not have, or goes with nothing else, is replaced by
     /// what is usual.
     pub fn choose(&self, wanted: &Choice) -> Result<Choices, String> {

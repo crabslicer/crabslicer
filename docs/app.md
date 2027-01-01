@@ -82,6 +82,20 @@ Each model is sliced on its own, and copies with the same size and rotation only
 by layer, and within a layer each model is finished before the next, in the same order as in OrcaSlicer. Models that
 overlap are both printed in full, so there is too much plastic where they meet.
 
+## Printers
+
+The desktop app has a third tab, **Printer**, for printers on your network that run Klipper with Moonraker, or OctoPrint.
+So far it keeps a list of them and tests the connection. Sending prints is
+[on its way](https://github.com/crabslicer/crabslicer/issues/24).
+
+- **Add** asks for the address, and a key if the printer wants one. Each printer has its own printer profile.
+- **Test** asks the printer who it is and whether it can print. It changes nothing there.
+- **The key** is in the system's keychain, and the rest is with the app's other settings. On Linux that takes a program
+  such as GNOME Keyring or KWallet. Without one, only printers without a key can be added.
+
+[CrabPrint](https://github.com/crabslicer/crabprint) talks to the printers. The browser app has no such tab: a page on
+https can't reach most printers, which have only http.
+
 ## Simulation
 
 **Simulation** in Preview plays the G-code move by move, at 1, 5, 20 or 100 times the speed of the printer. Without it,
