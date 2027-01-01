@@ -868,6 +868,118 @@ mod tests {
         }
     }
 
+    /// Lines at random, of up to about `length` millimetres. From OrcaSlicer's test_shortest_path.cpp, as all below that
+    /// use them.
+    fn lines(seed: u64, count: usize) -> Vec<(Point, Point)> {
+        let ends = scattered(2 * (count + 1) * seed as usize);
+        ends[ends.len() - 2 * count..].chunks(2).map(|pair| (pair[0], pair[1])).collect()
+    }
+
+    /// The way from one line to the nearest next.
+    fn nearest_travel(items: &[(Point, Point)], is_reversible: bool, start: Point) -> f64 {
+        let mut left: Vec<usize> = (0..items.len()).collect();
+        let (mut length, mut last) = (0.0, place(start));
+
+        while !left.is_empty() {
+            let ways = left.iter().enumerate().flat_map(|(index, &item)| {
+                let (first, end) = (place(items[item].0), place(items[item].1));
+                let back = is_reversible.then_some((distance(end, last), index, first));
+                [Some((distance(first, last), index, end)), back].into_iter().flatten()
+            });
+            let (step, index, end) = ways.min_by(|a, b| a.0.total_cmp(&b.0)).expect("some are left");
+            left.remove(index);
+            length += step;
+            last = end;
+        }
+
+        length
+    }
+
+    /// Over every order and direction.
+    fn shortest_travel(items: &[(Point, Point)], is_reversible: bool, start: Point) -> f64 {
+        fn go_on(items: &[(Place, Place)], left: u32, last: Place, is_reversible: bool) -> f64 {
+            if left == 0 {
+                return 0.0;
+            }
+
+            let each = (0..items.len()).filter(|item| left >> item & 1 == 1).map(|item| {
+                let (first, end) = items[item];
+                let rest = |last| go_on(items, left & !(1 << item), last, is_reversible);
+                let ahead = distance(first, last) + rest(end);
+                if is_reversible { ahead.min(distance(end, last) + rest(first)) } else { ahead }
+            });
+            each.fold(f64::MAX, f64::min)
+        }
+
+        let items: Vec<_> = items.iter().map(|&(first, end)| (place(first), place(end))).collect();
+        go_on(&items, (1 << items.len()) - 1, place(start), is_reversible)
+    }
+
+    #[test]
+    fn many_lines_take_less_travel_than_going_to_the_nearest() {
+        let start = Point::new(-10_000_000, -10_000_000);
+
+        for count in [2, 3, 10, 60, 300] {
+            for is_reversible in [true, false] {
+                let (mut before, mut after) = (0.0, 0.0);
+
+                for seed in 1..=10 {
+                    let items = lines(seed, count);
+                    let first = order_with_directions(&items, start, |_| is_reversible);
+                    let order = order_with_least_travel(&items, start, |_| is_reversible, Scale::STANDARD);
+                    let [first, order] = [first, order].map(|order| travel(&items, &order, start));
+
+                    assert!(order <= first + 100.0, "{count} {seed}");
+                    assert!(order <= nearest_travel(&items, is_reversible, start) + 100.0, "{count} {seed}");
+                    before += first;
+                    after += order;
+                }
+
+                assert!(count < 10 || after < 0.95 * before, "{count}: {after} of {before}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_few_lines_take_the_least_travel_there_is() {
+        let start = Point::new(-10_000_000, -10_000_000);
+
+        for count in 2..=6 {
+            for is_reversible in [true, false] {
+                for seed in 1..=10 {
+                    let items = lines(seed, count);
+                    let least = shortest_travel(&items, is_reversible, start);
+                    let order = order_with_least_travel(&items, start, |_| is_reversible, Scale::STANDARD);
+                    assert!(travel(&items, &order, start) <= least + 100.0, "{count} {seed}");
+
+                    // Without the search, up to four.
+                    let first = order_with_directions(&items, start, |_| is_reversible);
+                    assert!(count > 4 || travel(&items, &first, start) <= least + 100.0, "{count} {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_nearest_line_need_not_be_the_first() {
+        let line = |a: (i64, i64), b: (i64, i64)| {
+            let [a, b] = [a, b].map(|(x, y)| Point::new(x * 100_000, y * 100_000));
+            (a, b)
+        };
+        // It leads away from the others.
+        let items = [line((-9, 0), (-100, 0)), line((10, 0), (20, 0)), line((30, 10), (40, 10))];
+        let start = Point::new(0, 0);
+        let least = shortest_travel(&items, true, start);
+
+        for order in [
+            order_with_directions(&items, start, |_| true),
+            order_with_least_travel(&items, start, |_| true, Scale::STANDARD),
+        ] {
+            assert_eq!(order.last().map(|item| item.0), Some(0));
+            assert!((travel(&items, &order, start) - least).abs() < 100.0);
+        }
+    }
+
     #[test]
     fn a_round_trip_ends_where_it_should() {
         let ring = [(0, 0), (30, 30), (30, 0), (0, 30), (15, 40)];

@@ -229,3 +229,174 @@ fn a_layer_ends_what_the_one_before_began() {
     assert!(cooler.cool(&overhang, 1).contains("M106 S255"));
     assert!(cooler.cool(&layer(50.0), 2).starts_with("M106 S0\n"));
 }
+
+#[test]
+fn a_little_more_is_fed_only_after_pulling_back() {
+    let mut params = usual();
+    params.retraction.return_extra = 2.0;
+    let mut writer = Writer::new(&params, Scale::STANDARD);
+
+    writer.retract(0.0);
+    writer.unretract();
+    assert_eq!(writer.text, "");
+
+    // Wiping has done all of it.
+    writer.extrude_to([1.0, 0.0], -0.8);
+    writer.text.clear();
+    writer.retract(0.8);
+    assert_eq!(writer.text, "");
+    writer.unretract();
+    assert_eq!(writer.text, "G1 E2.8 F1800\n");
+}
+
+#[test]
+fn short_lines_of_a_circle_get_what_they_need() {
+    const COUNT: u32 = 180;
+    const RADIUS: f64 = 4.89;
+    const CENTER: [f64; 2] = [66.035532, 54.9999352];
+    // So little that the last digit counts.
+    let volume = crabslicer_toolpaths::Flow::new(0.22, 0.02).unwrap().area();
+    let per_mm = volume / (std::f64::consts::PI * 0.875f64.powi(2));
+    let place = |number: u32| {
+        let angle = 2.0 * std::f64::consts::PI * f64::from(number) / f64::from(COUNT);
+        [CENTER[0] + RADIUS * angle.cos(), CENTER[1] + RADIUS * angle.sin()]
+    };
+    let apart = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+
+    for is_filament_absolute in [false, true] {
+        let params = GcodeParams { is_precise: true, is_filament_absolute, ..usual() };
+        let mut writer = Writer::new(&params, Scale::STANDARD);
+        (1..=COUNT).for_each(|number| {
+            writer.extrude_to(place(number), per_mm * apart(place(number - 1), place(number)));
+        });
+
+        let (mut from, mut fed) = (place(0), 0.0);
+
+        for line in writer.text.lines() {
+            let mut words = line.split(' ').skip(1).map(|word| word[1..].parse::<f64>().unwrap());
+            let [x, y, mut filament] = [(); 3].map(|()| words.next().unwrap());
+
+            if is_filament_absolute {
+                filament -= std::mem::replace(&mut fed, filament);
+            }
+
+            let share = filament / apart(from, [x, y]) / per_mm;
+            assert!((share - 1.0).abs() < 0.004, "{line}: {share}");
+            from = [x, y];
+        }
+    }
+}
+
+#[test]
+fn limits_are_written_as_short_as_they_can_be() {
+    let said = |flavor: Flavor, tell: &dyn Fn(&mut Writer)| {
+        let mut params = GcodeParams { flavor, ..usual() };
+        params.accelerations.limit = 0.0;
+        params.accelerations.travel_limit = 0.0;
+        params.accelerations.in_short_moves = Some(50.0);
+        params.jerks.limits = [0.0; 2];
+        let mut writer = Writer::new(&params, Scale::STANDARD);
+        tell(&mut writer);
+        writer.text
+    };
+    let motion = |flavor, acceleration, jerk, is_travel| {
+        said(flavor, &|writer| writer.set_motion(acceleration, jerk, is_travel))
+    };
+
+    assert_eq!(
+        motion(Flavor::Klipper, 2_000_000, 25.0 / 3.0, false),
+        "SET_VELOCITY_LIMIT ACCEL=2000000 ACCEL_TO_DECEL=1e+06 MINIMUM_CRUISE_RATIO=0.5 SQUARE_CORNER_VELOCITY=8.33333\n"
+    );
+    assert_eq!(
+        motion(Flavor::Klipper, 12345, 0.0, false),
+        "SET_VELOCITY_LIMIT ACCEL=12345 ACCEL_TO_DECEL=6172.5 MINIMUM_CRUISE_RATIO=0.5\n"
+    );
+    assert_eq!(motion(Flavor::Klipper, 0, 0.25, false), "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=0.25\n");
+    assert_eq!(
+        said(Flavor::Klipper, &|writer| writer.set_print_acceleration(3001)),
+        "SET_VELOCITY_LIMIT ACCEL=3001 ACCEL_TO_DECEL=1500.5 MINIMUM_CRUISE_RATIO=0.5\n"
+    );
+    assert_eq!(motion(Flavor::Marlin, 2500, 0.0, false), "M204 P2500\n");
+    assert_eq!(motion(Flavor::Marlin, 7000, 0.0, true), "M204 T7000\n");
+}
+
+#[test]
+fn klipper_hears_of_short_moves_in_the_old_and_the_new_way() {
+    let said = |in_short_moves: Option<f64>| {
+        let mut params = GcodeParams { flavor: Flavor::Klipper, ..usual() };
+        params.accelerations.in_short_moves = in_short_moves;
+        params.accelerations.limit = 0.0;
+        let mut writer = Writer::new(&params, Scale::STANDARD);
+        writer.set_print_acceleration(2000);
+        writer.text
+    };
+
+    assert_eq!(said(Some(25.0)), "SET_VELOCITY_LIMIT ACCEL=2000 ACCEL_TO_DECEL=500 MINIMUM_CRUISE_RATIO=0.75\n");
+    assert_eq!(said(Some(100.0)), "SET_VELOCITY_LIMIT ACCEL=2000 ACCEL_TO_DECEL=2000 MINIMUM_CRUISE_RATIO=0\n");
+    assert_eq!(said(None), "SET_VELOCITY_LIMIT ACCEL=2000\n");
+}
+
+#[test]
+fn each_firmware_heats_in_its_own_way() {
+    let heats = |flavor: Flavor, waits: bool| {
+        let mut writer = Writer::new(&GcodeParams { flavor, ..usual() }, Scale::STANDARD);
+        writer.nozzle_temperature(210, waits);
+        writer.text
+    };
+    let codes = |flavor: Flavor| {
+        [false, true].map(|waits| {
+            let text = heats(flavor, waits);
+            text.lines().map(|line| line.split(" ;").next().unwrap().to_owned()).collect::<Vec<_>>()
+        })
+    };
+
+    assert_eq!(codes(Flavor::Marlin), [vec!["M104 S210"], vec!["M109 S210"]]);
+    assert_eq!(codes(Flavor::RepRapFirmware), [vec!["G10 S210"], vec!["G10 S210", "M116"]]);
+}
+
+/// From "Z hop follows the lift settings of the filament printing".
+#[test]
+fn lifts_only_between_the_heights_it_is_told() {
+    let does_lift = |above: f64, below: f64, height: f64| {
+        let mut params = usual();
+        params.retraction.lift = 0.6;
+        params.retraction.lift_kind = LiftKind::Straight;
+        params.retraction.lift_above = above;
+        params.retraction.lift_below = below;
+
+        let mut writer = Writer::new(&params, Scale::STANDARD);
+        writer.travel_to([0.0, 0.0, height], true);
+        writer.lift_next_travel();
+        writer.text.clear();
+        writer.travel_to([10.0, 0.0, height], false);
+        writer.text.contains('Z')
+    };
+
+    assert_eq!([0.2, 0.8, 1.0, 5.0].map(|height| does_lift(1.0, 0.0, height)), [false, false, true, true]);
+    assert_eq!([0.2, 0.8, 1.0, 5.0].map(|height| does_lift(0.0, 0.8, height)), [true, true, false, false]);
+}
+
+#[test]
+fn goes_down_only_where_it_has_arrived() {
+    // To the next layer, and to a place below the layer.
+    for (height, is_height_new) in [(5.0, true), (4.9, false)] {
+        let mut params = usual();
+        params.retraction.lift = 0.4;
+        params.retraction.lift_kind = LiftKind::Straight;
+        let mut writer = Writer::new(&params, Scale::STANDARD);
+
+        writer.travel_to([20.0, 20.0, 5.0], true);
+        writer.lift_next_travel();
+        writer.travel_to([30.0, 30.0, 5.0], false);
+        writer.text.clear();
+        writer.travel_to([40.0, 40.0, height], is_height_new);
+        assert_eq!(writer.text, format!("G1 X40 Y40 F7200\nG1 Z{height} F7200\n"));
+
+        // Straight down takes one command.
+        writer.lift_next_travel();
+        writer.travel_to([50.0, 50.0, height], false);
+        writer.text.clear();
+        writer.travel_to([50.0, 50.0, height], true);
+        assert_eq!(writer.text.lines().count(), 1, "{}", writer.text);
+    }
+}

@@ -581,7 +581,11 @@ impl Writer {
         let missing = (length - self.retracted).max(0.0);
 
         self.retracted += missing;
-        self.return_extra = return_extra;
+
+        // Also when wiping pulled all of it back, but not when there is nothing to pull back at all.
+        if length > EPSILON {
+            self.return_extra = return_extra;
+        }
 
         let filament = self.feed(-missing);
 

@@ -702,3 +702,208 @@ fn merge_sort<T: Copy>(items: &mut [T], is_before: &impl Fn(&T, &T) -> bool) {
         *item = next.expect("there are as many items as before");
     }
 }
+
+/// From OrcaSlicer's test_seam_placer.cpp.
+#[cfg(test)]
+mod tests {
+    use crabslicer_toolpaths::Flow;
+
+    use super::*;
+
+    type Corners<'a> = &'a [(f64, f64)];
+
+    const SQUARE: Corners = &[(2.0, 2.0), (18.0, 2.0), (18.0, 18.0), (2.0, 18.0)];
+
+    fn points(corners: Corners) -> Vec<Point> {
+        corners.iter().map(|&(x, y)| Point::new((x * 1e6) as i64, (y * 1e6) as i64)).collect()
+    }
+
+    fn square([x, y]: [f64; 2], size: f64) -> [(f64, f64); 4] {
+        [(x, y), (x + size, y), (x + size, y + size), (x, y + size)]
+    }
+
+    fn ring(corners: Corners, role: Role, is_outermost: bool) -> Loop {
+        let mut points = points(corners);
+        points.push(points[0]);
+        let line = crate::lines::Line::new(role, points, &Flow::new(0.45, 0.2).unwrap());
+
+        Loop { lines: vec![line], is_closed: true, is_hole: false, is_outermost }
+    }
+
+    /// Each layer is its islands.
+    fn seams(layers: &[Vec<Vec<Loop>>]) -> Seams {
+        let plate = [Region::new(Polygon::new(points(&square([0.0; 2], 22.0))), Vec::new())];
+        let inputs: Vec<LayerInput> = layers
+            .iter()
+            .enumerate()
+            .map(|(number, islands)| LayerInput {
+                islands,
+                regions: &plate,
+                middle: 0.1 + 0.2 * number as f64,
+                height: 0.2,
+                width: 0.45,
+                nozzle_diameter: 0.4,
+            })
+            .collect();
+
+        Seams::new(&inputs, Scale::STANDARD, &|| false).unwrap()
+    }
+
+    /// The first corner of each outer wall of a single layer.
+    fn outer_walls(islands: Vec<Vec<Loop>>) -> Vec<[f32; 2]> {
+        let layer = &seams(&[islands]).layers[0];
+        let first = |wall: &Wall| {
+            assert_eq!(wall.end - wall.start, 5);
+            let [x, y, _] = layer.candidates[wall.start].position;
+            [x, y]
+        };
+
+        layer.walls.iter().map(first).collect()
+    }
+
+    #[test]
+    fn an_outer_wall_may_hang_over_all_around() {
+        let usual = vec![ring(&square([2.0; 2], 6.0), Role::OuterWall, true)];
+        let hanging = vec![
+            ring(&square([12.0, 2.0], 6.0), Role::OverhangWall, true),
+            ring(&square([13.5, 3.5], 3.0), Role::OverhangWall, false),
+        ];
+
+        assert_eq!(outer_walls(vec![usual.clone(), hanging.clone()]), [[2.0, 2.0], [12.0, 2.0]]);
+        assert_eq!(outer_walls(vec![hanging, usual]), [[12.0, 2.0], [2.0, 2.0]]);
+    }
+
+    #[test]
+    fn what_a_wall_is_for_says_that_it_is_an_outer_one() {
+        let inner = ring(&square([3.5; 2], 3.0), Role::InnerWall, false);
+        let outer = ring(&square([2.0; 2], 6.0), Role::OuterWall, false);
+        assert_eq!(outer_walls(vec![vec![outer.clone(), inner.clone()]]), [[2.0, 2.0]]);
+
+        // A part of it hangs over.
+        for is_outermost in [true, false] {
+            let mut mixed = Loop { is_outermost, ..outer.clone() };
+            let mut rest = mixed.lines[0].clone();
+            rest.points.drain(..1);
+            mixed.lines[0].points.truncate(2);
+            mixed.lines[0].role = Role::OverhangWall;
+            mixed.lines.push(rest);
+            let seams = seams(&[vec![vec![mixed, inner.clone()]]]);
+            assert_eq!(seams.layers[0].walls.len(), 1);
+        }
+    }
+
+    #[test]
+    fn an_island_without_an_outer_wall_counts_as_one() {
+        let usual = vec![ring(&square([2.0; 2], 6.0), Role::OuterWall, true)];
+        let unknown = vec![ring(&square([12.0, 2.0], 6.0), Role::OverhangWall, false)];
+
+        assert_eq!(outer_walls(vec![usual, unknown]), [[2.0, 2.0], [12.0, 2.0]]);
+    }
+
+    #[test]
+    fn a_hole_is_one_whichever_way_it_runs() {
+        for is_hole in [false, true] {
+            for is_turned in [false, true] {
+                let mut wall = Loop { is_hole, ..ring(SQUARE, Role::OuterWall, true) };
+
+                if is_turned {
+                    wall.lines[0].points.reverse();
+                }
+
+                assert_eq!(seams(&[vec![vec![wall]]]).layers[0].walls[0].is_hole, is_hole);
+            }
+        }
+    }
+
+    /// Whether any wall of each layer but the lowest is part of a smooth line.
+    fn are_aligned(layers: &[Vec<Vec<Loop>>]) -> Vec<bool> {
+        let layers = &seams(layers).layers[1..];
+        layers.iter().map(|layer| layer.walls.iter().any(|wall| wall.aligned.is_some())).collect()
+    }
+
+    #[test]
+    fn seams_line_up_where_no_wall_goes_on_as_another() {
+        // An outline is never a hole in the next layer.
+        let layer =
+            |number: usize| vec![vec![Loop { is_hole: number % 2 == 1, ..ring(SQUARE, Role::OuterWall, true) }]];
+
+        assert_eq!(are_aligned(&(0..10).map(layer).collect::<Vec<_>>()), [true; 9]);
+    }
+
+    #[test]
+    fn seams_line_up_where_a_wall_goes_on_as_either_of_two() {
+        let layer = |number: usize| {
+            let wider = |by: f64| ring(&[(2.0, 2.0), (by, 2.0), (18.0, 18.0), (2.0, 18.0)], Role::OuterWall, true);
+            let walls = if number.is_multiple_of(2) {
+                vec![ring(SQUARE, Role::OuterWall, true)]
+            } else {
+                vec![wider(20.0), wider(21.0)]
+            };
+            walls.into_iter().map(|wall| vec![wall]).collect()
+        };
+
+        assert_eq!(are_aligned(&(0..10).map(layer).collect::<Vec<_>>()), [true; 9]);
+    }
+
+    /// The last is out of reach of the ones below.
+    #[test]
+    fn no_layer_below_is_left_out() {
+        let layer = |number: usize| {
+            let corners = if number == 40 { square([9.0; 2], 2.0) } else { square([0.0; 2], 20.0) };
+            vec![vec![ring(&corners, Role::OuterWall, true)]]
+        };
+
+        assert_eq!(are_aligned(&(0..41).map(layer).collect::<Vec<_>>())[..39], [true; 39]);
+    }
+
+    fn candidates(corners: Corners) -> Vec<Candidate> {
+        let candidate = |&(x, y): &(f64, f64)| Candidate {
+            position: [x as f32, y as f32, 0.2],
+            wall: 0,
+            angle: 0.0,
+            overhang: 0.0,
+        };
+        corners.iter().map(candidate).collect()
+    }
+
+    fn placed(wall: &[Candidate], start: usize, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [x, y, _] = place_on_wall(wall, start, [x as f32, y as f32]).map(f64::from);
+        [x, y]
+    }
+
+    #[test]
+    fn on_a_round_wall_a_seam_is_straight_out_from_the_middle() {
+        const COUNT: u32 = 24;
+        const RADIUS: f64 = 5.0;
+        const STEP: f64 = 2.0 * std::f64::consts::PI / COUNT as f64;
+        let on_ray = |angle: f64, distance: f64| [3.0 + distance * angle.cos(), -2.0 + distance * angle.sin()];
+        let corners: Vec<(f64, f64)> =
+            (0..COUNT).map(|index| on_ray((0.3 + f64::from(index)) * STEP, RADIUS).into()).collect();
+        let wall = candidates(&corners);
+
+        for offset in [-0.1, -0.03, 0.0, 0.05, 0.12] {
+            for distance in [3.5, 5.0, 6.5] {
+                let angle = 5.3 * STEP + offset;
+                let [from_5, from_6] = [5, 6].map(|start| placed(&wall, start, on_ray(angle, distance)));
+                let [x, y] = [from_5[0] - 3.0, from_5[1] + 2.0];
+
+                assert!((y.atan2(x) - angle).abs() < 1e-5, "{offset} {distance}");
+                assert!((RADIUS * (STEP / 2.0).cos() - 1e-5..RADIUS + 1e-5).contains(&x.hypot(y)));
+                assert!((from_5[0] - from_6[0]).hypot(from_5[1] - from_6[1]) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn it_does_not_matter_from_where_a_place_is_looked_for() {
+        let wall = candidates(&[(-1.0, 0.0), (0.0, 0.0), (0.2, 0.0), (1.0, 0.0), (1.0, 5.0), (-6.0, 5.0)]);
+
+        for target in [[0.0, 3.0], [0.0, 0.5], [0.5, 1.0]] {
+            let [a, b] = [1, 2].map(|start| placed(&wall, start, target));
+            assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5, "{target:?}: {a:?} {b:?}");
+        }
+
+        let [x, y] = placed(&wall, 2, [0.0, 0.5]);
+        assert!(x.hypot(y) < 1e-5);
+    }
+}

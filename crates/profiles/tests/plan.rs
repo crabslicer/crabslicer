@@ -219,6 +219,25 @@ fn tops_and_bottoms_change_walls_only_where_they_are() {
     assert!(!with(&[("bottom_shell_layers", "0")]).walls.has_one_wall_on_first_layer);
 }
 
+/// From OrcaSlicer's tests/fff_print/test_gcodewriter.cpp.
+#[test]
+fn accelerations_are_percentages_of_the_right_ones() {
+    let mut settings = settings("0.20mm Standard");
+    for (key, value) in [
+        ("default_acceleration", "4000"),
+        ("initial_layer_acceleration", "0"),
+        ("outer_wall_acceleration", "3000"),
+        ("bridge_acceleration", "50%"),
+        ("sparse_infill_acceleration", "25%"),
+        ("internal_solid_infill_acceleration", "60%"),
+    ] {
+        settings.set(key, value).unwrap();
+    }
+    let accelerations = Plan::from_settings(settings).unwrap().gcode.accelerations;
+
+    assert_eq!((accelerations.bridge, accelerations.sparse, accelerations.solid), (1500.0, 1000.0, 2400.0));
+}
+
 #[test]
 fn a_preset_takes_what_the_ones_it_includes_say() {
     let file = |name: &str, more: &str| format!(r#"{{"type": "machine", "name": "{name}", {more}}}"#);

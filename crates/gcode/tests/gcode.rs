@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! OrcaSlicer's tests of its export (test_printgcode.cpp and test_skirt_brim.cpp), as far as they are about what the
-//! port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
+//! OrcaSlicer's tests of its export (test_printgcode.cpp, test_gcode.cpp, test_skirt_brim.cpp, test_cooling.cpp and
+//! test_wipe.cpp), as far as they are about what the port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
 use crabslicer_gcode::{CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
@@ -319,5 +319,75 @@ fn islands_of_all_copies_are_one_tour() {
         let travel: i64 = visits.windows(2).map(|pair| (pair[0] - pair[1]).abs()).sum();
         assert_eq!((visits.len(), *visits.last().unwrap()), (4, 0), "{visits:?}");
         assert!(travel <= 5, "{visits:?}");
+    }
+}
+
+/// "Fan is held off for the initial layers".
+#[test]
+fn the_fan_waits_for_the_first_layers() {
+    let mut params = GcodeParams::usual(0.4);
+    params.cooling.layers_without_fan = 5;
+    let gcode = print_cube(8, &params);
+    let blows = |layer: &String| layer.lines().filter_map(|line| line.strip_prefix("M106 S")).any(|speed| speed != "0");
+
+    assert!(gcode.layers[0].contains("M106 S0\n"));
+    assert!(!gcode.layers[..5].iter().any(blows));
+    assert!(gcode.layers[5..].iter().any(blows));
+}
+
+/// "The filament flow ratio scales the extruded length once".
+#[test]
+fn the_flow_ratio_counts_once() {
+    let fed = |flow_ratio: f64| -> f64 {
+        let mut params = GcodeParams::usual(0.4);
+        params.filament.flow_ratio = flow_ratio;
+        params.retraction.length = 0.0;
+        moves(&print_cube(20, &params)).filter_map(|line| word(line, 'E')).filter(|&filament| filament > 0.0).sum()
+    };
+
+    assert!((fed(0.9) / fed(1.0) - 0.9).abs() < 1e-3);
+}
+
+/// "Exported moves use the decimal places selected by the G-code precision option".
+#[test]
+fn precise_commands_have_one_digit_more() {
+    let most_digits = |is_precise: bool| {
+        let gcode = print_cube(5, &GcodeParams { is_precise, ..GcodeParams::usual(0.4) });
+        ['X', 'Y', 'E'].map(|letter| {
+            let digits = |line: &str| {
+                let word = line.split(' ').find_map(|word| word.strip_prefix(letter))?;
+                Some(word.split_once('.').map_or(0, |(_, digits)| digits.len()))
+            };
+            moves(&gcode).filter_map(digits).max().unwrap()
+        })
+    };
+
+    assert_eq!(most_digits(false), [3, 3, 5]);
+    assert_eq!(most_digits(true), [4, 4, 6]);
+}
+
+/// "Wipe retraction preserves fractional speed with inward wipe disabled", from test_wipe.cpp: wiping 2 mm at 100 mm/s
+/// takes 20 ms, and what cannot be pulled back in that time is pulled back before.
+#[test]
+fn what_wiping_has_no_time_for_is_pulled_back_before() {
+    for speed in [25.25, 25.5, 25.75] {
+        let mut params = GcodeParams::usual(0.4);
+        params.retraction.length = 0.8;
+        params.retraction.speed = speed;
+        params.retraction.wipes = true;
+        params.retraction.wipe_length = 2.0;
+        params.retraction.wipe_speed = Some(100.0);
+        params.retraction.before_wipe = 0.0;
+        let gcode = print_cube(4, &params);
+        let text = gcode.layers.concat();
+        let (before, rest) = text.split_once(";WIPE_START").unwrap();
+        let (during, _) = rest.split_once(";WIPE_END").unwrap();
+        let pulled = |line: &str| word(line, 'E').filter(|&filament| filament < 0.0);
+
+        let before = before.lines().rev().find_map(pulled).unwrap();
+        let during: f64 = during.lines().filter_map(pulled).sum();
+        let expected = speed * 2.0 / 100.0;
+        assert!((during + expected).abs() < 5e-5, "{speed}: {during}, not {expected}");
+        assert!((before + 0.8 - expected).abs() < 5e-5, "{speed}: {before}");
     }
 }

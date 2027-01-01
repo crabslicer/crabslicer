@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! OrcaSlicer has no tests of its walls by themselves. These say what the walls are for; that they are the
-//! same as OrcaSlicer's to the last digit is for the conformance tool.
+//! What the walls are for. OrcaSlicer's own tests of them are in `tubes.rs` and `grown_tops.rs`; that they are the same
+//! as OrcaSlicer's to the last digit is for the conformance tool.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -144,6 +144,35 @@ fn a_wall_beyond_the_layer_below_is_an_overhang() {
         for index in 0..wall.paths.len() {
             assert_eq!(ends(index).last(), ends(index + 1).first());
         }
+    }
+}
+
+/// From OrcaSlicer's test_perimeters.cpp: a slab that lies half on a tower, and on a rib below its far edge.
+#[test]
+fn what_is_too_thin_to_print_holds_nothing() {
+    let rectangle = |[left, front, right, back]: [f64; 4]| {
+        let corners = [(left, front), (right, front), (right, back), (left, back)];
+        let points = corners.map(|(x, y): (f64, f64)| Point::new((x * 1e6) as i64, (y * 1e6) as i64));
+        Region::new(Polygon::new(points.to_vec()), Vec::new())
+    };
+
+    for variable_width in [None, Some(VariableWidth::default())] {
+        let params = WallParams { variable_width, ..usual() };
+        let overhang = |rib: f64| -> f64 {
+            let mut below = vec![rectangle([0.0, 0.0, 10.0, 20.0])];
+            // Below the middle of the outer wall.
+            below.extend((rib > 0.0).then(|| rectangle([19.8 - rib / 2.0, 0.0, 19.8 + rib / 2.0, 20.0])));
+            let layers = [below.clone(), below, vec![rectangle([0.0, 0.0, 20.0, 20.0])]];
+            let walls = walls_of(&layers, &params);
+            let paths = walls[2].islands.iter().flatten().flat_map(|wall| &wall.paths);
+            let hanging = paths.filter(|path| path.kind == WallKind::Overhang);
+            hanging.map(|path| path_length(&path.points) / 1e6).sum()
+        };
+        let (nothing, sliver, rib) = (overhang(0.0), overhang(0.08), overhang(0.3));
+
+        assert!(nothing > 30.0, "{nothing}");
+        assert!((sliver - nothing).abs() < 1.0, "{sliver} {nothing}");
+        assert!(rib < nothing - 15.0, "{rib} {nothing}");
     }
 }
 

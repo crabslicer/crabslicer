@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crabslicer_clipper::{Corner, FillRule, Operation, clip_to_regions, offset_twice};
 use crabslicer_geometry::{Point, Polygon, Region, path_length};
 use crabslicer_slicing::{Surface, SurfaceParams, find_surfaces};
 use crabslicer_toolpaths::{
@@ -126,6 +127,47 @@ fn a_bridge_over_sparse_infill_runs_across_its_lines() {
     for bridge in bridges {
         let angle = bridge.bridge_angle.unwrap().to_degrees() % 180.0;
         assert!((angle - 120.0).abs() < 1.0, "{angle}");
+    }
+}
+
+/// From OrcaSlicer's test_printobject.cpp: on every layer the solid area at the top ends over sparse infill, a step further
+/// in than on the one below, and is a bridge there. Nothing may stay open between the two.
+#[test]
+fn nothing_stays_open_beside_the_bridges_in_a_stepped_pyramid() {
+    const SIZE: i64 = 30 * MM;
+    const STEP: i64 = 1_200_000;
+    let square = |step: i64| {
+        let (low, high) = (step * STEP, SIZE - step * STEP);
+        let corners = [(low, low), (high, low), (high, high), (low, high)];
+        vec![Region::new(Polygon::new(corners.map(|(x, y)| Point::new(x, y)).to_vec()), Vec::new())]
+    };
+    let layers: Vec<_> = (-9..=10).map(|step| square(step.max(0))).collect();
+    let params = InfillParams {
+        walls: 2,
+        top_layers: 5,
+        top_thickness: 1.0,
+        bottom_layers: 3,
+        bottom_thickness: 0.0,
+        sparse_density: 15.0,
+        sparse_pattern: Pattern::Grid,
+        ..usual()
+    };
+    let (_, walls) = prepare(&layers, &params);
+    let areas = areas_of(&layers, &params);
+    assert!(areas.iter().flatten().any(|area| area.kind == FillKind::InternalBridge));
+
+    for (number, (walls, areas)) in walls.iter().zip(&areas).enumerate() {
+        let inside = walls.infill.iter().flat_map(Region::polygons);
+        let filled: Vec<&Polygon> = areas.iter().flat_map(|area| area.region.polygons()).collect();
+        let open = clip_to_regions(Operation::Difference, inside, filled, FillRule::NonZero).unwrap();
+
+        // Short pieces at the corners do no harm.
+        for hole in offset_twice(&open, -1e5, 1e5, Corner::Miter(3.0)).unwrap() {
+            let points = &hole.outline.points;
+            let length =
+                |of: fn(&Point) -> i64| points.iter().map(of).max().unwrap() - points.iter().map(of).min().unwrap();
+            assert!(length(|point| point.x).max(length(|point| point.y)) <= 2 * MM, "{number}: {points:?}");
+        }
     }
 }
 

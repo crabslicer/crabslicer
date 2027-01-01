@@ -35,6 +35,17 @@ fn bridges_are_as_wide_as_their_thread() {
     assert_close(flow.area() as f32, PI * 0.04);
 }
 
+#[test]
+fn a_ratio_is_of_what_a_line_takes() {
+    // A line as wide as it is high cannot get narrower, so less of it is a round thread. A wider one gets narrower, and
+    // more makes any line wider.
+    for (width, ratio) in [(0.2, 0.95), (0.2, 0.5), (0.3, 0.95), (0.2, 1.2)] {
+        let flow = Flow::new(width, 0.2).unwrap();
+        let share = flow.with_ratio(ratio).unwrap().area() / flow.area();
+        assert!((share / ratio - 1.0).abs() < 1e-4, "{width} {ratio}: {share}");
+    }
+}
+
 // Not from OrcaSlicer.
 #[test]
 fn a_line_must_be_wider_than_its_rounded_sides() {

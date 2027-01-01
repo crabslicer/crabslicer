@@ -290,3 +290,62 @@ fn place_inside(polygon: &Polygon) -> Option<Point> {
         (right > left && polygon.surrounds(point)).then_some(point)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn polygon(points: &[(i64, i64)]) -> Polygon {
+        Polygon::new(points.iter().map(|&(x, y)| Point::new(x, y)).collect())
+    }
+
+    /// From OrcaSlicer's test_clipper_utils.cpp.
+    #[test]
+    fn a_place_inside_is_found_where_there_is_one() {
+        const MM: i64 = 1_000_000;
+        // A side at half the height of the whole, two halves joined by a neck of one unit, and a spike as thin.
+        let wide = [
+            polygon(
+                &[(0, 0), (2, 0), (2, 5), (8, 5), (8, 0), (10, 0), (10, 10), (0, 10)].map(|(x, y)| (x * MM, y * MM)),
+            ),
+            polygon(&[
+                (0, 0),
+                (100, 0),
+                (100, 5),
+                (51, 5),
+                (51, 25),
+                (100, 25),
+                (100, 30),
+                (0, 30),
+                (0, 25),
+                (50, 25),
+                (50, 5),
+                (0, 5),
+            ]),
+            polygon(&[
+                (0, 0),
+                (MM, 0),
+                (MM, MM),
+                (500_001, MM),
+                (500_001, 5 * MM),
+                (500_000, 5 * MM),
+                (500_000, MM),
+                (0, MM),
+            ]),
+        ];
+
+        for mut polygon in wide {
+            for _ in 0..2 {
+                let place = place_inside(&polygon).expect("there is room");
+                assert!(polygon.surrounds(place), "{place:?}");
+                polygon.points.reverse();
+            }
+        }
+
+        // One unit thick everywhere.
+        let strip = polygon(&[(0, 0), (1000, 0), (1000, 1), (0, 1)]);
+        let rows = (1..100).step_by(2).flat_map(|y| [(100, y), (1, y), (1, y + 1), (100, y + 1)]);
+        let comb: Vec<_> = [(0, 0), (100, 0)].into_iter().chain(rows).chain([(0, 100)]).collect();
+        assert_eq!([place_inside(&strip), place_inside(&polygon(&comb))], [None; 2]);
+    }
+}

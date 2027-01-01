@@ -334,4 +334,204 @@ mod tests {
             }
         }
     }
+
+    /// A long strip with shallow dents, from OrcaSlicer's test_arachne_walls.cpp as the two tests that follow.
+    /// Simplifying its sides finds lines that are almost parallel and cross metres away.
+    const STRIP: [(i64, i64); 112] = [
+        (7087503, -23391709),
+        (7087132, -20561941),
+        (7086747, -20553248),
+        (7073628, -20405423),
+        (7073626, -20392159),
+        (7086708, -20244320),
+        (7087091, -20235627),
+        (7086662, -16961945),
+        (7086277, -16953252),
+        (7073158, -16805426),
+        (7073156, -16792162),
+        (7086238, -16644323),
+        (7086621, -16635629),
+        (7086192, -13361943),
+        (7085807, -13353250),
+        (7072688, -13205426),
+        (7072686, -13192162),
+        (7085768, -13044324),
+        (7086151, -13035631),
+        (7085722, -9761944),
+        (7085337, -9753253),
+        (7072218, -9605425),
+        (7072216, -9592161),
+        (7085298, -9444322),
+        (7085681, -9435629),
+        (7085253, -6161945),
+        (7084868, -6153252),
+        (7071749, -6005424),
+        (7071747, -5992161),
+        (7084828, -5844323),
+        (7085211, -5835630),
+        (7084783, -2561944),
+        (7084398, -2553251),
+        (7071279, -2405423),
+        (7071277, -2392160),
+        (7084358, -2244322),
+        (7084741, -2235629),
+        (7084313, 1038057),
+        (7083928, 1046751),
+        (7070809, 1194575),
+        (7070807, 1207839),
+        (7083888, 1355677),
+        (7084271, 1364370),
+        (7083843, 4638057),
+        (7083458, 4646751),
+        (7070339, 4794575),
+        (7070337, 4807839),
+        (7083418, 4955677),
+        (7083801, 4964370),
+        (7083372, 8238057),
+        (7082987, 8246750),
+        (7069868, 8394573),
+        (7069866, 8407837),
+        (7082948, 8555676),
+        (7083331, 8564369),
+        (7082902, 11838056),
+        (7082517, 11846749),
+        (7069398, 11994573),
+        (7069396, 12007837),
+        (7082478, 12155676),
+        (7082861, 12164370),
+        (7082432, 15438057),
+        (7082047, 15446750),
+        (7068928, 15594573),
+        (7068926, 15607837),
+        (7082008, 15755676),
+        (7082391, 15764369),
+        (7081962, 19038059),
+        (7081577, 19046752),
+        (7068458, 19194574),
+        (7068456, 19207839),
+        (7081538, 19355678),
+        (7081921, 19364372),
+        (7081495, 22594134),
+        (6593891, 22594071),
+        (6594318, 19358230),
+        (6581172, 19201141),
+        (6594355, 19044073),
+        (6594788, 15758227),
+        (6581642, 15601139),
+        (6594825, 15444071),
+        (6595258, 12158228),
+        (6582111, 12001139),
+        (6595295, 11844070),
+        (6595728, 8558227),
+        (6582582, 8401139),
+        (6595765, 8244072),
+        (6596197, 4958229),
+        (6583052, 4801135),
+        (6596236, 4644072),
+        (6596667, 1358228),
+        (6583522, 1201135),
+        (6596706, 1044072),
+        (6597137, -2241771),
+        (6583992, -2398865),
+        (6597176, -2555929),
+        (6597607, -5841771),
+        (6584462, -5998865),
+        (6597646, -6155929),
+        (6598078, -9441771),
+        (6584931, -9598860),
+        (6598115, -9755930),
+        (6598548, -13041773),
+        (6585402, -13198861),
+        (6598585, -13355929),
+        (6599018, -16641771),
+        (6585871, -16798860),
+        (6599055, -16955931),
+        (6599488, -20241769),
+        (6586342, -20398858),
+        (6599525, -20555927),
+        (6599898, -23391773),
+    ];
+
+    const SPACING_OF_ROUNDED_SIDES: f64 = 1.0 - 0.25 * PI;
+
+    /// In units, for layers of 0.2 mm.
+    fn spacing(width: f64) -> i64 {
+        ((width - 0.2 * SPACING_OF_ROUNDED_SIDES) * 1e6) as i64
+    }
+
+    fn usual_widths() -> Widths {
+        Widths {
+            scale: Scale::STANDARD,
+            nozzle_diameter: 0.4,
+            layer_height: 0.2,
+            is_first_layer: false,
+            is_outside: false,
+        }
+    }
+
+    #[test]
+    fn lines_stay_inside_a_strip_that_is_almost_straight() {
+        let outline = Polygon::new(STRIP.map(|(x, y)| Point::new(x, y)).to_vec());
+        let bounds = |points: &[Point]| {
+            let range =
+                |of: fn(&Point) -> i64| (points.iter().map(of).min().unwrap(), points.iter().map(of).max().unwrap());
+            [range(|point| point.x), range(|point| point.y)]
+        };
+        let [(left, right), (front, back)] = bounds(&outline.points);
+        let spacing = spacing(0.4);
+        let count = (right - left).max(back - front) / spacing + 1;
+        let settings = VariableWidth::default();
+        let lines = lines_in(&[outline], (spacing, spacing), count as usize, 0, &settings, &usual_widths()).unwrap();
+
+        let points: Vec<Point> = lines.insets.iter().flatten().flat_map(Line::points).collect();
+        assert!(!points.is_empty());
+        let [(least_x, most_x), (least_y, most_y)] = bounds(&points);
+        assert!(least_x >= left - 100_000 && most_x <= right + 100_000, "{least_x} to {most_x}");
+        assert!(least_y >= front - 100_000 && most_y <= back + 100_000, "{least_y} to {most_y}");
+    }
+
+    /// Between the holes there is room for nothing but walls. Where those of two holes meet, joining them must not make
+    /// a path that runs around the holes.
+    #[test]
+    fn what_is_inside_the_lines_is_not_in_a_hole() {
+        let polygon = |points: [(f64, f64); 4]| {
+            Polygon::new(points.map(|(x, y)| Point::new((x * 1e6) as i64, (y * 1e6) as i64)).to_vec())
+        };
+        let outlines = [
+            polygon([(19.55, 0.0), (19.55, 19.5), (0.0, 19.55), (0.0, 0.0)]),
+            polygon([(10.2, 10.65), (10.15, 17.65), (17.75, 17.75), (17.7, 10.65)]),
+            polygon([(1.85, 10.15), (1.8, 17.7), (9.4, 17.7), (9.45, 10.15)]),
+            polygon([(10.15, 1.85), (10.1, 8.85), (17.75, 8.85), (17.7, 1.8)]),
+        ];
+        let spacings = (spacing(0.42), spacing(0.45));
+        let lines = lines_in(&outlines, spacings, 2, 0, &VariableWidth::default(), &usual_widths()).unwrap();
+        let inside = crabslicer_clipper::unite(&lines.inside, FillRule::EvenOdd).unwrap();
+        let is_inside =
+            |x: i64, y: i64| inside.iter().any(|region| region.contains(Point::new(x * 1_000_000, y * 1_000_000)));
+
+        assert!(is_inside(5, 5));
+        assert_eq!([(14, 14), (5, 14), (14, 5)].map(|(x, y)| is_inside(x, y)), [false; 3]);
+    }
+
+    /// Their tips are metres away, which the skeleton cannot be made of.
+    #[test]
+    fn a_sliver_without_end_gets_no_lines() {
+        for points in [
+            [(7_085_722, -9_761_944), (7_086_662, -16_961_944), (8_169_022, -8_295_690_726)],
+            [(8_805_310, -23_391_484), (8_008_853, 6_064_690_973), (8_534_015, -23_391_518)],
+        ] {
+            let sliver = Polygon::new(points.map(|(x, y)| Point::new(x, y)).to_vec());
+            let spacing = spacing(0.4);
+            let strategy = strategy((spacing, spacing), 130, 0, &VariableWidth::default(), &usual_widths());
+            let settings = Settings {
+                strategy: &strategy,
+                step_size: 800_000,
+                filter_distance: 100_000_000,
+                filter_deviation: 100_000,
+            };
+            let insets = beads::lines_of(skeleton::skeleton_of(&[sliver], &settings), &settings);
+
+            assert_eq!(insets.iter().flatten().map(|line| line.junctions.len()).sum::<usize>(), 0);
+        }
+    }
 }

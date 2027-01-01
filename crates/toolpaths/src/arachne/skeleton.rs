@@ -34,10 +34,12 @@ impl Settings<'_> {
     }
 }
 
-/// The skeleton of outlines, with how many lines lie where.
+/// The skeleton of outlines, with how many lines lie where. It is empty if their diagram cannot be made.
 pub fn skeleton_of(outlines: &[Polygon], settings: &Settings) -> Graph {
     let sides = Sides::new(outlines);
-    let diagram = diagram_of(&sides);
+    let Some(diagram) = diagram_of(&sides) else {
+        return Graph::default();
+    };
     let graph = Builder::new(&sides, &diagram, settings).build();
 
     let mut counts = Counts { graph, settings, known: 0 };

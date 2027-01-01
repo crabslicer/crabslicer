@@ -504,3 +504,24 @@ fn between_up_to(left: &Beading, ratio: f64, right: &Beading, radius: i64) -> Be
 
     beading
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// From OrcaSlicer's test_arachne_walls.cpp.
+    #[test]
+    fn the_thicker_side_may_have_fewer_lines() {
+        let beading = |thickness: i64, places: &[i64]| Beading {
+            thickness,
+            widths: vec![420_000; places.len()],
+            places: places.to_vec(),
+        };
+        let left = beading(1_000_000, &[100_000, 300_000, 500_000, 700_000]);
+        let right = beading(2_000_000, &[100_000, 300_000]);
+        // The line on the left that is next lies beyond the last on the right.
+        let (mixed, plain) = (between_up_to(&left, 0.5, &right, 600_000), between(&left, 0.5, &right));
+
+        assert_eq!((mixed.widths, mixed.places), (plain.widths, plain.places));
+    }
+}

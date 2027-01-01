@@ -61,24 +61,16 @@ pub struct Inside {
 }
 
 /// The diagram of `sides`. Where rounding has spoiled it, that of the same sides turned a little, and turned back.
-pub fn diagram_of(sides: &Sides) -> Diagram {
+/// `None` if that does not help either.
+pub fn diagram_of(sides: &Sides) -> Option<Diagram> {
     let straight = sides.all();
-    let mut diagram = diagram(&straight);
+    let diagram = diagram(&straight);
 
     if is_sound(&diagram, &straight) {
-        return diagram;
+        return Some(diagram);
     }
 
-    for angle in [PI / 6.0, PI / 5.0, PI / 7.0, PI / 11.0] {
-        let is_mended;
-        (diagram, is_mended) = turned_diagram(&straight, angle);
-
-        if is_mended {
-            break;
-        }
-    }
-
-    diagram
+    [PI / 6.0, PI / 5.0, PI / 7.0, PI / 11.0].into_iter().find_map(|angle| turned_diagram(&straight, angle))
 }
 
 fn spots(sides: &[(Point, Point)]) -> Vec<([i32; 2], [i32; 2])> {
@@ -90,13 +82,17 @@ fn diagram(sides: &[(Point, Point)]) -> Diagram {
     Diagram::new(spots(sides))
 }
 
-/// And whether nothing is wrong with it.
-fn turned_diagram(sides: &[(Point, Point)], angle: f64) -> (Diagram, bool) {
+/// `None` if anything is wrong with it.
+fn turned_diagram(sides: &[(Point, Point)], angle: f64) -> Option<Diagram> {
     let (cosine, sine) = (math::cos(angle), math::sin(angle));
     let turned: Vec<_> =
         sides.iter().map(|&(from, to)| (rotated(from, cosine, sine), rotated(to, cosine, sine))).collect();
     let mut diagram = diagram(&turned);
-    let is_sound = is_sound(&diagram, &turned);
+
+    if !is_sound(&diagram, &turned) {
+        return None;
+    }
+
     let mut known = vec![None; diagram.vertices.len()];
 
     for cell in diagram.cells.iter().filter(|cell| cell.edge != NONE && !cell.is_of_point()) {
@@ -117,7 +113,7 @@ fn turned_diagram(sides: &[(Point, Point)], angle: f64) -> (Diagram, bool) {
         };
     }
 
-    (diagram, is_sound)
+    Some(diagram)
 }
 
 /// Whether a diagram has everything that it should, and nothing crosses.

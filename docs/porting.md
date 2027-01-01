@@ -157,20 +157,23 @@ once. The port adds them one after another; the reference is built to do so for 
 |---|---|---|
 | `fff_print/test_trianglemesh.cpp`, slice behavior | `crates/slicing/tests/slice_mesh.rs` | |
 | `libslic3r/test_clipper_utils.cpp` | `crates/clipper/tests/clipper.rs` | Ordering a tree's contours by distance, `diff_expanded` and `top_level_expolygons` |
+| `libslic3r/test_arachne_walls.cpp` | `crates/toolpaths/src/arachne/mod.rs`, `beads.rs` | Those of fuzzy skin |
+| `libslic3r/test_kdtree.cpp` | `crates/geometry/src/tree.rs` | Visiting points without collecting them |
 | `libslic3r/test_clipper_offset.cpp` | `crates/clipper/tests/clipper.rs` | A different offset for each side (`variable_offset`) |
-| `libslic3r/test_stl.cpp` | `crates/mesh/tests/read.rs` | |
+| `libslic3r/test_stl.cpp`, `test_obj.cpp` | `crates/mesh/tests/read.rs` | What textures look like, which is not read |
 | `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |
-| `fff_print/test_perimeters.cpp` | `crates/toolpaths/tests/grown_tops.rs`, `crates/profiles/tests/plan.rs` | All but those of `top_surface_expansion` and of walls without tops or bottoms |
+| `fff_print/test_perimeters.cpp` | `crates/toolpaths/tests/tubes.rs`, `grown_tops.rs`, `crates/profiles/tests/plan.rs` | Those of fuzzy skin, brims that change, and walls that nothing holds going last |
+| `fff_print/test_printobject.cpp` | `crates/toolpaths/tests/infill.rs` | All but those of solid layers and bridges |
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
-| `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | Arcs, belt printers, turned axes, more than one nozzle, and height limits of each extruder |
+| `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs`, `crates/profiles/tests/plan.rs` | Arcs, belt printers, turned axes, and more than one nozzle |
+| `fff_print/test_seam_placer.cpp` | `crates/gcode/src/seams.rs` | Painted and precise seams |
 | `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
-| `fff_print/test_printgcode.cpp` of 2.4.2, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates and the list of settings |
+| `fff_print/test_printgcode.cpp` of 2.4.2, `test_gcode.cpp`, `test_skirt_brim.cpp`, `test_cooling.cpp`, `test_wipe.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates, arcs, wiping inwards, overhang fans and the list of settings |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Checking names in branches that are not taken, which only OrcaSlicer's own tools do |
 | `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs`, `planning.rs` | Those of a second filament, several nozzles and Bambu Lab's arcs |
 | `fff_print/test_gcodeprocessor.cpp` of 2.5.5 | `crates/simulation/tests/planning.rs` | All but those of Klipper's saved states and of temperatures |
 | `libslic3r/test_config.cpp` | | All: they are about the C++ interface to the settings, and files that are not read here |
 
-OrcaSlicer has no tests of the surfaces, classic walls or solid layers by themselves, so
-`crates/slicing/tests/surfaces.rs`, `crates/toolpaths/tests/walls.rs` and `crates/toolpaths/tests/infill.rs` are new. So
-is `crates/profiles/tests/plan.rs`.
+OrcaSlicer tests its surfaces, walls and solid layers only together, so most of `crates/slicing/tests/surfaces.rs`,
+`crates/toolpaths/tests/walls.rs`, `crates/toolpaths/tests/infill.rs` and `crates/profiles/tests/plan.rs` is new.

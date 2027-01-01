@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The first part is ported from OrcaSlicer 2.4.2: tests/fff_print/test_fill.cpp, and the tests of join_close_ends from 2.5.5.
+// The first part is ported from OrcaSlicer 2.5.5: tests/fff_print/test_fill.cpp.
 
 use std::f32::consts::PI;
 
@@ -12,7 +12,7 @@ use super::close_ends::join_close_ends;
 use super::line_tree::LineTree;
 use super::lines::Path;
 use super::patterns::Filling;
-use crate::{SAFETY_OFFSET, subtract};
+use crate::{Flow, SAFETY_OFFSET, subtract};
 
 const MM: f64 = 1e6;
 
@@ -295,6 +295,23 @@ fn full_lines_move_apart_to_fit() {
     // Of 0.47 mm, 21 fit in 10 mm, and a bit is left.
     assert!((spacing(true) - 10.0 / 21.0).abs() < 1e-5);
     assert_eq!(spacing(false), 0.47);
+}
+
+/// Where nothing has to move, rounding to whole units must not change how much is fed.
+#[test]
+fn lines_that_fit_keep_their_distance() {
+    let usual = f64::from(Flow::new(0.4, 0.4).unwrap().spacing());
+
+    for pattern in [Pattern::Rectilinear, Pattern::Monotonic] {
+        let filled =
+            |width: f64| Filling { pattern, ..rectilinear(usual, 1.0, 0.0) }.fill(&rectangle(20.0, width)).unwrap();
+        // Just enough for two lines, in whole units, and a little more.
+        let (narrow, wide) = (filled(((2.0 * usual * 1e6).floor() + 1.0) / 1e6), filled(0.7));
+
+        assert!(!narrow.paths.is_empty() && !wide.paths.is_empty());
+        assert_eq!(narrow.spacing, usual);
+        assert!(wide.spacing > usual);
+    }
 }
 
 #[test]

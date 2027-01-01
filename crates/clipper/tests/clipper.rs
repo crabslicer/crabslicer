@@ -366,6 +366,54 @@ fn a_misplaced_hole_may_touch_the_outline_at_every_point() {
     assert_subtracts([subject, clip], [(10000000, 22500000, 0)]);
 }
 
+#[test]
+fn regions_come_in_the_order_of_what_is_in_what() {
+    // One square with a hole that has an island, and one with two holes and without a corner.
+    let subject = [
+        polygon([(0, 0), (10, 0), (10, 10), (0, 10)]),
+        polygon([(2, 2), (2, 8), (8, 8), (8, 2)]),
+        polygon([(4, 4), (6, 4), (6, 6), (4, 6)]),
+        polygon([(20, 0), (32, 0), (32, 12), (20, 12)]),
+        polygon([(21, 1), (21, 4), (24, 4), (24, 1)]),
+        polygon([(26, 6), (26, 10), (30, 10), (30, 6)]),
+    ];
+    let clip = [polygon([(31, -1), (33, -1), (33, 1), (31, 1)])];
+    let expected = [
+        Region::new(
+            polygon([(31, 1), (32, 1), (32, 12), (20, 12), (20, 0), (31, 0)]),
+            vec![polygon([(26, 10), (30, 10), (30, 6), (26, 6)]), polygon([(21, 4), (24, 4), (24, 1), (21, 1)])],
+        ),
+        Region::new(polygon([(10, 10), (0, 10), (0, 0), (10, 0)]), vec![polygon([(2, 8), (8, 8), (8, 2), (2, 2)])]),
+        Region::new(polygon([(6, 6), (4, 6), (4, 4), (6, 4)]), Vec::new()),
+    ];
+
+    assert_eq!(clip_to_regions(Operation::Difference, &subject, &clip, FillRule::NonZero).unwrap(), expected);
+}
+
+#[test]
+fn a_contour_that_goes_back_over_its_own_sides_comes_to_an_end() {
+    let contour = polygon([
+        (3, 0),
+        (3, 5),
+        (0, 3),
+        (5, 3),
+        (0, 5),
+        (5, 3),
+        (0, 3),
+        (0, 0),
+        (0, 3),
+        (5, 3),
+        (0, 0),
+        (3, 3),
+        (2, 3),
+    ]);
+    let regions: f64 = unite([&contour], FillRule::EvenOdd).unwrap().iter().map(Region::area).sum();
+    let polygons = clip(Operation::Union, [&contour], [], FillRule::EvenOdd).unwrap();
+    let area: f64 = polygons.iter().map(Polygon::area).sum();
+
+    assert!((regions - area).abs() <= 1e-9 * area, "{regions} {area}");
+}
+
 /// "Tiled diff and intersection return the same polygons as the plain calls".
 #[test]
 fn clipping_by_piece_gives_the_same() {
