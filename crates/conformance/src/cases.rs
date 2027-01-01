@@ -58,6 +58,7 @@ pub enum Stage {
     Surfaces(SurfaceParams),
     Walls(Box<WallParams>),
     Areas(Box<Print>),
+
     /// Areas, and the lines in them.
     Fills(Box<Print>),
     Gcode(Box<(Print, GcodeParams, Vec<Part>)>),
@@ -78,6 +79,7 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         slice: SliceParams { mode, transform, ..SliceParams::default() },
         ..RegionParams::default()
     };
+
     let case = |name, mesh: TriangleMesh, transform, mode, heights: &Vec<f32>| Case {
         name,
         mesh,
@@ -85,6 +87,7 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         params: with_mode(transform, mode),
         heights: heights.clone(),
     };
+
     let region_case = |name, mesh: TriangleMesh, params, heights: &Vec<f32>| Case {
         name,
         mesh,
@@ -110,11 +113,14 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
     let thin = SurfaceParams { outer_wall_width: 0.1, inner_wall_width: 0.12, walls: 1, ..usual };
     let second_bridge = SurfaceParams { has_second_bridge_layer: true, ..usual };
     let supported = SurfaceParams { is_fully_supported: true, ..second_bridge };
+
     let grown = |distance, margin, direction, has_one_wall| {
         let lines = ExpansionLines { wall_spacing: 0.407, top_width: 0.42 };
         let expansion = TopExpansion { distance, margin, direction, has_one_wall, lines, first_layer_lines: lines };
+
         SurfaceParams { top_expansion: Some(expansion), ..second_bridge }
     };
+
     let vase = |layers| SurfaceParams { vase_bottom_layers: Some(layers), ..usual };
 
     let wall_case = |name, mesh: TriangleMesh, params, walls, heights: &Vec<f32>| Case {
@@ -124,6 +130,7 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         params,
         heights: heights.clone(),
     };
+
     let walls = wall_params();
 
     let mut cases = vec![
@@ -228,6 +235,7 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
                 (format!("{name}, several objects").leak(), Part::several(heights.len())),
             ] {
                 let gcode = Stage::Gcode(Box::new((print, gcode.clone(), parts)));
+
                 cases.push(Case {
                     name: named(name),
                     mesh: mesh.clone(),
@@ -247,14 +255,18 @@ fn prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Print)> {
     let expect = "these widths are usable";
     let walls = WallParams { variable_width, ..WallParams::usual(0.4, 0.2).expect(expect) };
     let print = |infill| Print::new(infill, walls).expect(expect);
+
     let one_wall = |infill, least_width| {
         let one_wall_on_top = Some(Length::Percent(least_width));
+
         Print::new(infill, WallParams { one_wall_on_top, ..walls }).expect(expect)
     };
 
     let usual = InfillParams::usual(0.4, 0.2);
+
     let widths =
         LineWidths { outer_wall: 0.42, inner_wall: 0.45, sparse: 0.5, solid: 0.42, top: 0.4, first_layer: Some(0.6) };
+
     let uneven = InfillParams { first_layer_height: 0.3, layer_height: 0.16, widths, ..usual };
 
     vec![
@@ -294,22 +306,29 @@ fn filled_prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Pr
     let print = |infill| Print::new(infill, walls).expect(expect);
 
     let usual = InfillParams::usual(0.4, 0.2);
+
     let widths =
         LineWidths { outer_wall: 0.42, inner_wall: 0.45, sparse: 0.5, solid: 0.42, top: 0.4, first_layer: Some(0.6) };
+
     let uneven = InfillParams { first_layer_height: 0.3, layer_height: 0.16, widths, ..usual };
+
     let sparse =
         |sparse_pattern, sparse_density, params| print(InfillParams { sparse_pattern, sparse_density, ..params });
 
     let loose = InfillParams { anchor: Length::Millimetres(0.0), longest_anchor: Length::Millimetres(0.0), ..uneven };
+
     let half_joined =
         InfillParams { anchor: Length::Millimetres(0.0), longest_anchor: Length::Millimetres(2.0), ..usual };
+
     let joined = InfillParams {
         anchor: Length::Millimetres(1000.0),
         longest_anchor: Length::Millimetres(1000.0),
         walls: 1,
         ..usual
     };
+
     let short = InfillParams { anchor: Length::Percent(50.0), longest_anchor: Length::Millimetres(5.0), ..uneven };
+
     let shells = |pattern, params| InfillParams {
         top_pattern: pattern,
         bottom_pattern: pattern,
@@ -388,8 +407,10 @@ fn filled_prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Pr
 /// Each with lines of one width, and with lines that vary.
 fn wall_params() -> Vec<(&'static str, WallParams)> {
     let even = even_wall_params();
+
     let variable = even.iter().enumerate().map(|(index, &(name, params))| {
         let name: &str = name.replace("walls", "arachne").leak();
+
         // Some with settings of their own.
         let variable_width = match index % 4 {
             0 | 2 => VariableWidth::default(),
@@ -429,6 +450,7 @@ fn even_wall_params() -> Vec<(&'static str, WallParams)> {
         overhang: Flow::bridge(0.4).expect(expect),
         solid_infill: line(0.5),
     };
+
     let wide_first = Flows { outer: line(0.6), inner: line(0.65), ..uneven };
     let uneven = WallParams { flows: uneven, first_layer_flows: wide_first, walls: 3, ..usual };
     let reversal = |threshold, is_only_inside| Some(OverhangReversal { threshold, is_only_inside });
@@ -488,8 +510,10 @@ fn even_wall_params() -> Vec<(&'static str, WallParams)> {
 /// The middles of layers: 0.2 mm, or more for a tall model, so that a case stays quick.
 fn layer_heights(mesh: &TriangleMesh, transform: &Transform) -> Vec<f32> {
     let row = transform.0[2];
+
     let heights =
         mesh.vertices.iter().map(|&[x, y, z]| row[0] * x as f64 + row[1] * y as f64 + row[2] * z as f64 + row[3]);
+
     let (low, high) = heights.fold((f64::MAX, f64::MIN), |(low, high), z| (low.min(z), high.max(z)));
     let step = ((high - low) / 300.0).max(0.2);
     let count = ((high - low) / step).ceil().max(1.0) as usize;
@@ -504,6 +528,7 @@ fn vertex_heights(mesh: &TriangleMesh) -> Vec<f32> {
     heights.dedup();
 
     let step = heights.len().div_ceil(300);
+
     heights.into_iter().step_by(step).collect()
 }
 
@@ -550,6 +575,7 @@ fn cracked(mesh: &TriangleMesh) -> TriangleMesh {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
+
         (state >> 40) as f32 / (1u64 << 24) as f32 * 0.05
     };
 

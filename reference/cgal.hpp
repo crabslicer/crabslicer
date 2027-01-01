@@ -84,6 +84,7 @@ inline Orientation orientation(const Place<double> &p, const Place<double> &q, c
     using K = Simple_cartesian<double>;
     using E = Simple_cartesian<MP_Float>;
     using Q = Simple_cartesian<Interval_nt_advanced>;
+
     return Filtered_predicate<TurnOf<MP_Float>, TurnOf<Interval_nt_advanced>, Cartesian_converter<K, E>, Cartesian_converter<K, Q>>{}(p, q, r);
 }
 

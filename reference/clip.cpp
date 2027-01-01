@@ -18,8 +18,10 @@ using namespace Slic3r;
 static double number()
 {
     double value;
+
     if (scanf("%lf", &value) != 1)
         exit(2);
+
     return value;
 }
 
@@ -27,8 +29,10 @@ static double number()
 static size_t count()
 {
     double value = number();
+
     if (!(value >= 0 && value <= 100000))
         exit(3);
+
     return size_t(value);
 }
 
@@ -36,21 +40,26 @@ static Polygons polygons()
 {
     Polygons result;
     result.resize(count());
+
     for (Polygon &polygon : result) {
         polygon.points.resize(count());
+
         for (Point &point : polygon.points) {
             point.x() = coord_t(number());
             point.y() = coord_t(number());
         }
     }
+
     return result;
 }
 
 static void print(const char *kind, const Points &points)
 {
     printf("%s", kind);
+
     for (const Point &point : points)
         printf(" %lld,%lld", (long long) point.x(), (long long) point.y());
+
     printf("\n");
 }
 
@@ -64,6 +73,7 @@ static void print(const ExPolygons &regions)
 {
     for (const ExPolygon &region : regions) {
         print("contour", region.contour.points);
+
         for (const Polygon &hole : region.holes)
             print("hole", hole.points);
     }
@@ -72,16 +82,20 @@ static void print(const ExPolygons &regions)
 static void print(const char *kind, const Clipper2Lib::Path64 &path)
 {
     printf("%s", kind);
+
     for (const Clipper2Lib::Point64 &point : path)
         printf(" %lld,%lld", (long long) point.x, (long long) point.y);
+
     printf("\n");
 }
 
 static void print(const Clipper2Lib::PolyPath64 &outline)
 {
     print("contour", outline.Polygon());
+
     for (const auto &hole : outline)
         print("hole", hole->Polygon());
+
     for (const auto &hole : outline)
         for (const auto &island : *hole)
             print(*island);
@@ -90,11 +104,14 @@ static void print(const Clipper2Lib::PolyPath64 &outline)
 static Clipper2Lib::Paths64 paths(const Polygons &polygons)
 {
     Clipper2Lib::Paths64 result;
+
     for (const Polygon &polygon : polygons) {
         result.emplace_back();
+
         for (const Point &point : polygon.points)
             result.back().emplace_back(point.x(), point.y());
     }
+
     return result;
 }
 
@@ -121,34 +138,45 @@ int main()
             // As ClipperUtils.cpp uses it, whose numbers for these are the same as Clipper2's, less one for the operation.
             Clipper2Lib::Clipper64 clipper;
             clipper.PreserveCollinear(kind == 1);
+
             if (kind == 3)
                 clipper.AddOpenSubject(paths(subject));
             else
                 clipper.AddSubject(paths(subject));
+
             clipper.AddClip(paths(clip));
             auto operation = Clipper2Lib::ClipType(int(op) + 1);
             auto filled    = Clipper2Lib::FillRule(int(rule));
             Clipper2Lib::Paths64    closed, open;
             Clipper2Lib::PolyTree64 tree;
+
             if (! (kind < 2 ? clipper.Execute(operation, filled, closed) : clipper.Execute(operation, filled, tree, open)))
                 printf("failed\n");
+
             for (const Clipper2Lib::Path64 &path : closed)
                 print("contour", path);
+
             for (const auto &outline : tree)
                 print(*outline);
+
             for (const Clipper2Lib::Path64 &path : open)
                 print("line", path);
+
             continue;
         }
 
         ExPolygons regions = union_ex(subject, rule);
+
         if (kind >= 9) {
             std::vector<double> settings(WALL_NUMBERS);
+
             for (double &value : settings)
                 value = number();
+
             // It gives up on lines without any width, and now and then it crashes: then only this case is lost.
             fflush(stdout);
             pid_t child = kind == 10 ? fork() : -1;
+
             try {
                 if (child <= 0)
                     print_walls({ regions, union_ex(clip, rule), regions }, settings, "");
@@ -156,26 +184,35 @@ int main()
                 // Not even ended the usual way, which would move on in the input for both.
                 _exit(1);
             }
+
             if (child == 0) {
                 fflush(stdout);
                 _exit(0);
             }
+
             int status = 0;
+
             if (child > 0 && (waitpid(child, &status, 0) != child || status != 0))
                 printf("failed\n");
+
             continue;
         }
+
         if (kind == 8) {
             // How far tops grow, and what else that depends on.
             double expansion[6];
+
             for (double &value : expansion)
                 value = number();
+
             print_surfaces({ regions, union_ex(clip, rule), regions },
                            { (std::abs(double(delta1)) + 1) * 1e-6, (std::abs(double(delta2)) + 1) * 1e-6, int(op),
                              corner == 2, corner > 0, -1, expansion[0], expansion[1],
                              int(expansion[2]), expansion[3] != 0, expansion[4], expansion[5] }, "");
+
             continue;
         }
+
         if (kind == 4)
             print(offset(regions, delta1, corner, limit));
         else if (kind == 5)

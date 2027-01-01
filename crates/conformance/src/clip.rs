@@ -49,6 +49,7 @@ struct Case {
     operation: usize,
     rule: usize,
     corner: usize,
+
     /// The miter limit, the arc tolerance, or how far to simplify.
     limit: f64,
     deltas: [f32; 2],
@@ -65,6 +66,7 @@ impl Random {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
+
         (self.0 >> 8) % limit
     }
 
@@ -105,12 +107,14 @@ impl Random {
 
         let line = |width| Flow::new(width, height).expect("wider than it is high");
         let overhang = if is_thread { Flow::bridge(widths[2]) } else { Flow::new(widths[2], height) };
+
         let flows = Flows {
             outer: line(widths[0]),
             inner: line(widths[1]),
             overhang: overhang.expect("wider than it is high"),
             solid_infill: line(widths[3]),
         };
+
         let first = Flows { outer: line(widths[4]), inner: line(widths[5]), ..flows };
         let nozzle_diameter = f64::from(widths[2]);
 
@@ -121,6 +125,7 @@ impl Random {
             )),
             _ => None,
         };
+
         let (threshold, one_wall_on_top) = (length(), length());
 
         WallParams {
@@ -191,6 +196,7 @@ impl Random {
         // Small grids make points and edges coincide; the largest is a kilometre.
         let grid = [6, 16, 1000, 100_000_000, 1_000_000_000_000][self.below(5) as usize];
         let (kind, corner) = (self.below(KINDS.len() as u64) as usize, self.below(3) as usize);
+
         // Thinner walls do not count as any, and thicker ones are refused.
         let grid = match kind {
             // Further out, OrcaSlicer's numbers overflow when it looks for what lies in what.
@@ -200,6 +206,7 @@ impl Random {
             10 => [2_000_000, 10_000_000, 50_000_000][self.below(3) as usize],
             _ => grid,
         };
+
         let mut delta = || (self.below(2001) as f32 / 1000.0 - 1.0) * (grid as f32 / 4.0).max(6.0);
         let deltas = [delta(), delta()];
         let size = f64::from(deltas[0].abs().max(deltas[1].abs()));
@@ -209,6 +216,7 @@ impl Random {
             (_, 1) => size * (self.below(100) + 1) as f64 / 1000.0,
             _ => 1.0 + self.below(40) as f64 / 10.0,
         };
+
         let (subject_count, clip_count) = (self.below(4) + 1, if !(4..8).contains(&kind) { self.below(4) } else { 0 });
 
         let mut walls = (kind >= 9).then(|| self.walls(grid as f64 * 1e-6));
@@ -245,6 +253,7 @@ fn encode(cases: &[Case]) -> String {
 
             for polygon in polygons {
                 let _ = write!(text, " {}", polygon.points.len());
+
                 polygon.points.iter().for_each(|point| {
                     let _ = write!(text, " {} {}", point.x, point.y);
                 });
@@ -307,6 +316,7 @@ fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     // The same layer below and above another one.
     let rule = RULES[case.rule];
     let (outer, middle) = (unite(&case.subject, rule)?, unite(&case.clip, rule)?);
+
     if let Some(params) = &case.walls {
         let layers = make_walls(&[outer.clone(), middle, outer], params, &|| false)?;
 
@@ -365,6 +375,7 @@ fn offset_regions(case: &Case) -> Result<Vec<Region>, ClipError> {
         6 => offset_twice(&regions, first, second, corner),
         _ => {
             let simplified: Result<Vec<_>, _> = regions.iter().map(|region| simplify(region, case.limit)).collect();
+
             Ok(simplified?.concat())
         }
     }
@@ -388,6 +399,7 @@ fn compare_round(reference: &Path, round: usize, kinds: &[usize]) -> Result<Tall
         .map(|_| random.case())
         .filter(|case| kinds.is_empty() || kinds.contains(&case.kind))
         .collect();
+
     tally.cases = cases.len();
 
     let job = std::env::temp_dir().join(format!("crabslicer-conformance-clip-{}-{round}", std::process::id()));
@@ -437,6 +449,7 @@ pub fn compare(reference: &Path, rounds: &str, kinds: &[&str]) -> Result<bool, F
     let kinds: Vec<usize> = kinds.iter().map(|kind| kind.parse()).collect::<Result<_, _>>()?;
     let rounds: usize = rounds.parse()?;
     let next = AtomicUsize::new(0);
+
     let work = || {
         std::iter::from_fn(|| Some(next.fetch_add(1, Ordering::Relaxed)).filter(|&round| round < rounds))
             .map(|round| compare_round(reference, round, &kinds).map_err(|failure| failure.to_string()))
@@ -445,10 +458,13 @@ pub fn compare(reference: &Path, rounds: &str, kinds: &[&str]) -> Result<bool, F
 
     // The reference runs beside each thread, and half the processors are left for other work.
     let threads = std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2));
+
     let tallies: Result<Vec<Vec<Tally>>, String> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+
         threads.into_iter().map(|thread| thread.join().unwrap_or_else(|_| Err("the port crashed".into()))).collect()
     });
+
     let tallies: Vec<Tally> = tallies?.into_iter().flatten().collect();
 
     let sum = |count: fn(&Tally) -> usize| tallies.iter().map(count).sum::<usize>();

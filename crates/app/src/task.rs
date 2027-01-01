@@ -14,6 +14,7 @@ use crate::job::{Object, Sliced, slice};
 /// Stops when it is dropped.
 pub struct Task {
     result: Receiver<Result<Sliced, String>>,
+
     /// In percent.
     done: Arc<AtomicU8>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -45,8 +46,10 @@ impl Task {
         std::thread::spawn(move || {
             let watch = |done| {
                 percent.fetch_max(to_percent(done), Ordering::Relaxed);
+
                 cancelled.load(Ordering::Relaxed)
             };
+
             let _ = sender.send(slice(&objects, &plan, now(), &watch));
             context.request_repaint();
         });
@@ -68,6 +71,7 @@ impl Task {
         let (sender, result) = channel();
         let context = context.clone();
         let done = Arc::<AtomicU8>::default();
+
         let worker = web::Worker::start(&objects, plan, done.clone(), move |answer| {
             let _ = sender.send(answer);
             context.request_repaint();
@@ -92,6 +96,7 @@ fn now() -> LocalTime {
     use chrono::{Datelike, Timelike};
 
     let now = chrono::Local::now();
+
     let [month, day, hour, minute, second] =
         [now.month(), now.day(), now.hour(), now.minute(), now.second()].map(|part| part as u8);
 
@@ -128,6 +133,7 @@ mod web {
 
     pub struct Worker {
         worker: Option<web_sys::Worker>,
+
         /// Called for as long as they are kept.
         _listeners: Option<(Closure<dyn FnMut(MessageEvent)>, Closure<dyn FnMut(Event)>)>,
     }
@@ -143,21 +149,26 @@ mod web {
             options.set_type(WorkerType::Module);
 
             let script = SCRIPT.get().map_or("", |address| address);
+
             let Ok(worker) = web_sys::Worker::new_with_options(script, &options) else {
                 answer(Err("the browser did not start the engine".into()));
+
                 return Self { worker: None, _listeners: None };
             };
 
             let answer = Rc::new(answer);
             let failed = answer.clone();
             let middle = middle_of_bed(plan);
+
             let on_message = Closure::new(move |event: MessageEvent| match event.data().as_f64() {
                 Some(percent) => done.store(percent as u8, Ordering::Relaxed),
                 None => answer(read(&event.data(), middle)),
             });
+
             let on_error = Closure::new(move |_: Event| {
                 failed(Err("the engine did not start, or ran out of memory".into()));
             });
+
             worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
             worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
@@ -215,6 +226,7 @@ mod web {
         let objects: Vec<Object> = objects.iter().map(|parts| from_parts(parts.unchecked_ref())).collect();
 
         let told = AtomicU8::new(0);
+
         let watch = |done| {
             let percent = to_percent(done);
 
@@ -226,6 +238,7 @@ mod web {
             // Stopping the worker is how it is cancelled.
             false
         };
+
         let sliced = Plan::from_settings(Settings::from_texts(&settings))
             .map_err(crate::choice::in_words)
             .and_then(|plan| slice(&objects, &plan, now(), &watch));

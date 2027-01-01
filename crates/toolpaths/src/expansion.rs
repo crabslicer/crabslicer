@@ -73,6 +73,7 @@ pub(crate) fn find_seeds(sources: &[Region], targets: &[Region], growth: &Growth
     // The marks of the targets begin at one; those of the sources come after them.
     let marked_targets =
         targets.iter().zip(1..).flat_map(|(region, mark)| region.polygons().map(move |polygon| (polygon, mark)));
+
     let first_source = targets.len() as i64 + 1;
     let mut outlines = Vec::new();
 
@@ -96,6 +97,7 @@ pub(crate) fn find_seeds(sources: &[Region], targets: &[Region], growth: &Growth
         .iter()
         .filter_map(|(path, mark)| path.first().map(|first| Spot { x: first.x, y: first.y, mark: *mark }))
         .collect();
+
     starts.sort_by_key(|start| (start.x, start.y, start.mark));
 
     let is_source = |mark: i64| mark >= first_source && mark < first_source + sources.len() as i64;
@@ -116,6 +118,7 @@ pub(crate) fn find_seeds(sources: &[Region], targets: &[Region], growth: &Growth
             let Some(source) = path.iter().find(|spot| is_source(spot.mark)) else {
                 continue;
             };
+
             let target = path.iter().find(|spot| is_target(spot.mark)).map(|spot| index(spot.mark, 1));
 
             if let Some(target) = target.or_else(|| target_at(first)) {
@@ -165,6 +168,7 @@ fn join_at_starts(mut paths: Vec<Vec<Spot<i64>>>, starts: &[Spot<i64>]) -> Vec<V
         let find = |spot: Spot<i64>| {
             let key = (spot.x, spot.y, spot.mark);
             let at = starts.partition_point(|start| (start.x, start.y, start.mark) < key);
+
             starts.get(at).is_some_and(|&start| start == spot).then_some(at)
         };
 
@@ -248,6 +252,7 @@ pub(crate) fn grow_seeds_to_regions(
 
     for group in grow_seeds(seeds, targets, growth)?.chunk_by(|a, b| (a.target, a.source) == (b.target, b.source)) {
         let Grown { source, target, .. } = group[0];
+
         let areas = match group {
             [only] => vec![Region::new(only.area.clone(), Vec::new())],
             _ => unite(group.iter().map(|grown| &grown.area), FillRule::NonZero)?,
@@ -322,10 +327,12 @@ mod tests {
 
         // Into the hole: a ring as wide as the growth along all four sides.
         let area = grown_area(outer.clone(), inner.clone());
+
         assert!((area - 36.0).abs() < 0.5, "{area}");
 
         // Outwards: the same along the sides, and a quarter of a circle at each corner.
         let area = grown_area(inner, outer);
+
         assert!((area - 40.0 - std::f64::consts::PI).abs() < 0.5, "{area}");
     }
 }

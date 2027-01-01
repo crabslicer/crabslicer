@@ -25,7 +25,9 @@ template<class Key, class Value> struct InOrderMap : std::vector<std::pair<Key, 
         for (auto &known : *this)
             if (known.first == key)
                 return known.second;
+
         this->emplace_back(key, Value());
+
         return this->back().second;
     }
 };

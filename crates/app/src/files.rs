@@ -14,6 +14,7 @@ pub type Opened = Result<(String, Vec<u8>), String>;
 pub enum Arrived {
     Model(Opened),
     Sample(Opened),
+
     /// The name of a file of profiles, and what is in it.
     Profiles(String, Result<Vec<u8>, String>),
 }
@@ -128,6 +129,7 @@ fn fetch(context: &Context, address: String, done: impl FnOnce(Result<Vec<u8>, S
                 .await
                 .map_err(|error: JsValue| error.as_string().unwrap_or_else(|| format!("{address} did not arrive"))),
         );
+
         context.request_repaint();
     });
 }
@@ -187,10 +189,12 @@ pub fn read_dropped(context: &Context, file: Arc<dyn DroppedFile + Send + Sync>,
     wasm_bindgen_futures::spawn_local(async move {
         let name = file.path().file_name().unwrap_or_default().to_string_lossy().into_owned();
         let bytes = file.bytes_async().await;
+
         let _ = sender.send(Arrived::Model(match bytes {
             Ok(bytes) => Ok((name, bytes)),
             Err(error) => Err(format!("{name} could not be read: {error}")),
         }));
+
         context.request_repaint();
     });
 }
@@ -209,6 +213,7 @@ pub fn save(name: &str, contents: &str) -> Result<bool, String> {
         link.set_href(&url);
         link.set_download(name);
         link.click();
+
         web_sys::Url::revoke_object_url(&url)
     };
 

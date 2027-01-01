@@ -55,6 +55,7 @@ pub fn cut_over_top(insets: &mut [Vec<Line>], top: &[Region], width: i64) -> Res
             for piece in pieces {
                 let junctions: Vec<Junction> =
                     piece.into_iter().map(|(point, width)| Junction { point, width, inset: line.inset }).collect();
+
                 let piece = Line { junctions, inset: line.inset, is_odd: line.is_odd, is_closed: false };
 
                 if piece.junctions.len() >= 2 && piece.length() >= width {
@@ -76,6 +77,7 @@ fn joined(mut pieces: Vec<Piece>) -> Vec<Piece> {
     let do_meet = |a: Option<&(Point, i64)>, b: Option<&(Point, i64)>| {
         a.zip(b).is_some_and(|((a, _), (b, _))| (a.x - b.x).abs() <= MARGIN && (a.y - b.y).abs() <= MARGIN)
     };
+
     let mut first = 0;
 
     while first < pieces.len() {
@@ -135,23 +137,27 @@ mod tests {
         let [piece] = &insets[0][..] else {
             panic!("one piece");
         };
+
         assert!(!piece.is_closed && kept.is_empty());
         assert!((piece.length() - 80 * MM + 10 * MM + 400_000).abs() < 10);
 
         // Away from the top, and wholly on it.
         let mut insets = [vec![ring.clone(), line(&[(41, 1), (45, 1)], false)]];
         cut_over_top(&mut insets, &[block(40, 0, 10, 10)], 400_000).unwrap();
+
         assert_eq!(insets, [vec![ring]]);
     }
 
     #[test]
     fn a_line_that_only_touches_a_top_stays_whole() {
         let mut insets = [vec![line(&[(0, 0), (20, 0)], false)]];
+
         let corner = Polygon::new(
             [(9_900_000, -100_000), (10_100_000, -100_000), (10_000_000, 100_000)]
                 .map(|(x, y)| Point::new(x, y))
                 .to_vec(),
         );
+
         let kept = cut_over_top(&mut insets, &[Region::new(corner, Vec::new())], 400_000).unwrap();
 
         assert_eq!(insets[0], [line(&[(0, 0), (20, 0)], false)]);

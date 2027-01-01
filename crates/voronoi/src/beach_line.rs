@@ -54,6 +54,7 @@ impl<T> Tree<T> {
         while self.nodes[node].left != NONE {
             node = self.nodes[node].left;
         }
+
         node
     }
 
@@ -65,23 +66,29 @@ impl<T> Tree<T> {
         if self.nodes[node].right != NONE {
             return self.lowest(self.nodes[node].right);
         }
+
         while !self.is_left(node) {
             node = self.nodes[node].parent;
         }
+
         self.nodes[node].parent
     }
 
     pub fn previous(&self, mut node: usize) -> usize {
         if self.nodes[node].left != NONE {
             node = self.nodes[node].left;
+
             while self.nodes[node].right != NONE {
                 node = self.nodes[node].right;
             }
+
             return node;
         }
+
         while self.is_left(node) {
             node = self.nodes[node].parent;
         }
+
         self.nodes[node].parent
     }
 
@@ -109,14 +116,18 @@ impl<T> Tree<T> {
             Ok(place) => place,
             Err(equal) => return equal,
         };
+
         let new = Node { item: Some(item), left: NONE, right: NONE, parent, is_black: false };
+
         let node = match self.free.pop() {
             Some(node) => {
                 self.nodes[node] = new;
+
                 node
             }
             None => {
                 self.nodes.push(new);
+
                 self.nodes.len() - 1
             }
         };
@@ -128,6 +139,7 @@ impl<T> Tree<T> {
         }
 
         self.balance(node);
+
         node
     }
 
@@ -300,6 +312,7 @@ impl<T> Tree<T> {
 
                 if parent == self.root() || !self.nodes[parent].is_black {
                     self.nodes[parent].is_black = true;
+
                     return;
                 }
 
@@ -320,6 +333,7 @@ impl<T> Tree<T> {
             let far = self.child(beside, !is_left);
             self.nodes[far].is_black = true;
             self.rotate(parent, is_left);
+
             return;
         }
     }
@@ -399,6 +413,7 @@ mod tests {
     fn numbers(count: u32) -> impl Iterator<Item = u32> {
         (1..=count).scan(1u32, |state, _| {
             *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+
             Some(*state >> 16)
         })
     }
@@ -421,6 +436,7 @@ mod tests {
 
             for (number, &place) in &expected {
                 assert_eq!((node, tree.get(node)), (place, number));
+
                 node = tree.next(node);
             }
 
@@ -428,6 +444,7 @@ mod tests {
 
             for &place in expected.values().rev() {
                 node = tree.previous(node);
+
                 assert_eq!(node, place);
             }
         }
@@ -442,6 +459,7 @@ mod tests {
 
         for number in expected {
             assert_eq!(queue.first(), Some(&number));
+
             queue.pop();
         }
 

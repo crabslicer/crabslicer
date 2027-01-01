@@ -76,11 +76,13 @@ fn prints_a_cube() {
 
     // It ends at the top, and never goes higher or below the first layer.
     let heights: Vec<f64> = moves(&gcode).filter_map(|line| word(line, 'Z')).collect();
+
     assert_eq!(heights.last(), Some(&20.0));
     assert!(heights.iter().all(|height| (0.2..=20.0).contains(height)));
 
     // Everything is on the model or its skirt.
     let places = moves(&gcode).flat_map(|line| [word(line, 'X'), word(line, 'Y')]).flatten();
+
     assert!(places.into_iter().all(|place| (-3.0..=23.0).contains(&place)));
 }
 
@@ -113,6 +115,7 @@ fn pulls_back_and_pushes_forward_as_much() {
             missing -= filament;
         } else if filament > 0.0 && !is_across {
             assert!((filament - missing).abs() < 1e-4, "{missing} mm were pulled back: {line}");
+
             missing = 0.0;
         } else if filament > 0.0 {
             assert_eq!(missing, 0.0, "prints with the filament pulled back: {line}");
@@ -124,6 +127,7 @@ fn pulls_back_and_pushes_forward_as_much() {
 fn layers_start_at_their_heights() {
     let print = InfillParams { first_layer_height: 0.3, ..InfillParams::usual(0.4, 0.2) };
     let gcode = try_print(&vec![vec![block(10)]; 4], &print, &GcodeParams::usual(0.4), &|| false).unwrap();
+
     let heights: Vec<&str> =
         gcode.layers.iter().filter_map(|layer| layer.lines().find_map(|line| line.strip_prefix(";Z:"))).collect();
 
@@ -138,6 +142,7 @@ fn skirt_is_as_high_as_set() {
         params.skirt.height = height;
         let gcode = print_cube(5, &params);
         let with_skirt = gcode.layers.iter().filter(|layer| layer.contains(";TYPE:Skirt")).count();
+
         assert_eq!(with_skirt, height as usize);
     }
 }
@@ -163,12 +168,14 @@ fn seams_of_a_cube_are_in_line() {
         .map(|layer| {
             let before = layer.split(";TYPE:Outer wall").next().unwrap();
             let travel = before.lines().rev().find(|line| word(line, 'X').is_some()).unwrap();
+
             (word(travel, 'X').unwrap(), word(travel, 'Y').unwrap())
         })
         .collect();
 
     // At one of the corners at the back.
     let (x, y) = starts[0];
+
     assert!((x < 0.3 || x > 19.7) && y > 19.7, "{starts:?}");
     assert!(starts.iter().all(|&(other_x, other_y)| (x - other_x).abs() < 0.05 && (y - other_y).abs() < 0.05));
 }
@@ -217,14 +224,18 @@ fn refuses_settings_that_make_no_sense() {
     for (number, spoil) in refused.iter().enumerate() {
         let mut params = usual.clone();
         spoil(&mut params);
+
         assert_eq!(try_print(&layers, &print, &params, &|| false), Err(GcodeError::OutOfRange), "setting {number}");
     }
 
     // As fast as the filament melts, but nobody said how fast that is.
     let mut params = usual.clone();
     params.speeds.sparse = 0.0;
+
     assert!(try_print(&layers, &print, &params, &|| false).is_ok());
+
     params.filament.max_volume = 0.0;
+
     assert_eq!(try_print(&layers, &print, &params, &|| false), Err(GcodeError::OutOfRange));
 }
 
@@ -235,10 +246,12 @@ fn stops_when_cancelled_or_given_other_layers() {
     let params = GcodeParams::usual(0.4);
 
     assert_eq!(try_print(&layers, &print, &params, &|| true), Err(GcodeError::Cancelled));
+
     let heights = heights_of(&layers);
     let custom = CustomGcode::default();
     let solid = Solid { layers: &layers, heights: &heights, copies: &[Point::default()] };
     let object = Object { solid, walls: &[], infill: &[] };
+
     assert_eq!(make_gcode(&[object], &print, &params, &custom, &|| false), Err(GcodeError::LayersDiffer));
 }
 
@@ -246,17 +259,21 @@ fn stops_when_cancelled_or_given_other_layers() {
 fn finishes_each_copy_before_the_next() {
     let (print, params) = (InfillParams::usual(0.4, 0.2), GcodeParams::usual(0.4));
     let [high, low] = [10, 4].map(|count| vec![vec![block(20)]; count]);
+
     let lines = |layers: &[Vec<Region>]| {
         let walls = make_walls(layers, &WallParams::usual(0.4, 0.2).unwrap(), &|| false).unwrap();
         let surfaces = find_surfaces(layers, &SurfaceParams::default(), &|| false).unwrap();
         let heights = heights_of(layers);
         let areas = find_fill_areas(layers, &heights, &surfaces, &walls, &print, &|| false).unwrap();
         let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
+
         (walls, infill, heights)
     };
+
     let (of_high, of_low) = (lines(&high), lines(&low));
     let at = |x: i64| Point::new(x * MM, 0);
     let (two, one) = ([at(0), at(100)], [at(50)]);
+
     let objects = [
         Object {
             solid: Solid { layers: &high, heights: &of_high.2, copies: &two },
@@ -265,7 +282,9 @@ fn finishes_each_copy_before_the_next() {
         },
         Object { solid: Solid { layers: &low, heights: &of_low.2, copies: &one }, walls: &of_low.0, infill: &of_low.1 },
     ];
+
     let gcode = make_gcode(&objects, &print, &params, &CustomGcode::default(), &|| false).unwrap();
+
     assert_eq!(gcode.layers.len(), 10);
 
     for (number, layer) in gcode.layers.iter().enumerate() {
@@ -283,20 +302,24 @@ fn finishes_each_copy_before_the_next() {
 #[test]
 fn cools_walls_that_hang_over() {
     let print = InfillParams::usual(0.4, 0.2);
+
     // Each layer hangs over by 0.1 mm, a quarter of a line, on all sides.
     let layers: Vec<_> = (0..10)
         .map(|number| {
             let (from, to) = (-number * MM / 10, 20 * MM + number * MM / 10);
             let corners = [(from, from), (to, from), (to, to), (from, to)];
+
             vec![Region::new(Polygon::new(corners.map(|(x, y)| Point::new(x, y)).to_vec()), vec![])]
         })
         .collect();
+
     let has_full_fan = |overlap: Option<f64>| {
         let mut params = GcodeParams::usual(0.4);
         params.cooling.overhang_overlap = overlap;
         params.cooling.slows_down = false;
         params.cooling.fan_max = 20.0;
         let gcode = try_print(&layers, &print, &params, &|| false).unwrap();
+
         gcode.layers[5].contains("M106 S255")
     };
 
@@ -308,11 +331,14 @@ fn cools_walls_that_hang_over() {
 #[test]
 fn islands_of_all_copies_are_one_tour() {
     let (print, params) = (InfillParams::usual(0.4, 0.2), GcodeParams::usual(0.4));
+
     let moved = |x: i64| {
         let mut region = block(10);
         region.outline.points.iter_mut().for_each(|point| point.x += x * MM);
+
         region
     };
+
     // Two copies side by side, each of two blocks far apart, so that the blocks of one lie between those of the other.
     let layers = vec![vec![moved(0), moved(100)]; 3];
     let walls = make_walls(&layers, &WallParams::usual(0.4, 0.2).unwrap(), &|| false).unwrap();
@@ -321,8 +347,10 @@ fn islands_of_all_copies_are_one_tour() {
     let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print, &|| false).unwrap();
     let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
     let copies = [Point::default(), Point::new(50 * MM, 0)];
+
     let object =
         Object { solid: Solid { layers: &layers, heights: &heights, copies: &copies }, walls: &walls, infill: &infill };
+
     let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
 
     for layer in &gcode.layers[1..] {
@@ -331,6 +359,7 @@ fn islands_of_all_copies_are_one_tour() {
         visits.dedup();
 
         let travel: i64 = visits.windows(2).map(|pair| (pair[0] - pair[1]).abs()).sum();
+
         assert_eq!((visits.len(), *visits.last().unwrap()), (4, 0), "{visits:?}");
         assert!(travel <= 5, "{visits:?}");
     }
@@ -356,6 +385,7 @@ fn the_flow_ratio_counts_once() {
         let mut params = GcodeParams::usual(0.4);
         params.filament.flow_ratio = flow_ratio;
         params.retraction.length = 0.0;
+
         moves(&print_cube(20, &params)).filter_map(|line| word(line, 'E')).filter(|&filament| filament > 0.0).sum()
     };
 
@@ -367,11 +397,14 @@ fn the_flow_ratio_counts_once() {
 fn precise_commands_have_one_digit_more() {
     let most_digits = |is_precise: bool| {
         let gcode = print_cube(5, &GcodeParams { is_precise, ..GcodeParams::usual(0.4) });
+
         ['X', 'Y', 'E'].map(|letter| {
             let digits = |line: &str| {
                 let word = line.split(' ').find_map(|word| word.strip_prefix(letter))?;
+
                 Some(word.split_once('.').map_or(0, |(_, digits)| digits.len()))
             };
+
             moves(&gcode).filter_map(digits).max().unwrap()
         })
     };
@@ -401,6 +434,7 @@ fn what_wiping_has_no_time_for_is_pulled_back_before() {
         let before = before.lines().rev().find_map(pulled).unwrap();
         let during: f64 = during.lines().filter_map(pulled).sum();
         let expected = speed * 2.0 / 100.0;
+
         assert!((during + expected).abs() < 5e-5, "{speed}: {during}, not {expected}");
         assert!((before + 0.8 - expected).abs() < 5e-5, "{speed}: {before}");
     }

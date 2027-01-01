@@ -37,10 +37,13 @@ pub use params::{
 pub enum GcodeError {
     /// `is_cancelled` said so.
     Cancelled,
+
     /// The regions, walls and infill are not of the same layers.
     LayersDiffer,
+
     /// A setting is too small or too large.
     OutOfRange,
+
     /// The settings of the lines are not usable, or the skirt could not be made.
     Toolpaths(ToolpathError),
 }

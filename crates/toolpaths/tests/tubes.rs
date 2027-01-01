@@ -97,14 +97,17 @@ fn radius_of(wall: &WallLoop) -> f64 {
 /// The walls of each of `count` layers of a round tube, as they are printed.
 fn tube_walls(thickness: f64, count: usize, params: &WallParams) -> Vec<Vec<Wall>> {
     let middle = RADIUS - thickness / 2.0;
+
     let wall = |wall: &WallLoop| {
         let side = match radius_of(wall) - middle {
             offset if offset > 0.1 => Side::Outline,
             offset if offset < -0.1 => Side::Hole,
             _ => Side::Middle,
         };
+
         Wall { side, depth: wall.depth, is_left: wall.polygon().is_counter_clockwise() }
     };
+
     let is_closed = |wall: &&WallLoop| wall.kind != LoopKind::Open;
     let layers = walls_of(&vec![round_tube(thickness); count], params);
 
@@ -142,6 +145,7 @@ fn each_side_of_a_tube_has_its_walls_in_order() {
                 for (number, layer) in layers.iter().enumerate() {
                     for side in [Side::Outline, Side::Hole] {
                         let expected = order(sequence, number == 0, found);
+
                         assert_eq!(depths(layer, side), expected, "{thickness} {sequence:?} {number} {side:?}");
                     }
                 }
@@ -234,6 +238,7 @@ fn walls_beside_a_top_are_in_order_too() {
                 WallSequence::OuterInner => outer < first_second && last_second < first_third,
                 WallSequence::InnerOuterInner => last_third < outer && outer < first_second,
             };
+
             assert!(is_in_order, "{sequence:?}: {outer}, {second:?}, {third:?}");
         }
     }
@@ -263,7 +268,9 @@ fn holes_run_against_the_outline_unless_they_touch_it() {
                     one_wall_on_top: Some(Length::Percent(300.0)),
                     ..usual
                 };
+
                 let layers = walls_of(&layers, &params);
+
                 assert_eq!(layers[2].gaps.is_empty(), near != 1.0);
 
                 for (number, layer) in layers.iter().enumerate() {
@@ -273,8 +280,10 @@ fn holes_run_against_the_outline_unless_they_touch_it() {
                             .map(|wall| wall.polygon().is_counter_clockwise())
                             .collect()
                     };
+
                     let is_left = direction == WallDirection::CounterClockwise;
                     let expected = [vec![is_left], vec![is_left != is_against]];
+
                     assert_eq!([ways(false), ways(true)], expected, "{near} {far} {walls} {number}");
                 }
             }
@@ -290,6 +299,7 @@ fn what_both_sides_share_runs_as_the_outline() {
                 for wall in tube_walls(thickness, 3, &WallParams { direction, ..params }).concat() {
                     let is_as_outline = wall.side != Side::Hole || thickness == 1.0;
                     let is_left = direction == WallDirection::CounterClockwise;
+
                     assert_eq!(wall.is_left, is_as_outline == is_left, "{thickness} {wall:?}");
                 }
             }
@@ -311,9 +321,11 @@ fn every_other_layer_can_run_the_other_way() {
                     .enumerate()
                     .map(|(number, layer)| {
                         let turns = |wall: &Wall| number % 2 == 1 && (!is_only_inside || wall.depth > 0);
+
                         layer.iter().map(|wall| Wall { is_left: wall.is_left != turns(wall), ..*wall }).collect()
                     })
                     .collect();
+
                 assert_eq!(turned, expected, "{thickness} {is_only_inside}");
             }
         }
@@ -335,6 +347,7 @@ fn beside_a_brim_the_first_layer_begins_at_the_outside() {
             }
 
             let first_sides = tube_walls(1.0, 2, &params).iter().map(|layer| layer[0].side).collect::<Vec<_>>();
+
             assert_eq!(first_sides, [Side::Outline, Side::Hole]);
         }
     }

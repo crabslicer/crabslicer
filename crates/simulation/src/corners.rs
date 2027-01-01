@@ -12,12 +12,16 @@ use crate::reader::{Axes, E};
 #[derive(Clone, Default)]
 pub(crate) struct Side {
     pub speed: f32,
+
     /// At which the printer may start or stop at once.
     pub safe_speed: f32,
+
     /// The speed of each axis.
     pub feeds: Axes,
+
     /// Where it goes, with a length of one. Where only the filament moves it is zero.
     pub direction: [f32; 3],
+
     /// The same, with the filament as a fourth way to go.
     pub wide_direction: [f32; 4],
 }
@@ -87,6 +91,7 @@ pub(crate) fn by_jerk(last: &Side, next: &Side, jerks: [f32; 4]) -> f32 {
 /// takes some acceleration, and `limits` are those of the axes.
 pub(crate) fn by_deviation(last: &Side, next: &Side, course: &Course, deviation: f32, limits: [f32; 4]) -> f32 {
     const ALMOST_ONE: f32 = 0.999_999;
+
     /// Less than 45 degrees.
     const SHALLOW: f32 = -std::f32::consts::FRAC_1_SQRT_2;
 
@@ -155,8 +160,10 @@ pub(crate) fn as_klipper(last: &Side, next: &Side, before: &Block, course: &Cour
     let direction = |side: &Side| {
         let [x, y, z, _] = side.feeds;
         let size = (x * x + y * y + z * z).sqrt();
+
         if size > 0.0 { [x / size, y / size, z / size] } else { [x, y, z] }
     };
+
     let (from, to) = (direction(last), direction(next));
     let cosine = (-from[0] * to[0] + -from[1] * to[1] + -from[2] * to[2]).clamp(-1.0, 1.0);
     let sine_of_half = (0.5 * (1.0 - cosine)).sqrt();

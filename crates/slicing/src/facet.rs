@@ -48,15 +48,18 @@ pub(crate) fn scale_vertices(mesh: &TriangleMesh, params: &SliceParams, height_c
         // OrcaSlicer divides for a single plane and multiplies for several, which can differ in the last bit.
         if height_count <= 1 {
             let divisor = mm_per_unit as f32;
+
             return mesh.vertices.iter().map(|&[x, y, z]| [x / divisor, y / divisor, z]).collect();
         }
 
         let factor = (1.0 / mm_per_unit) as f32;
+
         return mesh.vertices.iter().map(|&[x, y, z]| [x * factor, y * factor, z]).collect();
     }
 
     let factor = 1.0 / mm_per_unit;
     let [row_x, row_y, row_z] = params.transform.0;
+
     let rows = [
         row_x.map(|value| (value * factor) as f32),
         row_y.map(|value| (value * factor) as f32),
@@ -134,6 +137,7 @@ fn cut(height: f32, corners: &[[f32; 3]; 3], ids: &[u32; 3], edge_ids: &[i32; 3]
             // Taking the edge from its lower-numbered end gives both its triangles the same point.
             let (a, a_id, b, b_id) =
                 if ids[from] > ids[to] { (b, ids[to], a, ids[from]) } else { (a, ids[from], b, ids[to]) };
+
             let t = (height as f64 - b[2] as f64) / (a[2] as f64 - b[2] as f64);
 
             if t <= 0.0 {
@@ -143,6 +147,7 @@ fn cut(height: f32, corners: &[[f32; 3]; 3], ids: &[u32; 3], edge_ids: &[i32; 3]
             } else {
                 let between = |axis: usize| {
                     let (a, b) = (a[axis] as f64, b[axis] as f64);
+
                     (b + (a - b) * t + 0.5).floor() as i64
                 };
 

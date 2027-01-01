@@ -26,8 +26,10 @@ impl Print {
     /// OrcaSlicer has one set of settings, so those of surfaces and of walls follow from those of infill.
     pub fn new(infill: InfillParams, walls: WallParams) -> Result<Self, ToolpathError> {
         let widths = infill.widths;
+
         let flows = |height: f64, first: Option<f64>| -> Result<Flows, ToolpathError> {
             let line = |width: f64| Flow::new(first.unwrap_or(width) as f32, height as f32);
+
             Ok(Flows {
                 outer: line(widths.outer_wall)?,
                 inner: line(widths.inner_wall)?,
@@ -39,6 +41,7 @@ impl Print {
                 solid_infill: line(widths.solid)?,
             })
         };
+
         let vase_bottom_layers = infill.is_vase.then_some(infill.bottom_layers as usize);
 
         Ok(Self {
@@ -67,10 +70,12 @@ impl Print {
     /// With tops that grow.
     pub fn expanded(mut self, distance: f64, margin: f64, direction: ExpansionDirection) -> Self {
         let widths = self.infill.widths;
+
         let lines = |flows: Flows, first: Option<f64>| ExpansionLines {
             wall_spacing: flows.inner.spacing(),
             top_width: first.unwrap_or(widths.top) as f32,
         };
+
         self.surfaces.top_expansion = Some(TopExpansion {
             distance,
             margin,
@@ -79,6 +84,7 @@ impl Print {
             lines: lines(self.walls.flows, None),
             first_layer_lines: lines(self.walls.first_layer_flows, widths.first_layer),
         });
+
         self.walls.has_expanded_top = true;
 
         self
@@ -90,10 +96,12 @@ pub fn infill_numbers(print: &Print) -> Vec<f64> {
     let params = &print.infill;
     let widths = params.widths;
     let yes = |value: bool| f64::from(u8::from(value));
+
     let length = |length: Length| match length {
         Length::Millimetres(length) => [0.0, length],
         Length::Percent(percent) => [1.0, percent],
     };
+
     let pattern = |pattern: Pattern| match pattern {
         Pattern::Rectilinear => 0.0,
         Pattern::AlignedRectilinear => 1.0,
@@ -112,8 +120,10 @@ pub fn infill_numbers(print: &Print) -> Vec<f64> {
     numbers.extend([widths.outer_wall, widths.inner_wall, widths.solid, widths.top, widths.sparse]);
     numbers.extend([params.top_layers, params.bottom_layers].map(f64::from));
     numbers.extend([params.top_thickness, params.bottom_thickness]);
+
     numbers
         .extend([params.sparse_pattern, params.top_pattern, params.bottom_pattern, params.solid_pattern].map(pattern));
+
     numbers.extend([params.top_density, params.bottom_density, params.sparse_direction, params.solid_direction]);
     numbers.extend(length(params.anchor));
     numbers.extend(length(params.longest_anchor));
@@ -146,6 +156,7 @@ pub fn named_infill(fills: Vec<Infill>) -> impl Iterator<Item = (String, Region)
     fills.into_iter().enumerate().flat_map(|(index, fill)| {
         let [width, height, area] =
             [fill.flow.width(), fill.flow.height(), fill.flow.area() as f32].map(|number| number.to_bits());
+
         let name = format!("fill/{index}/{}/{width:x}/{height:x}/{area:x}", name(fill.kind));
 
         fill.paths.into_iter().map(move |points| (name.clone(), Region::new(Polygon { points }, Vec::new())))

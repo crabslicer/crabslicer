@@ -48,14 +48,17 @@ static unsigned bits(float value)
 {
     unsigned result;
     memcpy(&result, &value, sizeof(result));
+
     return result;
 }
 
 static void print(const char *kind, const Points &points)
 {
     printf("%s", kind);
+
     for (const Point &point : points)
         printf(" %lld,%lld", (long long) point.x(), (long long) point.y());
+
     printf("\n");
 }
 
@@ -89,6 +92,7 @@ static InfillPattern pattern(double number)
 {
     static const InfillPattern patterns[] = { ipRectilinear, ipAlignedRectilinear, ipMonotonic, ipMonotonicLine, ipGrid,
                                               ipTriangles, ipStars, ipCubic, ipCrossHatch };
+
     return patterns[int(number)];
 }
 
@@ -102,6 +106,7 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     size_t next   = WALL_NUMBERS;
     auto   number = [&] { return numbers.at(next ++); };
     auto   width  = [&](auto &option) { option = ConfigOptionFloatOrPercent(number(), false); };
+
     auto   length = [&](auto &option) {
         bool is_percent = number() != 0;
         option = ConfigOptionFloatOrPercent(number(), is_percent);
@@ -160,17 +165,22 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     const PrintRegion &print_region = *print_object.m_shared_regions->all_regions.front();
 
     double top = 0.;
+
     for (size_t i = 0; i < layers.size(); ++ i) {
         double bottom = top;
+
         top = !heights.empty() ? heights.at(2 * i + 1) :
               bottom + (i == 0 ? settings.print.initial_layer_print_height.value : object.layer_height.value);
+
         // As new_layers() does.
         Layer *layer  = new Layer(i, &print_object, top - bottom, top, 0.5 * (bottom + top));
         Layer *below  = i == 0 ? nullptr : print_object.m_layers.back();
         layer->lslices     = layers[i];
         layer->lower_layer = below;
+
         if (below)
             below->upper_layer = layer;
+
         layer->add_region(&print_region)->slices.set(layers[i], stInternal);
         print_object.m_layers.push_back(layer);
     }
@@ -184,18 +194,25 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     // What prepare_infill() does. STEPS=n does only the first n, to find the step that differs.
     int steps = getenv("STEPS") ? atoi(getenv("STEPS")) : 100;
     print_object.detect_surfaces_type();
+
     for (Layer *layer : print_object.m_layers)
         layer->get_region(0)->prepare_fill_surfaces();
+
     if (steps > 1)
         print_object.discover_vertical_shells();
+
     if (steps > 2)
         print_object.discover_horizontal_shells();
+
     if (steps > 3)
         print_object.process_external_surfaces();
+
     if (steps > 4)
         print_object.clip_fill_surfaces();
+
     if (steps > 5)
         print_object.bridge_over_infill();
+
     if (steps > 6)
         print_object.combine_infill();
 
@@ -213,6 +230,7 @@ void print_infill(const std::vector<ExPolygons> &layers, const std::vector<doubl
             char name[100];
             snprintf(name, sizeof(name), "area/%s/%x", name_of(surface.surface_type), bits(float(surface.bridge_angle)));
             print(name, surface.expolygon.contour.points);
+
             for (const Polygon &hole : surface.expolygon.holes)
                 print("hole", hole.points);
         }
@@ -222,18 +240,25 @@ void print_infill(const std::vector<ExPolygons> &layers, const std::vector<doubl
 
         layer->make_fills(nullptr);
         size_t count = 0;
+
         for (const ExtrusionEntity *fill : only.fills.entities) {
             const auto &collection = static_cast<const ExtrusionEntityCollection&>(*fill);
+
             for (const ExtrusionEntity *entity : collection.entities) {
                 const auto &path = static_cast<const ExtrusionPath&>(*entity);
                 Points      points;
+
                 for (const auto &point : path.polyline.points)
                     points.emplace_back(point.x(), point.y());
+
                 char name[100];
+
                 snprintf(name, sizeof(name), "fill/%zu/%s/%x/%x/%x", count, name_of(path.role()), bits(path.width),
                          bits(path.height), bits(float(path.mm3_per_mm)));
+
                 print(name, points);
             }
+
             ++ count;
         }
     }

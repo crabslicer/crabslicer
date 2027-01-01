@@ -13,10 +13,13 @@ use crate::{MAX_COORDINATE, SliceError, map_layers};
 pub enum SurfaceKind {
     /// Nothing lies above it, so it is seen from the top.
     Top,
+
     /// The first layer, or an overhang on a support that touches it.
     Bottom,
+
     /// Nothing lies below it, so it has to be printed in the air.
     Bridge,
+
     /// There is material both above and below.
     Internal,
 }
@@ -33,8 +36,10 @@ pub struct Surface {
 pub enum ExpansionDirection {
     #[default]
     Both,
+
     /// Into the holes that something rising from the middle of a top leaves in it.
     Inward,
+
     /// Past the outer edge, which joins tops that something rising lies between.
     Outward,
 }
@@ -44,6 +49,7 @@ pub enum ExpansionDirection {
 pub struct ExpansionLines {
     /// From the middle of one inner wall to that of the next.
     pub wall_spacing: f32,
+
     /// How wide the infill of a top is. What is narrower than two of these does not grow.
     pub top_width: f32,
 }
@@ -53,9 +59,11 @@ pub struct ExpansionLines {
 pub struct TopExpansion {
     /// How far. With zero, tops stay as they are.
     pub distance: f64,
+
     /// How far from the walls they stay, so that no mark is seen on the outside.
     pub margin: f64,
     pub direction: ExpansionDirection,
+
     /// Tops have one wall only.
     pub has_one_wall: bool,
     pub lines: ExpansionLines,
@@ -66,19 +74,26 @@ pub struct TopExpansion {
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceParams {
     pub scale: Scale,
+
     /// Parts narrower than a fifth of this are not taken as a top or a bottom.
     pub outer_wall_width: f32,
     pub inner_wall_width: f32,
+
     /// For all walls of the first layer, instead of the others.
     pub first_layer_width: Option<f32>,
+
     /// How many walls a layer has, the outer one included.
     pub walls: u32,
+
     /// Overhangs rest on a support that touches them, so that they need no bridges.
     pub is_fully_supported: bool,
+
     /// Prints the layer above a bridge as a bridge too, where it is wide enough.
     pub has_second_bridge_layer: bool,
+
     /// Vase mode: only this many layers are filled, the last of them as a top.
     pub vase_bottom_layers: Option<usize>,
+
     /// Makes tops larger. Of no use where they get no solid infill.
     pub top_expansion: Option<TopExpansion>,
 }
@@ -120,9 +135,11 @@ pub fn find_surfaces(
     let widths = [Some(params.outer_wall_width), Some(params.inner_wall_width), params.first_layer_width];
 
     let is_length = |length: f64| length >= 0.0 && params.scale.scaled(length) <= MAX_COORDINATE.into();
+
     let can_expand = params.top_expansion.is_none_or(|expansion| {
         let TopExpansion { distance, margin, lines, first_layer_lines, .. } = expansion;
         let lines = [lines, first_layer_lines].map(|lines| [lines.wall_spacing, lines.top_width]);
+
         is_length(distance) && is_length(margin) && lines.into_iter().flatten().all(is_usable)
     });
 
@@ -184,6 +201,7 @@ fn split_layer(
     let overhang = if params.is_fully_supported { SurfaceKind::Bottom } else { SurfaceKind::Bridge };
 
     let near = params.scale.scaled(NEAR) as i64;
+
     let by_piece =
         |operation, subject: &[Region], clip: &[Polygon], growth| clip_by_piece(operation, subject, clip, growth, near);
 
@@ -191,6 +209,7 @@ fn split_layer(
         Some(other) => {
             let other: Vec<Polygon> = other.iter().flat_map(Region::polygons).cloned().collect();
             let open = by_piece(Operation::Difference, regions, &other, SAFETY_OFFSET)?;
+
             Ok(with_kind(kind, offset_twice(&open, -narrow, narrow, corner)?))
         }
         None => Ok(all_of(without_other, regions)),
@@ -243,17 +262,21 @@ fn expand_top(
 ) -> Result<Vec<Surface>, ClipError> {
     let corner = Corner::default();
     let scale = params.scale;
+
     let clip = |operation, subject: &[Region], other: &[Region]| {
         let polygons = other.iter().flat_map(Region::polygons);
+
         clip_to_regions(operation, subject.iter().flat_map(Region::polygons), polygons, FillRule::NonZero)
     };
 
     let top = unite(&all_polygons(top), FillRule::NonZero)?;
     let walls = if expansion.has_one_wall { params.walls.min(1) } else { params.walls };
+
     let walls_width = match walls {
         0 => 0.0,
         _ => outer_width as f64 + whole_units(scale, lines.wall_spacing) as f64 * f64::from(walls - 1),
     };
+
     let margin = scale.scaled(expansion.margin);
     let least = whole_units(scale, lines.top_width) as f32;
     let mut all = top.clone();
@@ -274,6 +297,7 @@ fn expand_top(
 
         if expansion.direction != ExpansionDirection::Both {
             let filled = unite(near.iter().map(|region| &region.outline), FillRule::NonZero)?;
+
             grown = if expansion.direction == ExpansionDirection::Inward {
                 clip(Operation::Intersection, &grown, &filled)?
             } else {
@@ -341,9 +365,11 @@ fn add_second_bridge(
     let corner = Corner::default();
     let inner_walls = i64::from(params.walls.saturating_sub(1));
     let inner_width = whole_units(params.scale, params.inner_wall_width);
+
     // The walls over a bridge are printed as walls, so only what is wider than those counts.
     let walls =
         whole_units(params.scale, params.outer_wall_width).saturating_add(inner_width.saturating_mul(inner_walls));
+
     let walls = walls as f32;
 
     let of_top = |surface: &&Surface| surface.kind == SurfaceKind::Top;

@@ -53,6 +53,7 @@ pub fn order_with_least_travel(
 pub fn order_round_trip(places: &[Point], end: Point, scale: Scale) -> Vec<usize> {
     /// So many places are put in the best order of all.
     const MOST_IN_BEST_ORDER: usize = 10;
+
     /// Each way of shortening makes room for the others.
     const ROUNDS: usize = 3;
 
@@ -112,6 +113,7 @@ struct Grid<'a> {
     min: Place,
     cell: f64,
     size: [i64; 2],
+
     /// The places of each cell, row after row.
     cells: Vec<Vec<usize>>,
 }
@@ -147,6 +149,7 @@ impl<'a> Grid<'a> {
     fn cell_of(&self, place: Place) -> [i64; 2] {
         [0, 1].map(|axis| {
             let cell = ((place[axis] - self.min[axis]) / self.cell).floor();
+
             cell.clamp(0.0, (self.size[axis] - 1) as f64) as i64
         })
     }
@@ -226,8 +229,10 @@ impl Row<'_> {
         std::iter::from_fn(|| {
             let is_entry = |end: usize| {
                 let item = end / 2;
+
                 !is_taken[item] && (end.is_multiple_of(2) || self.is_reversible[item])
             };
+
             let end = *grid.closest(here, 1, is_entry).first()?;
             is_taken[end / 2] = true;
             here = self.ends[end ^ 1];
@@ -239,9 +244,11 @@ impl Row<'_> {
 
     fn travel(&self, order: &[(usize, bool)]) -> f64 {
         let mut here = self.start;
+
         let lengths = order.iter().map(|&(item, is_reversed)| {
             let entry = 2 * item + usize::from(is_reversed);
             let from = std::mem::replace(&mut here, self.ends[entry ^ 1]);
+
             distance(self.ends[entry], from)
         });
 
@@ -258,15 +265,20 @@ const FRONT: usize = usize::MAX;
 struct Search<'a> {
     row: &'a Row<'a>,
     order: Vec<usize>,
+
     /// Where in the order each item is.
     position: Vec<usize>,
+
     /// For each item, 1 if it is printed from its last point to its first.
     turned: Vec<usize>,
+
     /// How many items before each position may not be turned.
     fixed_before: Vec<usize>,
+
     /// The ends closest to each end, and to the start.
     close: Vec<Vec<usize>>,
     close_to_start: Vec<usize>,
+
     /// The items to look at.
     queue: VecDeque<usize>,
     is_queued: Vec<bool>,
@@ -320,6 +332,7 @@ impl<'a> Search<'a> {
             let Some(item) = self.queue.pop_front() else {
                 break;
             };
+
             self.is_queued[item] = false;
 
             if self.improve_at(self.position[item]) {
@@ -433,6 +446,7 @@ impl<'a> Search<'a> {
         let gain = self.gain_without(from, to);
         let now = distance_to(before, after);
         let cost = distance(before, entry) + distance_to(exit, after) - now;
+
         let cost_turned =
             if self.may_turn(from, to) { distance(before, exit) + distance_to(entry, after) - now } else { f64::MAX };
 
@@ -634,6 +648,7 @@ fn shortest_round_trip(places: &[Point]) -> Vec<usize> {
         .take(count)
         .map(|trip| trip % count + 1)
         .collect();
+
     order.push(0);
     order.reverse();
 
@@ -696,9 +711,11 @@ fn move_parts(trip: &mut Vec<usize>, places: &[Point], least_gain: f64) -> bool 
     let places: Vec<Place> = places.iter().copied().map(place).collect();
     let grid = Grid::new(&places);
     let mut position = vec![0; count];
+
     let update = |trip: &[usize], position: &mut [usize]| {
         trip.iter().enumerate().for_each(|(at, &item)| position[item] = at);
     };
+
     update(trip, &mut position);
 
     let mut has_changed = false;
@@ -708,8 +725,10 @@ fn move_parts(trip: &mut Vec<usize>, places: &[Point], least_gain: f64) -> bool 
         for length in 1..=MOST {
             for from in 1..=count - length {
                 let to = from + length - 1;
+
                 let between =
                     |trip: &[usize], a: usize, b: usize| distance(places[trip[a % count]], places[trip[b % count]]);
+
                 let gain = between(trip, from - 1, from) + between(trip, to, to + 1) - between(trip, from - 1, to + 1);
 
                 if gain <= least_gain {
@@ -787,6 +806,7 @@ fn remove_first_crossing(trip: &mut [usize], places: &[Point]) -> bool {
     let crossing = (0..count).find_map(|from| {
         // The last line and the first share a place.
         let mut others = from + 2..count - usize::from(from == 0);
+
         others.find(|&to| do_cross(line(from), line(to))).map(|to| (from, to))
     });
 
@@ -811,6 +831,7 @@ fn do_cross((a, b): (Point, Point), (c, d): (Point, Point)) -> bool {
     let side = |from: Point, to: Point, place: Point| {
         let side = i128::from(to.x - from.x) * i128::from(place.y - from.y)
             - i128::from(to.y - from.y) * i128::from(place.x - from.x);
+
         side.signum()
     };
 
@@ -835,6 +856,7 @@ mod tests {
     fn lines_that_only_share_an_end_do_not_cross() {
         let cross = |places: [(i64, i64); 4]| {
             let [a, b, c, d] = places.map(|(x, y)| Point::new(x, y));
+
             do_cross((a, b), (c, d))
         };
 
@@ -851,8 +873,10 @@ mod tests {
     /// The same numbers each time, but without a pattern.
     fn scattered(count: usize) -> Vec<Point> {
         let mut seed = 7_u64;
+
         let mut next = || {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+
             (seed >> 33) as i64 % 200
         };
 
@@ -883,6 +907,7 @@ mod tests {
 
                 let mut numbers: Vec<_> = order.iter().map(|item| item.0).collect();
                 numbers.sort_unstable();
+
                 assert_eq!(numbers, (0..count).collect::<Vec<_>>());
                 assert!(order.iter().all(|&(item, is_reversed)| !is_reversed || is_reversible(item)));
                 assert!(travel(&items, &order, start) <= travel(&items, &first, start));
@@ -906,8 +931,10 @@ mod tests {
             let ways = left.iter().enumerate().flat_map(|(index, &item)| {
                 let (first, end) = (place(items[item].0), place(items[item].1));
                 let back = is_reversible.then_some((distance(end, last), index, first));
+
                 [Some((distance(first, last), index, end)), back].into_iter().flatten()
             });
+
             let (step, index, end) = ways.min_by(|a, b| a.0.total_cmp(&b.0)).expect("some are left");
             left.remove(index);
             length += step;
@@ -928,12 +955,15 @@ mod tests {
                 let (first, end) = items[item];
                 let rest = |last| go_on(items, left & !(1 << item), last, is_reversible);
                 let ahead = distance(first, last) + rest(end);
+
                 if is_reversible { ahead.min(distance(end, last) + rest(first)) } else { ahead }
             });
+
             each.fold(f64::MAX, f64::min)
         }
 
         let items: Vec<_> = items.iter().map(|&(first, end)| (place(first), place(end))).collect();
+
         go_on(&items, (1 << items.len()) - 1, place(start), is_reversible)
     }
 
@@ -953,6 +983,7 @@ mod tests {
 
                     assert!(order <= first + 100.0, "{count} {seed}");
                     assert!(order <= nearest_travel(&items, is_reversible, start) + 100.0, "{count} {seed}");
+
                     before += first;
                     after += order;
                 }
@@ -972,10 +1003,12 @@ mod tests {
                     let items = lines(seed, count);
                     let least = shortest_travel(&items, is_reversible, start);
                     let order = order_with_least_travel(&items, start, |_| is_reversible, Scale::STANDARD);
+
                     assert!(travel(&items, &order, start) <= least + 100.0, "{count} {seed}");
 
                     // Without the search, up to four.
                     let first = order_with_directions(&items, start, |_| is_reversible);
+
                     assert!(count > 4 || travel(&items, &first, start) <= least + 100.0, "{count} {seed}");
                 }
             }
@@ -986,8 +1019,10 @@ mod tests {
     fn the_nearest_line_need_not_be_the_first() {
         let line = |a: (i64, i64), b: (i64, i64)| {
             let [a, b] = [a, b].map(|(x, y)| Point::new(x * 100_000, y * 100_000));
+
             (a, b)
         };
+
         // It leads away from the others.
         let items = [line((-9, 0), (-100, 0)), line((10, 0), (20, 0)), line((30, 10), (40, 10))];
         let start = Point::new(0, 0);

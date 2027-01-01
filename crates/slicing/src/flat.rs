@@ -9,6 +9,7 @@ use crate::SliceParams;
 
 struct Plane {
     origin: [f64; 3],
+
     /// Of length one. `None` for a triangle without an area.
     normal: Option<[f64; 3]>,
 }
@@ -35,11 +36,13 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// point where it crosses such an edge.
 pub(crate) fn flat_edges(mesh: &TriangleMesh, edge_ids: &[[i32; 3]], params: &SliceParams) -> Vec<bool> {
     let rows = params.transform.0;
+
     let vertices: Vec<[f64; 3]> = mesh
         .vertices
         .iter()
         .map(|vertex| {
             let [x, y, z] = vertex.map(f64::from);
+
             rows.map(|row| row[0] * x + row[1] * y + row[2] * z + row[3])
         })
         .collect();

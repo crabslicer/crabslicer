@@ -18,18 +18,25 @@ const MOST_EXTRUDERS: usize = 256;
 pub struct PrintFacts {
     /// Of the first model, such as that of its file without the ending.
     pub name: String,
+
     /// How many models are printed, with every copy.
     pub count: usize,
+
     /// The top of each layer, as it is printed.
     pub layer_tops: Vec<f64>,
+
     /// Of the highest model.
     pub height: f64,
+
     /// The hull around all that the first layer has, also the skirt.
     pub first_layer_outline: Vec<[f64; 2]>,
+
     /// The middle of the first layer of the models themselves.
     pub center: [f64; 2],
+
     /// In mm².
     pub first_layer_area: f64,
+
     /// When this is, for the comments of some printers.
     pub time: LocalTime,
 }
@@ -43,6 +50,7 @@ impl PrintFacts {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LocalTime {
     pub year: u16,
+
     /// From one to twelve.
     pub month: u8,
     pub day: u8,
@@ -103,11 +111,13 @@ impl Settings {
     fn outer_wall_volume(&self) -> f64 {
         let most = self.number("filament_max_volumetric_speed", 0) as f32;
         let diameter = self.number("filament_diameter", 0);
+
         let width = |key: &str| match self.item(key, 0) {
             Some(Item::Percent(percent)) => diameter * percent / 100.0,
             Some(Item::Number(width)) => *width,
             _ => 0.0,
         };
+
         let mut own = width("outer_wall_line_width") as f32;
 
         if own == 0.0 {
@@ -287,8 +297,10 @@ impl Placeholders {
         // As nozzles are called, whatever they really measure.
         let called = |diameter: f64| {
             let sizes = [0.2, 0.4, 0.6, 0.8_f64].into_iter();
+
             sizes.min_by(|a, b| (a - diameter).abs().total_cmp(&(b - diameter).abs())).unwrap_or(diameter)
         };
+
         let diameters: Vec<f64> = self.settings.numbers("nozzle_diameter").into_iter().map(called).collect();
         self.set("nozzle_diameter_at_nozzle_id", &diameters[..]);
         // Of the nozzles in use.
@@ -301,8 +313,10 @@ impl Placeholders {
         let speeds = settings.numbers("filament_flush_volumetric_speed").into_iter().enumerate();
         let speeds = speeds.map(|(index, own)| or(own, settings.number("filament_max_volumetric_speed", index)));
         let degrees = settings.numbers("filament_flush_temp").into_iter().enumerate();
+
         let degrees =
             degrees.map(|(index, own)| or(own, settings.number("nozzle_temperature_range_high", index)) as i32);
+
         let exhaust = settings.whole_numbers("during_print_exhaust_fan_speed").into_iter();
         let exhaust: Vec<i32> = exhaust.map(|percent| (f64::from(percent) / 100.0 * 255.0) as i32).collect();
 

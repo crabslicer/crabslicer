@@ -82,8 +82,10 @@ impl Line {
                 // A short piece before a long one goes, and the pieces beside it are made longer.
                 let is_far = |a: Point, b: Point| {
                     let between = minus(a, b);
+
                     between.x.abs().max(between.y.abs()) > limits.shortest || squared(between) > limits.shortest
                 };
+
                 let corner = crossing(before.point, previous.point, current.point, next.point).filter(|&corner| {
                     closest_on_endless(corner, previous.point, current.point).1 <= limits.deviation as f64
                         && !is_far(corner, previous.point)
@@ -172,14 +174,17 @@ pub fn stitch(pieces: &[Line], most: i64, hundredth: i64) -> Vec<Line> {
     }
 
     open.extend(closed);
+
     open
 }
 
 struct Stitcher<'a> {
     pieces: &'a [Line],
+
     /// The ends of the pieces, and whether each is the first.
     grid: Grid<(usize, bool)>,
     most: i64,
+
     /// Ends closer together than this are the same.
     snap: i64,
     is_used: Vec<bool>,
@@ -203,6 +208,7 @@ impl Stitcher<'_> {
                     if is_reversed {
                         line.junctions.reverse();
                     }
+
                     return (line, true);
                 };
 
@@ -217,6 +223,7 @@ impl Stitcher<'_> {
                 let is_same = distance(end, junctions[0].point) < self.snap;
                 let old_count = line.junctions.len();
                 line.junctions.extend(&junctions[usize::from(is_same)..]);
+
                 length += line.junctions[old_count - 1..]
                     .windows(2)
                     .map(|pair| distance(pair[0].point, pair[1].point))
@@ -303,11 +310,13 @@ fn is_shorter(line: &Line, than: i64) -> bool {
     let Some(mut last) = line.junctions.last() else {
         return true;
     };
+
     let mut length = 0;
 
     line.junctions.iter().all(|junction| {
         length += distance(last.point, junction.point);
         last = junction;
+
         length < than
     })
 }

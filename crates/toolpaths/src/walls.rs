@@ -38,6 +38,7 @@ const MAX_LENGTH: f64 = 1e12;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Length {
     Millimetres(f64),
+
     /// Of the width of the wall it is about.
     Percent(f64),
 }
@@ -62,6 +63,7 @@ impl Length {
 pub struct Flows {
     pub outer: Flow,
     pub inner: Flow,
+
     /// Where nothing is under a wall.
     pub overhang: Flow,
     pub solid_infill: Flow,
@@ -83,8 +85,10 @@ pub enum WallSequence {
     /// From the inside out, for clean overhangs.
     #[default]
     InnerOuter,
+
     /// From the outside in, for exact sizes.
     OuterInner,
+
     /// The third wall and on, then the outer one, then the second. The first layer goes from the inside out.
     InnerOuterInner,
 }
@@ -102,6 +106,7 @@ pub enum WallDirection {
 pub struct OverhangReversal {
     /// How far beyond the layer below a wall must reach. With zero, every wall is turned.
     pub threshold: Length,
+
     /// Leaves the outer walls as they are.
     pub is_only_inside: bool,
 }
@@ -113,41 +118,57 @@ pub struct WallParams {
     pub flows: Flows,
     pub first_layer_flows: Flows,
     pub nozzle_diameter: f64,
+
     /// How many walls a layer has, the outer one included.
     pub walls: u32,
     pub sequence: WallSequence,
     pub direction: WallDirection,
+
     /// Lays the second wall a little further in, so that it does not push the outer one. Only from the inside out.
     pub is_outer_wall_precise: bool,
+
     /// Prints what hangs over by more than half the nozzle as [`WallKind::Overhang`].
     pub finds_overhangs: bool,
     pub overhang_reversal: Option<OverhangReversal>,
+
     /// One more wall in every other layer, which locks it to the infill.
     pub has_alternate_extra_wall: bool,
     pub has_one_wall_on_first_layer: bool,
+
     /// One wall only around parts seen from the top that are at least this wide.
     pub one_wall_on_top: Option<Length>,
+
     /// The infill of tops grows, by [`SurfaceParams::top_expansion`](crabslicer_slicing::SurfaceParams). It then takes
     /// the place of the walls that `one_wall_on_top` leaves out, and the others stay where they would be without it.
     pub has_expanded_top: bool,
+
     /// Finds the gaps between walls that are too narrow for another.
     pub finds_gaps: bool,
+
     /// The width of a line of sparse infill, which keeps the infill of a top inside its wall.
     pub infill_width: f64,
+
     /// How much of the inside is filled, in percent.
     pub infill_density: f64,
+
     /// How far infill reaches into the walls, in percent of a line's width.
     pub infill_overlap: f64,
+
     /// The same for the first and the last layer, and tops.
     pub top_bottom_infill_overlap: f64,
+
     /// Details smaller than this are left out.
     pub resolution: f64,
+
     /// Keeps smaller details in walls, so that arcs can be found in them later.
     pub keeps_arcs: bool,
+
     /// Prints the first layer from the outside in, as is best beside a brim.
     pub starts_outside_on_first_layer: bool,
+
     /// Makes lines wider and narrower where that fills thin parts better. `None` is all of one width.
     pub variable_width: Option<VariableWidth>,
+
     /// Vase mode: above this many layers only the largest island is kept.
     pub vase_bottom_layers: Option<usize>,
 }
@@ -222,9 +243,11 @@ impl WallParams {
     /// What of a layer is wide enough to be printed. The rest holds nothing up.
     fn printable(&self, regions: &[Region]) -> Result<Vec<Region>, ClipError> {
         let least = self.nozzle_diameter / LEAST_CLASSIC_WALL;
+
         let least = match &self.variable_width {
             Some(settings) => {
                 let least_feature = f64::from((settings.least_feature * 0.01 * self.nozzle_diameter) as f32);
+
                 // The bottom of a vase has the one kind of wall, and its side the other.
                 if self.vase_bottom_layers.is_some() { least.min(least_feature) } else { least_feature }
             }
@@ -236,6 +259,7 @@ impl WallParams {
         }
 
         let half = self.scale.scaled(least / 2.0) as f32;
+
         offset_twice(regions, -half, half, Corner::default())
     }
 
@@ -249,6 +273,7 @@ pub enum WallKind {
     /// Seen from outside.
     Outer,
     Inner,
+
     /// Nothing is under it.
     Overhang,
 }
@@ -257,6 +282,7 @@ pub enum WallKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WallPath {
     pub kind: WallKind,
+
     /// From end to end; in a loop of one path the first point is also the last.
     pub points: Vec<Point>,
     pub flow: Flow,
@@ -265,9 +291,11 @@ pub struct WallPath {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopKind {
     Outline,
+
     /// An outline with no other outline inside it.
     InnermostOutline,
     Hole,
+
     /// It does not end where it starts, as in a part too thin for two walls.
     Open,
 }
@@ -276,6 +304,7 @@ pub enum LoopKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WallLoop {
     pub kind: LoopKind,
+
     /// How many walls are outside this one.
     pub depth: usize,
     pub paths: Vec<WallPath>,
@@ -302,10 +331,13 @@ impl WallLoop {
 pub struct LayerWalls {
     /// The walls of each island, in the order they are printed.
     pub islands: Vec<Vec<WallLoop>>,
+
     /// What is left inside, reaching a little into the walls.
     pub infill: Vec<Region>,
+
     /// The same, but not reaching into them.
     pub infill_without_overlap: Vec<Region>,
+
     /// Between walls, too narrow for another. They are parts of no infill unless infill happens to reach them.
     pub gaps: Vec<Region>,
 }
@@ -349,9 +381,11 @@ pub fn make_walls(
 pub(crate) struct Ring {
     pub polygon: Polygon,
     is_outline: bool,
+
     /// Printed with a narrower line.
     is_narrow: bool,
     depth: usize,
+
     /// How much room there is between an outer wall around a hole and the one outside it. More than that of other
     /// walls, until it is known.
     room: Room,
@@ -362,6 +396,7 @@ pub(crate) struct Ring {
 enum Room {
     /// Not even for a line in a gap.
     Nothing,
+
     /// Not for another wall.
     Gap,
     #[default]
@@ -389,6 +424,7 @@ pub(crate) struct Layer<'a> {
     pub flows: Flows,
     narrow: Flow,
     pub sizes: Sizes,
+
     /// What walls can rest on: the layer below, grown by half the nozzle.
     pub support: Vec<Polygon>,
 }
@@ -402,6 +438,7 @@ impl<'a> Layer<'a> {
     ) -> Result<Self, ToolpathError> {
         let flows = if index == 0 { params.first_layer_flows } else { params.flows };
         let scale = params.scale;
+
         let sizes = Sizes {
             outer_width: flows.outer.scaled_width(scale),
             outer_spacing: flows.outer.scaled_spacing(scale),
@@ -415,6 +452,7 @@ impl<'a> Layer<'a> {
         let support = match near.below {
             Some(below) if params.finds_overhangs => {
                 let half_nozzle = (0.5 * f64::from(params.nozzle_diameter as f32)) as f32;
+
                 offset(below, scale.scaled(half_nozzle.into()) as f32, Corner::default())?
             }
             _ => Vec::new(),
@@ -437,6 +475,7 @@ impl<'a> Layer<'a> {
         let centers = regions.iter().map(|region| {
             let Bounds { min, max } = Bounds::of_polygons([&region.outline]).unwrap_or_default();
             let center = Point::new((min.x + max.x) / 2, (min.y + max.y) / 2);
+
             (center, center)
         });
 
@@ -503,6 +542,7 @@ impl<'a> Layer<'a> {
             let inside = if depth == 0 {
                 let (wide, small) = self.outer_walls(&left)?;
                 narrow = small;
+
                 wide
             } else {
                 let distance = if depth == 1 { self.first_distance() } else { sizes.inner_spacing } as f64;
@@ -535,6 +575,7 @@ impl<'a> Layer<'a> {
                     for (index, polygon) in region.polygons().enumerate() {
                         let is_outline = index == 0;
                         let polygon = polygon.clone();
+
                         ring[usize::from(!is_outline)].push(Ring {
                             polygon,
                             is_outline,
@@ -603,6 +644,7 @@ impl<'a> Layer<'a> {
             let half = (self.narrowest_gap() / 2.0) as f32;
             let widest = 2.0 * inner_spacing;
             let wide_enough = offset_twice(&gaps, -half, half, corner)?;
+
             let too_wide = offset_twice(
                 &gaps,
                 -((widest / 2.0) as f32),
@@ -612,6 +654,7 @@ impl<'a> Layer<'a> {
 
             walls.gaps.extend(subtract(polygons(&wide_enough), polygons(&too_wide))?.into_iter().map(|gap| {
                 let simplified = |polygon: &Polygon| polygon.simplified(wall_resolution);
+
                 Region::new(simplified(&gap.outline), gap.holes.iter().map(simplified).collect())
             }));
         }
@@ -655,15 +698,20 @@ impl<'a> Layer<'a> {
 
         let reach = |room: f64| {
             let wide = offset_twice(left, -(room as f32), room as f32 + MARGIN as f32, Corner::default())?;
+
             Ok(polygons(&wide).cloned().collect::<Vec<_>>())
         };
+
         let is_out_of_reach = |hole: &Polygon, reach: &[Polygon]| {
             let closed: Vec<Point> = hole.points.iter().chain(hole.points.first()).copied().collect();
             let near = trim_to_bounds(reach, Bounds::of_polygons([hole]).unwrap_or_default().grown(MARGIN));
+
             Ok::<_, ClipError>(cut_paths(Operation::Intersection, [&closed[..]], &near)?.is_empty())
         };
+
         let (distance, least) = (self.first_distance() as f64, shrink(self.sizes.inner_spacing, LINE_OVERLAP) as f64);
         let beside_gaps = reach(0.5 * (distance + self.narrowest_gap()))?;
+
         // Only then does it matter.
         let beside_walls = match self.params.sequence {
             WallSequence::InnerOuterInner => Some(reach(distance + least / 2.0)?),
@@ -727,11 +775,13 @@ impl<'a> Layer<'a> {
             // OrcaSlicer leaves these out before it matches loops with rings, too.
             if !paths.is_empty() {
                 let is_innermost = !ring.children.iter().any(|child| child.is_outline);
+
                 let kind = match ring.is_outline {
                     true if is_innermost => LoopKind::InnermostOutline,
                     true => LoopKind::Outline,
                     false => LoopKind::Hole,
                 };
+
                 loops.push(Some(WallLoop { kind, depth: 0, paths }));
             }
         }
@@ -775,6 +825,7 @@ impl<'a> Layer<'a> {
             (0, false) => (WallKind::Outer, self.flows.outer),
             _ => (WallKind::Inner, self.flows.inner),
         };
+
         let polygon = &ring.polygon;
         let reversal = self.params.overhang_reversal.filter(|_| self.index % 2 == 1);
 
@@ -784,6 +835,7 @@ impl<'a> Layer<'a> {
             }
 
             let points = polygon.points.iter().chain(polygon.points.first()).copied().collect();
+
             return Ok(vec![WallPath { kind, points, flow }]);
         }
 
@@ -804,6 +856,7 @@ impl<'a> Layer<'a> {
             [(Operation::Intersection, kind, flow), (Operation::Difference, WallKind::Overhang, self.flows.overhang)]
         {
             let parts = cut_contours(operation, [polygon], &support)?;
+
             paths.extend(parts.into_iter().filter(|part| part.len() >= 2).map(|points| WallPath {
                 kind,
                 points,
@@ -851,9 +904,11 @@ impl<'a> Layer<'a> {
         }
 
         let below = polygons(self.near.below.unwrap_or_default());
+
         // Whole contours: they are grown afterwards.
         let below: Vec<Polygon> =
             below.filter(|polygon| !trim_to_bounds([*polygon], bounds).is_empty()).cloned().collect();
+
         let distance = self.params.scale.scaled(threshold - 0.5 * width) as f32;
         let reachable = offset_polygons(&below, distance, Corner::default())?;
 
@@ -896,6 +951,7 @@ impl<'a> Layer<'a> {
             1 => self.sizes.outer_spacing / 2,
             _ => self.sizes.inner_spacing / 2,
         };
+
         let (mut overlap, mut top_overlap) = (0, 0);
 
         if inset > 0 {
@@ -926,6 +982,7 @@ impl<'a> Layer<'a> {
         let shrunk = (-inset as f64 - half_least) as f32;
 
         let mut infill = offset_twice(&not_filled, shrunk, half_least as f32, corner)?;
+
         let mut without_overlap = if least_spacing / 2 > overlap {
             offset_twice(&not_filled, shrunk, (least_spacing / 2 - overlap) as f32, corner)?
         } else {
@@ -983,6 +1040,7 @@ fn nest(mut outlines: Vec<Vec<Ring>>, mut holes: Vec<Vec<Ring>>) -> Vec<Ring> {
 
     let around = |rings: &[Vec<Ring>], depth: usize, ring: &Ring| {
         let point = *ring.polygon.points.first()?;
+
         Some((depth, rings[depth].iter().position(|parent| parent.polygon.contains(point))?))
     };
 

@@ -126,8 +126,10 @@ static const char *name(SurfaceType type)
 static void print(const char *kind, const Points &points)
 {
     printf("%s", kind);
+
     for (const Point &point : points)
         printf(" %lld,%lld", (long long) point.x(), (long long) point.y());
+
     printf("\n");
 }
 
@@ -153,9 +155,11 @@ void print_surfaces(const std::vector<ExPolygons> &layers, const SurfaceSettings
 
     std::vector<Layer>       storage(layers.size());
     std::vector<LayerRegion> regions(layers.size());
+
     for (size_t i = 0; i < layers.size(); ++ i) {
         for (const ExPolygon &region : layers[i])
             regions[i].slices.surfaces.emplace_back(stInternal, region);
+
         regions[i].m_region = &object.m_region;
         regions[i].outer.width = settings.outer_width;
         regions[i].inner.width = settings.inner_width;
@@ -170,8 +174,10 @@ void print_surfaces(const std::vector<ExPolygons> &layers, const SurfaceSettings
 
     for (const LayerRegion &region : regions) {
         printf("%s", heading);
+
         for (const Surface &surface : region.slices.surfaces) {
             print(name(surface.surface_type), surface.expolygon.contour.points);
+
             for (const Polygon &hole : surface.expolygon.holes)
                 print("hole", hole.points);
         }

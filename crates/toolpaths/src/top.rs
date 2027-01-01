@@ -19,8 +19,10 @@ const BRIDGE_MARGIN: f64 = 1.0;
 pub(crate) struct Split {
     /// Where infill is to begin right inside the outer wall.
     pub top: Vec<Region>,
+
     /// Where the other walls go.
     pub rest: Vec<Region>,
+
     /// What infill may not leave.
     pub limit: Vec<Region>,
 }
@@ -41,10 +43,12 @@ pub(crate) fn split_top(
     let outer_spacing = sizes.outer_spacing as f64;
     let inner_walls = i64::from(params.walls).saturating_sub(1).max(0);
     let inner_walls_width = 0.9 * sizes.inner_spacing.saturating_mul(inner_walls) as f64;
+
     let all_walls_width = match params.walls {
         0 => 0.0,
         _ => {
             let width = sizes.outer_width.saturating_add(sizes.inner_spacing.saturating_mul(inner_walls));
+
             0.9 * (width as f64 * scale.mm_per_unit())
         }
     };
@@ -65,11 +69,14 @@ pub(crate) fn split_top(
 
     if let Some(below) = near.below {
         let below = trim_to_bounds(polygons(below), bounds);
+
         let bridge_margin =
             (scale.scaled(BRIDGE_MARGIN) as f32).min(scale.scaled(params.nozzle_diameter * BRIDGE_MARGIN / 0.4) as f32);
+
         let margin = 1.5 * outer_spacing.max(sizes.inner_width as f64)
             + f64::from(bridge_margin)
             + sizes.inner_spacing as f64 / 2.0;
+
         over_air = grow(&subtract_safely(inside, &below)?, margin)?;
     }
 
@@ -113,6 +120,7 @@ pub(crate) fn length_over(path: &[Point], regions: &[Region], bounds: Bounds) ->
 pub(crate) struct Replaced {
     /// What walls cover that only just touch the top. They stay, and the infill goes round them.
     pub kept: Vec<Polygon>,
+
     /// What the walls that are gone covered beside the top. It is left to infill.
     pub freed: Vec<Region>,
 }
@@ -125,10 +133,12 @@ pub(crate) fn replace_walls<'a>(
 ) -> Result<Replaced, ClipError> {
     let bounds = Bounds::of_polygons(polygons(filled)).unwrap_or_default().grown(MARGIN);
     let half = sizes.inner_spacing as f32 / 2.0;
+
     let covered_by = |polygon: &Polygon| {
         let mut polygon = polygon.clone();
         polygon.make_counter_clockwise();
         let [outside, inside] = [half, -half].map(|delta| offset_polygon(&polygon, delta, Corner::default()));
+
         clip(Operation::Difference, &outside?, &inside?, FillRule::NonZero)
     };
 

@@ -139,6 +139,7 @@ pub fn show_temperatures(ui: &mut Ui, look: &Look, followed: Option<&Followed>) 
     ui.add_space(4.0);
 
     let status = followed.and_then(Followed::status);
+
     let heaters =
         [("Nozzle", look.accent, status.and_then(|it| it.nozzle)), ("Bed", look.travel, status.and_then(|it| it.bed))];
 
@@ -200,6 +201,7 @@ fn show_graph(ui: &mut Ui, look: &Look, samples: impl Iterator<Item = Sample>, h
 
         pos2(plot.right() - ago * plot.width(), high(degrees))
     };
+
     let heater = |index: usize| move |sample: &Sample| [sample.nozzle, sample.bed][index];
 
     for (index, color) in [(1, look.travel), (0, look.accent)] {
@@ -286,6 +288,7 @@ fn show_card(ui: &mut Ui, look: &Look, rect: Rect, machine: &Machine, followed: 
     card.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show {}, {summary}", machine.name))
     });
+
     ui.painter().rect(rect, 9.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     theme::focus_ring(ui, look, &card);
 
@@ -309,6 +312,7 @@ mod tests {
         let start = Instant::now();
         let sample = |seconds, nozzle| Sample { at: start + Duration::from_secs(seconds), nozzle, bed: None };
         let warm = Some(200.0);
+
         let samples =
             [sample(0, warm), sample(2, warm), sample(4, None), sample(6, warm), sample(60, warm), sample(62, warm)];
 

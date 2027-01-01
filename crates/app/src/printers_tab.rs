@@ -105,6 +105,7 @@ impl Editor {
             error: None,
             old,
         };
+
         editor.load_profiles(context);
 
         editor
@@ -183,6 +184,7 @@ impl Editor {
             brand: self.brand.clone(),
             profile: self.profile.clone(),
         };
+
         let id = machine.id.clone();
 
         self.error = None;
@@ -400,6 +402,7 @@ impl Printers {
         let Some(printer) = self.followed.get(id).and_then(Followed::printer) else { return };
 
         self.refusals.remove(id);
+
         self.orders.entry(id.into()).or_insert_with(|| Given {
             order,
             since: Instant::now(),
@@ -458,6 +461,7 @@ impl Printers {
         self.removing.retain(|job| match job.result() {
             Some(Err(error)) => {
                 self.error = Some(error);
+
                 false
             }
             result => result.is_none(),
@@ -536,10 +540,12 @@ impl Printers {
                 ui.vertical_centered(|ui| {
                     ui.heading("No printers yet");
                     ui.add_space(4.0);
+
                     ui.label(
                         RichText::new("Add a printer on your network that runs Klipper with Moonraker, or OctoPrint.")
                             .color(look.dim),
                     );
+
                     ui.add_space(12.0);
 
                     theme::main_button(ui, look, "Add a printer").clicked()
@@ -622,6 +628,7 @@ impl Printers {
                     ui.add(egui::Label::new(RichText::new(&machine.name).heading().size(19.0)).truncate());
                 });
             });
+
             ui.add_space(2.0);
 
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -769,10 +776,12 @@ impl Printers {
             ui.set_width(340.0);
             ui.heading(format!("Remove {}?", machine.name));
             ui.add_space(4.0);
+
             ui.label(
                 RichText::new("CrabSlicer forgets its address and key. Nothing changes at the printer.")
                     .color(look.dim),
             );
+
             ui.add_space(8.0);
 
             buttons(ui, 32.0, |ui| {
@@ -907,6 +916,7 @@ fn show_fields(ui: &mut Ui, look: &Look, editor: &mut Editor, brands: &[(String,
         Kind::Moonraker => "voron.local, or 192.168.1.20",
         Kind::OctoPrint => "octopi.local, or 192.168.1.20",
     };
+
     let key = match (editor.has_kept_key(), editor.kind) {
         (true, _) => "The one in the keychain",
         (false, Kind::Moonraker) => "Only if it asks for one",
@@ -945,8 +955,10 @@ pub fn row(ui: &mut Ui, look: &Look, name: &str, add: impl FnOnce(&mut Ui) -> eg
     ui.horizontal(|ui| {
         let size = vec2(NAMES, ui.spacing().interact_size.y);
         let layout = Layout::left_to_right(Align::Center);
+
         let label = ui.allocate_ui_with_layout(size, layout, |ui| {
             ui.set_min_size(size);
+
             ui.label(RichText::new(name).color(look.dim))
         });
 
@@ -1272,6 +1284,7 @@ mod tests {
                     egui::FontId::default(),
                     ui.visuals().text_color(),
                 );
+
                 ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
             }
 

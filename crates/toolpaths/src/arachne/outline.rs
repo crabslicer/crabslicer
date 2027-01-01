@@ -25,8 +25,10 @@ pub fn simplify(outlines: &mut Vec<Polygon>, limits: Limits) {
 pub struct Limits {
     pub shortest: i64,
     pub deviation: i64,
+
     /// Points closer to the last one than this are left out: 0.005 mm.
     pub half_hundredth: i64,
+
     /// Points closer to the line past them than this are left out. No more than what rounding does, as more would make
     /// arcs of many points into corners.
     pub straight: i64,
@@ -61,6 +63,7 @@ fn simplify_outline(points: &mut Vec<Point>, limits: Limits) {
         if count < 3 {
             points.clear();
         }
+
         return;
     }
 
@@ -70,6 +73,7 @@ fn simplify_outline(points: &mut Vec<Point>, limits: Limits) {
 
     for index in 0..count {
         let mut current = points[index];
+
         let next = match points.get(index + 1) {
             Some(&next) => next,
             None if result.len() > 1 => result[0],
@@ -152,6 +156,7 @@ impl<T: Copy> Grid<T> {
 
         while y * direction <= end_cell.1 * direction {
             let next = (y + if sign(y) == direction || y == 0 { direction } else { 0 }) * self.size;
+
             let last = if height == 0 {
                 end_cell.0
             } else {
@@ -240,6 +245,7 @@ pub fn keep_apart(outlines: &mut [Polygon], distance: i64, grid_size: i64) {
 pub fn remove_spikes(outlines: &mut Vec<Polygon>) {
     let is_spike = |last: Point, point: Point, next: Point| {
         let (before, after) = (minus(point, last), minus(next, point));
+
         dot(before, after) == -length(before) * length(after)
     };
 
@@ -250,6 +256,7 @@ pub fn remove_spikes(outlines: &mut Vec<Polygon>) {
 
         for (index, &point) in points.iter().enumerate() {
             let last = result.last().or(points.last()).copied().unwrap_or_default();
+
             let Some(&next) = points.get(index + 1).or(result.first()) else {
                 break;
             };
@@ -280,10 +287,12 @@ fn angle_left(a: Point, b: Point, c: Point) -> f32 {
 
     if across == 0 {
         let is_back = if to_a.x != 0 { (to_a.x > 0) == (to_c.x > 0) } else { (to_a.y > 0) == (to_c.y > 0) };
+
         return if is_back { 0.0 } else { HALF_TURN };
     }
 
     let angle = -math::atan2(across as f64, along as f64) as f32;
+
     if angle >= 0.0 { angle } else { (PI * 2.0 + f64::from(angle)) as f32 }
 }
 
@@ -291,6 +300,7 @@ fn angle_left(a: Point, b: Point, c: Point) -> f32 {
 pub fn remove_straight(outlines: &mut Vec<Polygon>, least: f64) {
     outlines.retain_mut(|outline| {
         while remove_straight_once(&mut outline.points, least) {}
+
         outline.points.len() >= 3
     });
 }

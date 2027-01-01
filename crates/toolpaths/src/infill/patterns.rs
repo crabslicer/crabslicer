@@ -23,18 +23,23 @@ use crate::{ToolpathError, polygons};
 pub(super) struct Filling {
     pub scale: Scale,
     pub pattern: Pattern,
+
     /// The distance between lines beside each other, if they were as close as they can be.
     pub spacing: f64,
+
     /// From 0 to 1.
     pub density: f32,
     pub angle: f32,
+
     /// The direction of a bridge, instead of the usual one.
     pub bridge_angle: Option<f32>,
     pub anchor: f32,
     pub longest_anchor: f32,
+
     /// Whether full lines may be put a little further apart, so that they just fill the region.
     pub is_adjusted: bool,
     pub layer: usize,
+
     /// How high the top of the layer is.
     pub z: f64,
 }
@@ -73,10 +78,12 @@ impl Filling {
             Pattern::Triangles => self.fill_with_sweeps(region, &[(0.0, 0.0), (THIRD, 0.0), (TWO_THIRDS, 0.0)])?,
             Pattern::Stars => {
                 let shift = (1.5 * self.spacing / f64::from(self.density)) as f32;
+
                 self.fill_with_sweeps(region, &[(0.0, 0.0), (THIRD, 0.0), (TWO_THIRDS, shift)])?
             }
             Pattern::Cubic => {
                 let shift = (0.5f64.sqrt() * self.z) as f32;
+
                 self.fill_with_sweeps(region, &[(0.0, shift), (THIRD, -shift), (TWO_THIRDS, shift)])?
             }
             Pattern::CrossHatch => self.cross_hatch(region)?,
@@ -101,6 +108,7 @@ impl Filling {
     /// The lines are upright when the region is turned back by this.
     fn direction(&self) -> f32 {
         let is_alternating = matches!(self.pattern, Pattern::Rectilinear | Pattern::Monotonic | Pattern::MonotonicLine);
+
         let angle = match self.bridge_angle {
             Some(angle) => angle,
             None if is_alternating && self.layer % 2 == 1 => self.angle + QUARTER_TURN,
@@ -122,6 +130,7 @@ impl Filling {
         let inner = self.scaled(-0.5 * self.spacing) as f32 as i64;
 
         let outlines = Outlines::new(region, -direction, outer, Some(inner))?;
+
         let Some(bounds) = outlines.bounds().filter(|_| outlines.has_inner()) else {
             return Ok(nothing);
         };
@@ -157,6 +166,7 @@ impl Filling {
 
             if matches!(self.pattern, Pattern::Monotonic | Pattern::MonotonicLine) {
                 split_at_pinches(&mut lines)?;
+
                 order_lines(&outlines, &mut lines, self.scale)
             } else {
                 follow_lines(&outlines, &mut lines, self.scale)
@@ -226,6 +236,7 @@ impl Filling {
             longest_anchor: self.scaled(self.longest_anchor.into()),
             scale: self.scale,
         };
+
         let contours: Vec<_> = polygons(inside).cloned().collect();
 
         join_lines(lines, &contours, bounds, &joining)
@@ -285,6 +296,7 @@ impl Filling {
         } else {
             1.0
         };
+
         let (turning, straight) = (spacing * 0.4, spacing * part);
         let period = turning + straight;
         let z = self.scaled(self.z) + (straight / 2.0 + turning);
@@ -353,6 +365,7 @@ fn sweep(outlines: &Outlines, angle: f64, margin: i64, spacing: i64, shift: i64,
 
             let point = |crossing: &Crossing| {
                 let point = Point::new(line.x, crossing.y());
+
                 if angle == 0.0 { point } else { turned(point, cos, sin) }
             };
 
@@ -399,9 +412,11 @@ fn waves(progress: f64, is_upright: bool, spacing: f64, [width, height]: [f64; 2
         rounded(0.75 * period - offset, -offset),
         rounded(0.75 * period + offset, -offset),
     ];
+
     let moved = |points: &[Point], by: Point| -> Path {
         points.iter().map(|point| Point::new(point.x + by.x, point.y + by.y)).collect()
     };
+
     let line: Path = (0..steps).flat_map(|index| moved(&step, rounded(index as f64 * period, 0.0))).collect();
 
     let odd = (0..count).map(|index| rounded(0.0, period * index as f64));

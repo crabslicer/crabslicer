@@ -33,12 +33,16 @@ pub use walls::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolpathError {
     Cancelled,
+
     /// The surfaces or the walls are not of the same layers.
     LayersDiffer,
+
     /// A line must be wider than its rounded sides are high.
     LineTooNarrow,
+
     /// A length is too large, negative, or not a number.
     OutOfRange,
+
     /// The outlines of a layer could not be cut or united.
     Unresolved,
 }

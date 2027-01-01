@@ -80,6 +80,7 @@ impl Words<'_> {
     fn setting(&self, name: &str) -> Option<&str> {
         self.rest.iter().find_map(|word| {
             let (key, value) = word.split_once('=')?;
+
             key.eq_ignore_ascii_case(name).then_some(value)
         })
     }
@@ -108,6 +109,7 @@ fn list(names: &[impl AsRef<str>]) -> String {
         [one] => one.as_ref().into(),
         [most @ .., last] => {
             let most: Vec<&str> = most.iter().map(AsRef::as_ref).collect();
+
             format!("{} and {}", most.join(", "), last.as_ref())
         }
     }
@@ -123,6 +125,7 @@ fn explain_heat(words: &Words) -> Option<String> {
         "M191" => ("chamber", true),
         _ => return None,
     };
+
     let what = match words.number('T').filter(|_| what == "nozzle") {
         Some(tool) => format!("nozzle of tool {tool}"),
         None => what.into(),
@@ -161,6 +164,7 @@ fn explain_motion(words: &Words, deed: Option<&Deed>) -> Option<String> {
         "G28" => {
             let axes = words.axes();
             let axes = if axes.is_empty() { vec!["X", "Y", "Z"] } else { axes };
+
             format!("Goes home, to find where zero is for {}", list(&axes))
         }
         "G29" => "Measures how even the bed is".into(),
@@ -168,10 +172,13 @@ fn explain_motion(words: &Words, deed: Option<&Deed>) -> Option<String> {
         "G91" => "Counts places from where the nozzle is".into(),
         "G92" => {
             let all = [('X', "X"), ('Y', "Y"), ('Z', "Z"), ('E', "the filament")];
+
             let set = all
                 .into_iter()
                 .filter_map(|(letter, name)| words.number(letter).map(|value| format!("{name} as {}", number(value))));
+
             let set: Vec<String> = set.collect();
+
             if set.is_empty() { "Counts from zero here".into() } else { format!("Counts {} from here", list(&set)) }
         }
         "M82" => "Counts filament from the beginning".into(),
@@ -185,6 +192,7 @@ fn explain_deed(deed: &Deed, is_curve: bool) -> String {
     let length = number(deed.length);
     let speed = format!("at {} mm/s", number(deed.speed.round()));
     let curve = if is_curve { ", in a curve" } else { "" };
+
     // Some travels move the filament too.
     let filament = match number(deed.filament.abs()) {
         amount if amount == "0" => String::new(),
@@ -199,6 +207,7 @@ fn explain_deed(deed: &Deed, is_curve: bool) -> String {
                 "Other line" => String::new(),
                 name => format!(" of {}", name.to_lowercase()),
             };
+
             format!("Prints {length} mm{what}{curve}, {speed}")
         }
         Group::Travel if deed.is_upright && deed.up > 0.0 => format!("Lifts the nozzle by {length} mm{filament}"),
@@ -235,6 +244,7 @@ fn explain_printer(words: &Words) -> Option<String> {
                 Some(fan) => format!("fan {fan}"),
                 None => "the fan".into(),
             };
+
             let speed = if words.command == "M107" { 0.0 } else { value.unwrap_or(255.0) };
 
             if speed == 0.0 { format!("Turns {fan} off") } else { format!("Runs {fan} at {:.0} %", speed / 2.55) }
@@ -250,9 +260,11 @@ fn explain_printer(words: &Words) -> Option<String> {
             Some(value) => format!("Sets the acceleration to {} mm/s²", number(value)),
             None => {
                 let all = [('P', "lines"), ('R', "retractions"), ('T', "travel")];
+
                 let set = all.into_iter().filter_map(|(letter, name)| {
                     words.number(letter).map(|value| format!("{} for {name}", number(value)))
                 });
+
                 format!("Sets mm/s²: {}", list(&set.collect::<Vec<_>>()))
             }
         },
@@ -266,6 +278,7 @@ fn explain_printer(words: &Words) -> Option<String> {
         "M420" => "Makes up for an uneven bed, as measured before".into(),
         "M572" | "M900" => {
             let value = value.filter(|_| words.command == "M572").or_else(|| words.number('K'));
+
             format!("Sets pressure advance{}", value.map_or(String::new(), |value| format!(" to {value}")))
         }
         "M862.1" | "M862.2" | "M862.3" | "M862.4" | "M862.5" | "M862.6" => {
@@ -273,6 +286,7 @@ fn explain_printer(words: &Words) -> Option<String> {
         }
         command => {
             let tool: u32 = command.strip_prefix('T')?.parse().ok()?;
+
             format!("Chooses tool {tool}, or filament {}", tool.checked_add(1)?)
         }
     })
@@ -286,6 +300,7 @@ fn explain_klipper(words: &Words) -> Option<String> {
         "QUAD_GANTRY_LEVEL" | "Z_TILT_ADJUST" => "Levels the printer with its motors".into(),
         "SET_FAN_SPEED" => {
             let fan = words.setting("FAN").unwrap_or("a fan");
+
             match words.setting_number("SPEED") {
                 Some(speed) => format!("Runs {fan} at {:.0} %", speed * 100.0),
                 None => format!("Sets the speed of {fan}"),
@@ -302,10 +317,13 @@ fn explain_klipper(words: &Words) -> Option<String> {
                 ("ACCEL", "the acceleration to", " mm/s²"),
                 ("SQUARE_CORNER_VELOCITY", "the speed in corners to", " mm/s"),
             ];
+
             let set = all.into_iter().filter_map(|(key, name, unit)| {
                 words.setting_number(key).map(|value| format!("{name} {}{unit}", number(value)))
             });
+
             let set: Vec<String> = set.collect();
+
             if set.is_empty() { "Limits speeds and accelerations".into() } else { format!("Limits {}", list(&set)) }
         }
         "TIMELAPSE_TAKE_FRAME" => "Takes a picture for a timelapse".into(),
@@ -340,11 +358,15 @@ mod tests {
         assert_eq!(said("G2 X1 I1 E1", LINE), "Prints 0.5 mm of sparse infill, in a curve, at 80 mm/s");
         assert_eq!(said("G1 X1 F7200", travel), "Travels 12.3 mm without printing, at 120 mm/s");
         assert_eq!(said("G1 Z.6", lift), "Lifts the nozzle by 0.4 mm");
+
         let lift_back = Deed { filament: -34.0, ..lift };
+
         assert_eq!(said("G1 Z68 E-34", lift_back), "Lifts the nozzle by 0.4 mm, and pulls 34 mm of filament back");
         assert_eq!(said("G1 Z.2", Deed { up: -0.4, ..lift }), "Lowers the nozzle by 0.4 mm");
         assert_eq!(said("G1 E-.8 F1800", back), "Pulls 0.8 mm of filament back");
+
         let forward = Deed { group: Group::Restart, filament: 0.8, ..back };
+
         assert_eq!(said("G1 E.8 F1800", forward), "Pushes 0.8 mm of filament forward");
     }
 

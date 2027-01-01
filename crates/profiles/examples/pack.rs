@@ -19,12 +19,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let folders: Vec<String> = std::env::args().skip(1).collect();
     let [from, to] = &folders[..] else { return Err("from which folder, and to which?".into()) };
     let (from, to) = (Path::new(from), Path::new(to));
+
     let read = |path: &str| -> Result<Json, Box<dyn Error>> {
         let bytes = fs::read(from.join(path)).map_err(|error| format!("{path}: {error}"))?;
         // Some editors start a file with a mark of how its letters are written.
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+
         Ok(serde_json::from_slice(bytes).map_err(|error| format!("{path}: {error}"))?)
     };
+
     let mut brands = Vec::new();
     fs::create_dir_all(to)?;
 

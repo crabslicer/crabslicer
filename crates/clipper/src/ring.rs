@@ -27,6 +27,7 @@ impl Rectangle {
 
         points.iter().fold(none, |Self { min, max }, &point| {
             let Point { x, y } = point.into();
+
             Self { min: (min.0.min(x), min.1.min(y)), max: (max.0.max(x), max.1.max(y)) }
         })
     }
@@ -101,6 +102,7 @@ pub(crate) fn distance_to_line<M>(point: Spot<M>, a: Spot<M>, b: Spot<M>) -> f64
     }
 
     let product = x * dy - dx * y;
+
     product * product / (dx * dx + dy * dy)
 }
 
@@ -303,6 +305,7 @@ mod tests {
     #[test]
     fn a_place_inside_is_found_where_there_is_one() {
         const MM: i64 = 1_000_000;
+
         // A side at half the height of the whole, two halves joined by a neck of one unit, and a spike as thin.
         let wide = [
             polygon(
@@ -337,7 +340,9 @@ mod tests {
         for mut polygon in wide {
             for _ in 0..2 {
                 let place = place_inside(&polygon).expect("there is room");
+
                 assert!(polygon.surrounds(place), "{place:?}");
+
                 polygon.points.reverse();
             }
         }
@@ -346,6 +351,7 @@ mod tests {
         let strip = polygon(&[(0, 0), (1000, 0), (1000, 1), (0, 1)]);
         let rows = (1..100).step_by(2).flat_map(|y| [(100, y), (1, y), (1, y + 1), (100, y + 1)]);
         let comb: Vec<_> = [(0, 0), (100, 0)].into_iter().chain(rows).chain([(0, 100)]).collect();
+
         assert_eq!([place_inside(&strip), place_inside(&polygon(&comb))], [None; 2]);
     }
 }

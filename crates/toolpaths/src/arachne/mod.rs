@@ -36,6 +36,7 @@ const TOUCHING: f32 = 1.9;
 pub struct Junction {
     pub point: Point,
     pub width: i64,
+
     /// How many lines lie between this and the closest outline.
     pub inset: usize,
 }
@@ -44,8 +45,10 @@ pub struct Junction {
 pub struct Line {
     pub junctions: Vec<Junction>,
     pub inset: usize,
+
     /// Whether it is the one in the middle between two sides, and belongs to both.
     pub is_odd: bool,
+
     /// Whether it ends where it starts.
     pub is_closed: bool,
 }
@@ -55,21 +58,29 @@ pub struct Line {
 pub struct VariableWidth {
     /// Over what length one line becomes two, in percent.
     pub transition_length: f64,
+
     /// A change of the number of lines is left out if they become no more than this wider or narrower, in percent.
     pub transition_margin: f64,
+
     /// Corners sharper than this, in degrees, get no lines of their own in the middle.
     pub transition_angle: f64,
+
     /// In percent.
     pub least_width: f64,
     pub first_layer_least_width: f64,
+
     /// Parts thinner than this, in percent, are not printed.
     pub least_feature: f64,
+
     /// Lines in the middle shorter than this many times their width are left out. Zero is half their width, too.
     pub least_length: f64,
+
     /// In millimetres: pieces shorter than this may go,
     pub resolution: f64,
+
     /// if the line moves by no more than this.
     pub deviation: f64,
+
     /// Over how many lines in the middle a change of width is spread.
     pub spread: i32,
 }
@@ -118,6 +129,7 @@ pub struct Widths {
     pub nozzle_diameter: f64,
     pub layer_height: f64,
     pub is_first_layer: bool,
+
     /// Keeps lines in the middle only if they are longer than half their width.
     pub is_outside: bool,
 }
@@ -127,6 +139,7 @@ pub struct Widths {
 pub struct Lines {
     /// By how many lie between them and the closest outline. None of them is empty.
     pub insets: Vec<Vec<Line>>,
+
     /// What lies inside the lines.
     pub inside: Vec<Polygon>,
 }
@@ -147,12 +160,14 @@ pub fn lines_in(
 
     let units = |length: f64| widths.scale.scaled(length) as i64;
     let (resolution, deviation) = (units(settings.resolution), units(settings.deviation));
+
     let limits = Limits {
         shortest: resolution * resolution,
         deviation: deviation * deviation,
         half_hundredth: units(0.005),
         straight: units(1e-4),
     };
+
     let margin = deviation / 2 - 1;
 
     let corner = Corner::default();
@@ -178,6 +193,7 @@ pub fn lines_in(
     let strategy = strategy((outer, inner), count, offset, settings, widths);
     let unit = widths.scale.mm_per_unit() as f32;
     let of_nozzle = |percent: f64| ((percent * 0.01 * widths.nozzle_diameter) as f32 / unit) as i64;
+
     let settings_of_skeleton = Settings {
         strategy: &strategy,
         step_size: units(0.8),
@@ -214,8 +230,10 @@ fn strategy(
 ) -> Strategy {
     let (mm, unit) = (widths.scale.mm_per_unit(), widths.scale.mm_per_unit() as f32);
     let of_nozzle = |percent: f64| ((percent * 0.01 * widths.nozzle_diameter) as f32 / unit) as i64;
+
     let width_of = |spacing: i64| {
         let (spacing, height) = (spacing as f32 * unit, widths.layer_height as f32);
+
         f64::from((f64::from(spacing) + f64::from(height) * (1.0 - 0.25 * PI)) as f32)
     };
 
@@ -243,10 +261,13 @@ fn strategy(
 /// the one that comes first before the one that comes after it.
 pub fn order_of_touching(lines: &[Line], is_outer_first: bool) -> HashSet<(usize, usize)> {
     let mut pairs = HashSet::new();
+
     let junctions = || {
         let of_line = |(number, line): (usize, &'_ Line)| (number, line.junctions.len());
+
         lines.iter().enumerate().map(of_line).flat_map(|(number, count)| (0..count).map(move |index| (number, index)))
     };
+
     let widest = lines.iter().flat_map(|line| &line.junctions).map(|junction| junction.width).max().unwrap_or(0);
 
     if widest == 0 {
@@ -298,8 +319,10 @@ mod tests {
 
         let square = |from: i64, to: i64| {
             let corners = [(from, from), (to, from), (to, to), (from, to)];
+
             Polygon::new(corners.map(|(x, y)| Point::new(x * 100_000, y * 100_000)).to_vec())
         };
+
         let mut hole = square(5, 195);
         hole.points.reverse();
 
@@ -310,6 +333,7 @@ mod tests {
 
         for least_width in [50.0, 60.0] {
             let settings = VariableWidth { least_width, ..VariableWidth::default() };
+
             let widths = Widths {
                 scale: Scale::STANDARD,
                 nozzle_diameter: 0.4,
@@ -317,19 +341,23 @@ mod tests {
                 is_first_layer: false,
                 is_outside: false,
             };
+
             let lines = lines_in(&outlines, (outer, inner), 2, outer / 2 - 210_000, &settings, &widths).unwrap();
+
             let pieces: Vec<[Point; 2]> = lines
                 .insets
                 .iter()
                 .flatten()
                 .flat_map(|line| line.junctions.windows(2).map(|pair| [pair[0].point, pair[1].point]))
                 .collect();
+
             let is_near = |a: Point, b: Point| (a.x - b.x).abs() <= 100_000 && (a.y - b.y).abs() <= 100_000;
 
             assert!(!pieces.is_empty());
 
             for (index, &[a, b]) in pieces.iter().enumerate() {
                 let is_same = |&[c, d]: &[Point; 2]| is_near(a, c) && is_near(b, d) || is_near(a, d) && is_near(b, c);
+
                 assert!(!pieces[index + 1..].iter().any(is_same), "{least_width}: {a:?} {b:?}");
             }
         }
@@ -472,11 +500,14 @@ mod tests {
     #[test]
     fn lines_stay_inside_a_strip_that_is_almost_straight() {
         let outline = Polygon::new(STRIP.map(|(x, y)| Point::new(x, y)).to_vec());
+
         let bounds = |points: &[Point]| {
             let range =
                 |of: fn(&Point) -> i64| (points.iter().map(of).min().unwrap(), points.iter().map(of).max().unwrap());
+
             [range(|point| point.x), range(|point| point.y)]
         };
+
         let [(left, right), (front, back)] = bounds(&outline.points);
         let spacing = spacing(0.4);
         let count = (right - left).max(back - front) / spacing + 1;
@@ -484,8 +515,11 @@ mod tests {
         let lines = lines_in(&[outline], (spacing, spacing), count as usize, 0, &settings, &usual_widths()).unwrap();
 
         let points: Vec<Point> = lines.insets.iter().flatten().flat_map(Line::points).collect();
+
         assert!(!points.is_empty());
+
         let [(least_x, most_x), (least_y, most_y)] = bounds(&points);
+
         assert!(least_x >= left - 100_000 && most_x <= right + 100_000, "{least_x} to {most_x}");
         assert!(least_y >= front - 100_000 && most_y <= back + 100_000, "{least_y} to {most_y}");
     }
@@ -497,15 +531,18 @@ mod tests {
         let polygon = |points: [(f64, f64); 4]| {
             Polygon::new(points.map(|(x, y)| Point::new((x * 1e6) as i64, (y * 1e6) as i64)).to_vec())
         };
+
         let outlines = [
             polygon([(19.55, 0.0), (19.55, 19.5), (0.0, 19.55), (0.0, 0.0)]),
             polygon([(10.2, 10.65), (10.15, 17.65), (17.75, 17.75), (17.7, 10.65)]),
             polygon([(1.85, 10.15), (1.8, 17.7), (9.4, 17.7), (9.45, 10.15)]),
             polygon([(10.15, 1.85), (10.1, 8.85), (17.75, 8.85), (17.7, 1.8)]),
         ];
+
         let spacings = (spacing(0.42), spacing(0.45));
         let lines = lines_in(&outlines, spacings, 2, 0, &VariableWidth::default(), &usual_widths()).unwrap();
         let inside = crabslicer_clipper::unite(&lines.inside, FillRule::EvenOdd).unwrap();
+
         let is_inside =
             |x: i64, y: i64| inside.iter().any(|region| region.contains(Point::new(x * 1_000_000, y * 1_000_000)));
 
@@ -523,12 +560,14 @@ mod tests {
             let sliver = Polygon::new(points.map(|(x, y)| Point::new(x, y)).to_vec());
             let spacing = spacing(0.4);
             let strategy = strategy((spacing, spacing), 130, 0, &VariableWidth::default(), &usual_widths());
+
             let settings = Settings {
                 strategy: &strategy,
                 step_size: 800_000,
                 filter_distance: 100_000_000,
                 filter_deviation: 100_000,
             };
+
             let insets = beads::lines_of(skeleton::skeleton_of(&[sliver], &settings), &settings);
 
             assert_eq!(insets.iter().flatten().map(|line| line.junctions.len()).sum::<usize>(), 0);

@@ -53,6 +53,7 @@ impl Jump {
             Jump::LayerBefore => {
                 // The one that this line is in begins before it, unless it is this line.
                 let this = if text[from..].starts_with(LAYER) { from } else { rfind_line(text, from, LAYER)? };
+
                 rfind_line(text, this, LAYER)
             }
             Jump::NextLayer => find_line(text, after, &[LAYER]),
@@ -61,6 +62,7 @@ impl Jump {
             Jump::NextFan => find_line(text, after, &["M106", "M107"]),
             Jump::End => {
                 let last = rfind_line(text, text.len(), LAYER)?;
+
                 rfind_line(text, text.len(), CUSTOM).filter(|end| *end > last)
             }
         }
@@ -91,6 +93,7 @@ fn rfind_line(text: &str, before: usize, start: &str) -> Option<usize> {
 fn search(text: &str, words: &str, from: usize, is_back: bool) -> Option<usize> {
     let (text, words) = (text.as_bytes(), words.as_bytes());
     let [first, rest @ ..] = words else { return None };
+
     let is_there = |place: &usize| {
         text[*place].eq_ignore_ascii_case(first)
             && text.get(place + 1..=place + rest.len()).is_some_and(|part| part.eq_ignore_ascii_case(rest))
@@ -106,6 +109,7 @@ fn search(text: &str, words: &str, from: usize, is_back: bool) -> Option<usize> 
 /// What a click in the file asks for.
 pub enum Asked {
     Close,
+
     /// Shows the print at this moment.
     Show(At),
 }
@@ -114,11 +118,14 @@ pub enum Asked {
 pub struct Reader {
     /// The line at the top, counted from zero. A part of it may be above.
     top: f64,
+
     /// The one that stands out.
     line: usize,
+
     /// The moment that goes with it. At another one, the line is that of the move.
     at: Option<At>,
     words: String,
+
     /// Why the last search went nowhere.
     nothing: &'static str,
 }
@@ -151,6 +158,7 @@ impl Reader {
     fn choose(&mut self, playback: &Playback, line: usize) -> Asked {
         let at = At { done: playback.steps_of_line(line + 1).end, into: 0.0 };
         (self.line, self.at, self.nothing) = (line, Some(at), "");
+
         Asked::Show(at)
     }
 
@@ -201,8 +209,10 @@ impl Reader {
                 let before = ui.button("Previous").on_hover_text("Shift + Enter").clicked();
                 let field = TextEdit::singleline(&mut self.words).hint_text("Search the G-code");
                 let field = ui.add(field.desired_width(f32::INFINITY));
+
                 let (is_enter, is_shift) =
                     ui.input(|input| (input.key_pressed(Key::Enter), input.modifiers.contains(Modifiers::SHIFT)));
+
                 let is_entered = field.lost_focus() && is_enter;
 
                 if is_entered {
@@ -259,6 +269,7 @@ impl Reader {
         }
 
         let note_text = if self.nothing.is_empty() { "Click a line to see that moment" } else { self.nothing };
+
         ui.painter().text(
             note.left_center(),
             egui::Align2::LEFT_CENTER,
@@ -266,7 +277,9 @@ impl Reader {
             FontId::proportional(12.0),
             look.dim,
         );
+
         ui.advance_cursor_after_rect(whole);
+
         asked
     }
 
@@ -303,6 +316,7 @@ impl Reader {
 
             response.widget_info(|| {
                 let label = format!("{}: {raw}. {said}", line + 1);
+
                 egui::WidgetInfo::selected(egui::Role::Button, true, is_current, label)
             });
 
@@ -318,8 +332,10 @@ impl Reader {
                 let text = painter.layout_job(job);
                 let is_cut = text.elided;
                 painter.galley(row.min + vec2(x, (LINE - text.size().y) / 2.0), text, color);
+
                 is_cut
             };
+
             let ink = if is_current { look.ink } else { look.dim };
             let mono = || FontId::monospace(11.0);
             let number = (line + 1).to_string();
@@ -378,8 +394,10 @@ mod tests {
     #[test]
     fn goes_to_places() {
         let text = Text::new(FILE);
+
         let found = |jump: Jump, from| {
             let place = jump.find(FILE, text.start(FILE, from))?;
+
             Some(text.line_at(FILE, place))
         };
 
@@ -422,12 +440,17 @@ mod tests {
     fn keeps_the_line_in_sight() {
         let mut reader = Reader { line: 100, ..Reader::default() };
         reader.show_line(20.0);
+
         assert_eq!(reader.top, 95.0);
+
         reader.line = 105;
         reader.show_line(20.0);
+
         assert_eq!(reader.top, 95.0);
+
         reader.line = 115;
         reader.show_line(20.0);
+
         assert_eq!(reader.top, 110.0);
     }
 }

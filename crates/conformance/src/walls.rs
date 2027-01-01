@@ -18,13 +18,16 @@ pub fn wall_numbers(params: &WallParams) -> Vec<f64> {
 /// With how far tops grow, how far from the walls they stay, and where to.
 pub fn wall_numbers_with(params: &WallParams, expansion: [f64; 3]) -> Vec<f64> {
     let yes = |value: bool| f64::from(u8::from(value));
+
     let length = |length: Option<Length>| match length {
         None => [-1.0, 0.0],
         Some(Length::Millimetres(length)) => [0.0, length],
         Some(Length::Percent(percent)) => [1.0, percent],
     };
+
     let flows = |flows: Flows| {
         let width = |flow: crabslicer_toolpaths::Flow| f64::from(flow.width());
+
         [
             flows.outer.height().into(),
             width(flows.outer),
@@ -38,11 +41,13 @@ pub fn wall_numbers_with(params: &WallParams, expansion: [f64; 3]) -> Vec<f64> {
     let mut numbers = [flows(params.first_layer_flows), flows(params.flows)].concat();
     numbers.push(params.nozzle_diameter);
     numbers.push(params.walls.into());
+
     numbers.push(match params.sequence {
         WallSequence::InnerOuter => 0.0,
         WallSequence::OuterInner => 1.0,
         WallSequence::InnerOuterInner => 2.0,
     });
+
     numbers.push(yes(params.direction == WallDirection::Clockwise));
     numbers.push(yes(params.is_outer_wall_precise));
     numbers.push(yes(params.finds_overhangs));
@@ -62,6 +67,7 @@ pub fn wall_numbers_with(params: &WallParams, expansion: [f64; 3]) -> Vec<f64> {
     numbers.push(params.vase_bottom_layers.map_or(-1.0, |count| count as f64));
 
     let variable = params.variable_width.unwrap_or_default();
+
     numbers.extend([
         yes(params.variable_width.is_some()),
         variable.transition_length,
@@ -75,6 +81,7 @@ pub fn wall_numbers_with(params: &WallParams, expansion: [f64; 3]) -> Vec<f64> {
         variable.deviation,
         variable.spread.into(),
     ]);
+
     numbers.extend(expansion);
     numbers.resize(WALL_NUMBERS, 0.0);
 
@@ -95,6 +102,7 @@ pub fn named_walls(layer: LayerWalls) -> Vec<(String, Region)> {
                 LoopKind::Hole => "hole",
                 LoopKind::Open => "line",
             };
+
             let depth = wall.depth;
 
             for path in wall.paths {
@@ -103,6 +111,7 @@ pub fn named_walls(layer: LayerWalls) -> Vec<(String, Region)> {
                     WallKind::Inner => "inner",
                     WallKind::Overhang => "overhang",
                 };
+
                 let sizes = [path.flow.width(), path.flow.height(), path.flow.area() as f32];
                 let [width, height, area] = sizes.map(f32::to_bits);
                 let name = format!("loop/{number}/{kind}/{depth}/{role}/{width:x}/{height:x}/{area:x}");

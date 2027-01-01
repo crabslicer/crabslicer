@@ -24,12 +24,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let layer_height = number(2)?.unwrap_or(0.2).to_string();
+
     let changes = Changes::from([
         ("layer_height", layer_height.clone()),
         ("initial_layer_print_height", layer_height),
         ("printable_area", "0x0,1000x0,1000x1000,0x1000".into()),
         ("printable_height", "1000".into()),
     ]);
+
     let plan = change(&Profiles::generic().choose(&Choice::default())?.plan?, &changes)?;
     let start = Instant::now();
     let sliced = slice(&[Object::alone(model.clone())], &plan, Default::default(), &|_| false)?;
@@ -39,10 +41,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("sliced in {:.2?}", start.elapsed());
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))?;
+
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
     let wait = || device.poll(wgpu::PollType::wait_indefinitely());
     let mut view = View::new(&device, [220.0, 220.0]);
@@ -55,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let start = Instant::now();
     let print = sliced.playback.print(&sliced.playback.scale(ColorBy::Speed));
+
     let moment = Moment {
         lines: print.lines.len(),
         nozzle: Some(Vec3::new(0.0, 0.0, model.size[2])),
@@ -80,11 +85,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             camera.orbit(Vec2::new(15.0, 0.0));
             let start = Instant::now();
             let models = vec![Standing { shape: 0, at: Vec2::ZERO, color: [0.6; 3] }];
+
             view.draw(
                 &device,
                 &queue,
                 &Picture { size: SIZE, camera, shift: Vec2::ZERO, palette: PALETTE, shown, models },
             );
+
             wait()?;
             times.push(start.elapsed());
         }

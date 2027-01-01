@@ -14,11 +14,13 @@ pub enum Kind {
     Int,
     Text,
     Percent,
+
     /// A number, or a percentage of another setting.
     FloatOrPercent,
     Point,
     Point3,
     Bool,
+
     /// One of a few names.
     Choice,
     PointGroup,
@@ -29,12 +31,16 @@ pub enum Kind {
 pub struct Definition {
     pub key: &'static str,
     pub kind: Kind,
+
     /// Has a value for each extruder, filament or such, not just one.
     pub is_list: bool,
+
     /// The setting that a percentage is of.
     pub percent_of: Option<&'static str>,
+
     /// Of a choice, in alphabetical order, with their numbers.
     pub names: Vec<(&'static str, i32)>,
+
     /// What it is unless a profile says otherwise.
     pub usual: Value,
     flags: &'static str,
@@ -113,6 +119,7 @@ static DEFINITIONS: LazyLock<BTreeMap<&'static str, Definition>> = LazyLock::new
 fn parse(line: &'static str) -> Option<Definition> {
     let columns: Vec<&'static str> = line.split('\t').collect();
     let &[key, kind, flags, percent_of, names, usual] = &columns[..] else { return None };
+
     let (kind, is_list) = match kind {
         "float" => (Kind::Float, false),
         "floats" => (Kind::Float, true),
@@ -135,8 +142,10 @@ fn parse(line: &'static str) -> Option<Definition> {
         "ints_groups" => (Kind::IntGroup, true),
         _ => return None,
     };
+
     let names = names.split('|').filter_map(|name| {
         let (name, number) = name.rsplit_once('=')?;
+
         Some((name, number.parse().ok()?))
     });
 
@@ -180,6 +189,7 @@ mod tests {
         }
 
         let choices = definitions().filter(|definition| definition.kind == Kind::Choice);
+
         assert!(choices.into_iter().all(|definition| !definition.names.is_empty()));
     }
 }

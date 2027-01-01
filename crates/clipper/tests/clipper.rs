@@ -38,6 +38,7 @@ const DEFAULT: Corner = Corner::Miter(3.0);
 fn from_least(mut polygon: Polygon) -> Polygon {
     let least = (0..polygon.points.len()).min_by_key(|&index| (polygon.points[index].x, polygon.points[index].y));
     polygon.points.rotate_left(least.unwrap_or(0));
+
     polygon
 }
 
@@ -57,6 +58,7 @@ fn offsets_a_square_with_a_hole() {
             polygon([(145, 145), (145, 155), (155, 155), (155, 145)]),
         ]
     );
+
     assert_eq!(
         regions_from_least(offset_to_regions(&[square_with_hole()], 5.0, DEFAULT)),
         [Region::new(
@@ -64,6 +66,7 @@ fn offsets_a_square_with_a_hole() {
             vec![polygon([(145, 145), (145, 155), (155, 155), (155, 145)])]
         )]
     );
+
     assert_eq!(
         regions_from_least(offset_twice(&[square_with_hole()], 5.0, -2.0, DEFAULT)),
         [Region::new(
@@ -79,6 +82,7 @@ fn offsetting_in_and_out_restores_a_large_square() {
         polygon([(20000000, 20000000), (0, 20000000), (0, 0), (20000000, 0)]),
         vec![polygon([(5000000, 15000000), (15000000, 15000000), (15000000, 5000000), (5000000, 5000000)])],
     );
+
     let result = offset_twice(std::slice::from_ref(&region), -1.0, 1.0, DEFAULT).unwrap();
 
     assert_eq!(result.len(), 1);
@@ -97,10 +101,12 @@ fn subtracting_makes_a_hole() {
 fn cuts_a_path_by_polygons() {
     let line = path([(50, 150), (300, 150)]);
     let clip = [square(), hole_in_square()];
+
     let lengths = |operation| {
         let parts = cut_paths(operation, [&line[..]], &clip).unwrap();
         let mut lengths: Vec<f64> = parts.iter().map(|part| path_length(part)).collect();
         lengths.sort_by(f64::total_cmp);
+
         lengths
     };
 
@@ -134,6 +140,7 @@ fn cuts_a_path_that_crosses_a_square_once() {
         (44730000, 25270000),
         (44730000, 31936670),
     ]);
+
     let clip = polygon([(75200000, 45200000), (54800000, 45200000), (54800000, 24800000), (75200000, 24800000)]);
 
     assert_eq!(cut_paths(Operation::Intersection, [&subject[..]], [&clip]).unwrap().len(), 1);
@@ -143,10 +150,12 @@ fn cuts_a_path_that_crosses_a_square_once() {
 #[test]
 fn keeps_a_closed_path_between_two_squares_whole() {
     let subject = path([(1975, 1975), (25, 1975), (25, 25), (1975, 25), (1975, 1975)]);
+
     let clip = [
         polygon([(2025, 2025), (-25, 2025), (-25, -25), (2025, -25)]),
         polygon([(525, 525), (525, 1475), (1475, 1475), (1475, 525)]),
     ];
+
     let result = cut_paths(Operation::Intersection, [&subject[..]], &clip).unwrap();
 
     assert_eq!(result.len(), 1);
@@ -164,6 +173,7 @@ fn keeps_the_length_of_a_path_that_is_all_inside() {
         (13883200, 19799999),
         (200000, 19799999),
     ]);
+
     let clip = polygon([
         (15257205, 18493894),
         (14350057, 20200000),
@@ -171,9 +181,11 @@ fn keeps_the_length_of_a_path_that_is_all_inside() {
         (-200000, -200000),
         (25196917, -200000),
     ]);
+
     let result = cut_paths(Operation::Intersection, [&subject[..]], [&clip]).unwrap();
 
     assert_eq!(result.len(), 1);
+
     assert_close(path_length(&result[0]), path_length(&subject));
 }
 
@@ -185,6 +197,7 @@ fn intersecting_keeps_the_hole() {
     let result = clip_to_regions(Operation::Intersection, [&square, &hole], [&band], FillRule::NonZero).unwrap();
 
     assert_eq!(result.len(), 1);
+
     assert_close(result[0].area(), 60.0 - 4.0);
 }
 
@@ -200,7 +213,9 @@ fn a_hole_in_two_squares_needs_two_holes_to_go_through() {
     );
 
     let result = clip_to_regions(Operation::Difference, [&square, &inner], [&hole], FillRule::NonZero).unwrap();
+
     assert_eq!(result.len(), 1);
+
     assert_close(result[0].area(), 1600.0 - 100.0);
 }
 
@@ -217,13 +232,17 @@ fn cutting_a_path_by_nothing_changes_nothing() {
 #[test]
 fn nested_contours_become_regions_with_the_same_area() {
     const UNIT: i64 = 1_000_000;
+
     let rectangle = |x: i64, y: i64, width: i64, height: i64| {
         polygon([(x, y), (x + width, y), (x + width, y + height), (x, y + height)].map(|(x, y)| (x * UNIT, y * UNIT)))
     };
+
     let reversed = |mut polygon: Polygon| {
         polygon.points.reverse();
+
         polygon
     };
+
     let contours = [
         rectangle(0, 0, 20, 10),
         reversed(rectangle(1, 1, 8, 8)),
@@ -231,13 +250,16 @@ fn nested_contours_become_regions_with_the_same_area() {
         rectangle(3, 3, 4, 4),
         rectangle(13, 3, 4, 4),
     ];
+
     let area: f64 = contours.iter().map(Polygon::area).sum();
     let polygons = clip(Operation::Union, &contours, [], FillRule::NonZero).unwrap();
     let regions = unite(&polygons, FillRule::NonZero).unwrap();
 
     assert!(area > 0.0);
+
     assert_close(polygons.iter().map(Polygon::area).sum(), area);
     assert_close(regions.iter().map(Region::area).sum(), area);
+
     assert_eq!(regions.iter().map(|region| region.polygons().count()).sum::<usize>(), polygons.len());
 }
 
@@ -295,6 +317,7 @@ fn a_misplaced_hole_goes_to_the_outline_around_it() {
 #[test]
 fn a_misplaced_hole_goes_to_the_innermost_outline() {
     let [mut subject, clip] = misplaced_hole();
+
     subject.extend([
         // A frame around it all, and an island in the hole.
         polygon([(-2000000, -2000000), (25000000, -2000000), (25000000, 33000000), (-2000000, 33000000)]),
@@ -311,6 +334,7 @@ fn a_misplaced_hole_may_touch_the_outline_around_it() {
         polygon([(1000000, 5000000), (1000000, 4000000), (6000000, 0)]),
         polygon([(1024999, 4500000), (1100011, 4574998), (1100011, 4450000)]),
     ];
+
     let clip = vec![
         polygon([(1500000, 5000000), (1062508, 4612507), (1212486, 4462504)]),
         polygon([(1100000, 4430000), (1024998, 4500001), (2000000, 3000000)]),
@@ -325,6 +349,7 @@ fn a_misplaced_island_is_a_region_of_its_own() {
         polygon([(5200000, 700000), (0, 5000000), (0, 0)]),
         polygon([(3100000, 825000), (3250000, 900001), (3250000, 1000000), (4000000, 1500000), (3000000, 500000)]),
     ];
+
     let clip = vec![
         polygon([(4500000, 1200000), (4000000, 1000000), (5000000, 800000)]),
         polygon([
@@ -344,6 +369,7 @@ fn a_misplaced_island_is_a_region_of_its_own() {
 #[test]
 fn a_misplaced_hole_may_be_close_to_an_island_in_it() {
     let [mut subject, clip] = misplaced_hole();
+
     subject.push(polygon([
         (4000020, 22000010),
         (4500000, 22150000),
@@ -360,6 +386,7 @@ fn a_misplaced_hole_may_be_close_to_an_island_in_it() {
 fn a_misplaced_hole_may_touch_the_outline_at_every_point() {
     let [mut subject, clip] = misplaced_hole();
     subject[0].points.extend(path([(7000000, 20000000), (20000000, 22000000)]));
+
     subject[2] =
         polygon([(1500002, 22999999), (20333332, 22999999), (19999999, 22000001), (6999998, 20000001), (12999995, 13)]);
 
@@ -377,7 +404,9 @@ fn regions_come_in_the_order_of_what_is_in_what() {
         polygon([(21, 1), (21, 4), (24, 4), (24, 1)]),
         polygon([(26, 6), (26, 10), (30, 10), (30, 6)]),
     ];
+
     let clip = [polygon([(31, -1), (33, -1), (33, 1), (31, 1)])];
+
     let expected = [
         Region::new(
             polygon([(31, 1), (32, 1), (32, 12), (20, 12), (20, 0), (31, 0)]),
@@ -407,6 +436,7 @@ fn a_contour_that_goes_back_over_its_own_sides_comes_to_an_end() {
         (3, 3),
         (2, 3),
     ]);
+
     let regions: f64 = unite([&contour], FillRule::EvenOdd).unwrap().iter().map(Region::area).sum();
     let polygons = clip(Operation::Union, [&contour], [], FillRule::EvenOdd).unwrap();
     let area: f64 = polygons.iter().map(Polygon::area).sum();
@@ -420,12 +450,15 @@ fn clipping_by_piece_gives_the_same() {
     const COUNT: i64 = 40;
     const CELL: i64 = 2_000_000;
     const SPAN: i64 = COUNT * CELL;
+
     let rectangle = |x: i64, y: i64, width: i64, height: i64| {
         polygon([(x, y), (x + width, y), (x + width, y + height), (x, y + height)])
     };
+
     let hole = |x, y, width, height| {
         let mut hole = rectangle(x, y, width, height);
         hole.points.reverse();
+
         hole
     };
 
@@ -441,10 +474,13 @@ fn clipping_by_piece_gives_the_same() {
         .map(|index| index * SPAN / 8)
         .map(|y| {
             let end = y + 900_000;
+
             polygon([(-CELL, y), (SPAN, y + CELL * 3), (SPAN, end + CELL * 3), (-CELL, end)])
         })
         .collect();
+
     clip.push(rectangle(SPAN / 4, SPAN / 4, SPAN / 2, SPAN / 2));
+
     clip.extend(
         (0..4).map(|index| hole(SPAN / 4 + 3_100_000 + index * 9_700_000, SPAN / 4 + 5_300_000, 5_000_000, 20_000_000)),
     );
@@ -455,15 +491,19 @@ fn clipping_by_piece_gives_the_same() {
             .flat_map(Region::polygons)
             .map(|contour| from_least(contour.clone()).points.iter().map(|point| (point.x, point.y)).collect())
             .collect();
+
         contours.sort();
+
         contours
     };
 
     for operation in [Operation::Difference, Operation::Intersection] {
         for (growth, tolerance) in [(0.0, 0), (10.0, 1)] {
             let grown = if growth == 0.0 { clip.clone() } else { offset_polygons(&clip, growth, DEFAULT).unwrap() };
+
             let whole =
                 clip_to_regions(operation, subject.iter().flat_map(Region::polygons), &grown, FillRule::NonZero);
+
             let (whole, pieces) =
                 (contours(whole.unwrap()), contours(clip_by_piece(operation, &subject, &clip, growth, 100).unwrap()));
 
@@ -500,11 +540,15 @@ fn offsets_a_box_by_a_constant() {
             let corner = Corner::Miter(miter);
 
             let result = offset(std::slice::from_ref(&solid), delta, corner).unwrap();
+
             assert_eq!(result.len(), 1);
+
             assert_close(result[0].area(), square_mm(side * side));
 
             let result = offset_to_regions(std::slice::from_ref(&hollow), delta, corner).unwrap();
+
             assert_eq!(result.len(), 1);
+
             assert_close(result[0].area(), square_mm(side * side - hole_side * hole_side));
         }
     }
@@ -519,6 +563,7 @@ fn cuts_off_the_sharp_corners_of_a_triangle() {
     let result = offset(&[triangle], S as f32, Corner::Miter(2.0)).unwrap();
 
     assert_eq!(result.len(), 1);
+
     assert_close(result[0].area(), square_mm(0.5 * side * side - 2.0 * tapered));
 }
 
@@ -562,10 +607,12 @@ fn refuses_coordinates_it_cannot_multiply() {
 #[test]
 fn areas_of_random_polygons_add_up() {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+
     let mut random = |below: i64| {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
+
         (state % below as u64) as i64
     };
 
@@ -580,14 +627,17 @@ fn areas_of_random_polygons_add_up() {
             clipper.add([&a.points[..]], Role::Subject);
             clipper.add([&b.points[..]], Role::Clip);
             let paths = clipper.execute(operation, FillRule::EvenOdd).unwrap();
+
             paths.into_iter().map(|path| Polygon::new(path).area()).sum::<f64>()
         };
+
         let (both, either) = (area(Operation::Intersection), area(Operation::Union));
         let (only_a, one) = (area(Operation::Difference), area(Operation::Xor));
 
         // Crossings are rounded to whole numbers, so on the small grid only the large one can be held to this.
         if grid > 12 {
             let slack = 1e-4 * either;
+
             assert!((either - both - one).abs() < slack, "round {round}: {either} {both} {one}");
             assert!(only_a > -slack && only_a < one + slack, "round {round}: {only_a} {one}");
         }
@@ -607,9 +657,11 @@ fn traces_which_contours_a_path_crosses() {
         .map(|part| {
             let mut places = part.iter().map(|spot| (spot.x, traced.crossing(*spot))).collect::<Vec<_>>();
             places.sort();
+
             places
         })
         .collect();
+
     parts.sort();
 
     assert_eq!(parts, [[(0, Some((1, 7))), (100, Some((1, 7)))], [(200, Some((2, 7))), (300, Some((2, 7)))],]);
@@ -618,11 +670,13 @@ fn traces_which_contours_a_path_crosses() {
 #[test]
 fn gives_a_path_a_width() {
     let line = path([(0, 0), (1000, 0)]);
+
     let area = |end| -> f64 {
         widen_path(&line, 100.0, Corner::default(), end).unwrap().iter().map(|polygon| polygon.area()).sum()
     };
 
     assert_close(area(End::Flat), 200_000.0);
+
     // Half a circle at each end.
     assert!((area(End::Round) - 200_000.0 - 31_416.0).abs() < 500.0);
 }
@@ -642,9 +696,11 @@ fn a_path_that_ends_where_it_starts_becomes_a_ring() {
 fn a_contour_by_itself_is_a_hole_if_it_runs_clockwise() {
     let mut contour = square();
     let grown = offset_polygons([&contour], 10.0, Corner::default()).unwrap();
+
     assert_eq!(grown.iter().map(Polygon::area).collect::<Vec<_>>(), [14_400.0]);
 
     contour.points.reverse();
     let shrunk = offset_polygon(&contour, 10.0, Corner::default()).unwrap();
+
     assert_eq!(shrunk.iter().map(Polygon::area).collect::<Vec<_>>(), [-6_400.0]);
 }

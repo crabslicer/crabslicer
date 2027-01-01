@@ -402,6 +402,7 @@ impl Sender {
 
             let note = "A file with the same name on the printer is replaced. Printing from CrabSlicer has only been tried \
                         on simulated printers so far, so stay near yours.";
+
             ui.label(RichText::new(note).color(look.dim));
             ui.add_space(6.0);
 
@@ -554,6 +555,7 @@ mod tests {
 
         while delivery.told.sent.load(Ordering::Relaxed) == 0 {
             assert!(began.elapsed() < Duration::from_secs(10));
+
             std::thread::sleep(QUICK);
         }
 
@@ -581,6 +583,7 @@ mod tests {
         let told = Told::default();
 
         assert!(told.go_to(CANCELED));
+
         let upload = Upload::bytes("crab.gcode", "G28\n");
 
         assert_eq!(deliver(&line(address), upload, true, &told, stopped), Outcome::Canceled);

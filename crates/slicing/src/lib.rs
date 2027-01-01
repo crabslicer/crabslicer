@@ -32,10 +32,13 @@ pub enum SlicingMode {
     /// Every contour as the mesh gives it: outlines counter-clockwise, holes clockwise.
     #[default]
     Regular,
+
     /// The same contours, but regions are filled by the even-odd rule.
     EvenOdd,
+
     /// Every contour counter-clockwise, which closes holes.
     Positive,
+
     /// Only the contour with the largest area, counter-clockwise. For vase mode.
     PositiveLargestContour,
 }
@@ -44,9 +47,11 @@ pub enum SlicingMode {
 pub struct SliceParams {
     pub scale: Scale,
     pub mode: SlicingMode,
+
     /// The layers below this one use `mode_below` instead; 0 for none.
     pub normal_below_layer: usize,
     pub mode_below: SlicingMode,
+
     /// Applied to the mesh before it is cut.
     pub transform: Transform,
 }
@@ -60,12 +65,16 @@ impl SliceParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliceError {
     Cancelled,
+
     /// The heights must be finite and may not go down.
     HeightsNotAscending,
+
     /// A triangle names a vertex the mesh does not have.
     NoSuchVertex,
+
     /// The model reaches too far from the origin, or is not made of finite numbers.
     OutOfRange,
+
     /// The contours of a layer could not be united into regions.
     Unresolved,
 }
@@ -171,6 +180,7 @@ fn apply_mode(mut polygons: Vec<Polygon>, mode: SlicingMode) -> Vec<Polygon> {
         SlicingMode::Regular | SlicingMode::EvenOdd => polygons,
         SlicingMode::Positive => {
             polygons.iter_mut().for_each(Polygon::make_counter_clockwise);
+
             polygons
         }
         SlicingMode::PositiveLargestContour => {

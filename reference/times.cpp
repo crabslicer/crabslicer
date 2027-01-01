@@ -29,6 +29,7 @@ static void write(float value) { fwrite(&value, sizeof value, 1, stdout); }
 int main(int argc, char **argv)
 {
     std::ifstream file(argc == 2 ? argv[1] : "", std::ios::binary);
+
     if (!file)
         return 2;
 
@@ -38,10 +39,13 @@ int main(int argc, char **argv)
     for (std::string line; std::getline(file, line) && !line.empty(); ) {
         size_t      tab = line.find('\t');
         std::string text;
+
         if (tab == std::string::npos || !unescape_string_cstyle(line.substr(tab + 1), text))
             return 2;
+
         job_text.settings.emplace_back(line.substr(0, tab), text);
     }
+
     std::string gcode((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 
     PrintConfig &config = *new PrintConfig();
@@ -62,8 +66,10 @@ int main(int argc, char **argv)
     write(processor.get_first_layer_time(normal));
 
     const auto &moves = processor.get_result().moves;
+
     for (size_t i = 1; i < moves.size(); ++ i) {
         const GCodeProcessorResult::MoveVertex &move = moves[i];
+
         // All of these fit a float exactly, but for the line of very long files.
         for (float value : { float(move.gcode_id), float(move.type), float(move.extrusion_role), float(move.layer_id),
                              float(move.internal_only), move.position.x(), move.position.y(), move.position.z(),
@@ -72,6 +78,7 @@ int main(int argc, char **argv)
                              move.time[0], move.actual_feedrate })
             write(value);
     }
+
     fflush(stdout);
     // Nothing is cleaned up.
     _exit(0);

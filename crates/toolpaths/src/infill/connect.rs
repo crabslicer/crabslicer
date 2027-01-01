@@ -47,19 +47,25 @@ pub(super) fn join_lines(lines: Vec<Path>, contours: &[Polygon], bounds: Bounds,
 #[derive(Clone, Copy, Debug)]
 struct End {
     contour: usize,
+
     /// The number of the point on the contour.
     point: usize,
+
     /// How far along the contour it is from its first point.
     place: f64,
+
     /// The ends beside it on the same contour, or itself.
     before: usize,
     after: usize,
+
     /// How much of the contour is free on either side.
     free_before: f64,
     free_after: f64,
     is_used: bool,
+
     /// Whether the line goes on from here to another.
     is_joined: bool,
+
     /// Whether some of the contour up to the next end is taken.
     is_cut_before: bool,
     is_cut_after: bool,
@@ -91,6 +97,7 @@ impl End {
 #[derive(Default)]
 struct Contour {
     points: Vec<Point>,
+
     /// How far each point is along the contour, and at last the whole length.
     places: Vec<f64>,
 }
@@ -145,6 +152,7 @@ impl Contour {
             if distance >= length {
                 let part = (length - done) / (distance - done);
                 path.push(point_between(self.points[before], self.points[point], part));
+
                 return;
             }
 
@@ -168,9 +176,11 @@ fn point_between(a: Point, b: Point, part: f64) -> Point {
 /// End `2n` is the first point of line `n`, and `2n + 1` the last.
 struct Graph<'a> {
     lines: Vec<Path>,
+
     /// The line each has become part of, or itself.
     joined_to: Vec<usize>,
     contours: Vec<Contour>,
+
     /// `None` when it is on no contour.
     ends: Vec<Option<End>>,
     joining: &'a Joining,
@@ -180,6 +190,7 @@ struct Graph<'a> {
 impl<'a> Graph<'a> {
     fn new(lines: Vec<Path>, contours: &[Polygon], bounds: Bounds, joining: &'a Joining) -> Self {
         let nothing = joining.scale.scaled(EPSILON);
+
         let mut graph = Self {
             joined_to: (0..lines.len()).collect(),
             contours: Vec::with_capacity(contours.len()),
@@ -221,6 +232,7 @@ impl<'a> Graph<'a> {
         }
 
         graph.mark_taken(&on_contours, bounds);
+
         graph
     }
 
@@ -239,11 +251,13 @@ impl<'a> Graph<'a> {
         let mut places: Vec<_> = (0..self.ends.len())
             .filter_map(|end| {
                 let closest = grid.closest(contours, self.point_of(end), self.nothing as i64)?;
+
                 Some(Place { side: closest.side, part: closest.part, end })
             })
             .collect();
 
         places.sort_by(|a, b| a.side.cmp(&b.side).then(a.part.total_cmp(&b.part)));
+
         places
     }
 
@@ -334,6 +348,7 @@ impl<'a> Graph<'a> {
             (*only, *only)
         } else {
             let first_from = |place: f64| ends.get(first_not(ends, |&end| self.end(end).place < place));
+
             (*first_from(start).unwrap_or(&ends[0]), *first_from(end).unwrap_or(&ends[0]))
         };
 
@@ -395,6 +410,7 @@ impl<'a> Graph<'a> {
             .filter(|&end| self.ends[end].is_some() && self.can_join_after(end))
             .map(|end| (self.length_to(end, self.end(end).after), end))
             .collect();
+
         arcs.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         for (length, start) in self.best_order(arcs) {
@@ -477,11 +493,13 @@ impl<'a> Graph<'a> {
 
             let End { before, after, is_cut_before, is_cut_after, .. } = *self.end(index);
             let is_open = |other: usize, is_cut: bool| other != index && !is_used[other] && !is_cut;
+
             let to_before = if is_open(before, is_cut_before || self.end(before).is_cut_after) {
                 self.length_to(before, index)
             } else {
                 f64::MAX
             };
+
             let to_after = if is_open(after, is_cut_after || self.end(after).is_cut_before) {
                 self.length_to(index, after)
             } else {
@@ -574,6 +592,7 @@ impl<'a> Graph<'a> {
             // Towards the nearest loose end, where the next line is likely to start.
             let to_before = self.length_to_loose(index, line, true);
             let to_after = self.length_to_loose(index, line, false);
+
             let is_back = if to_before < to_after && free_before > self.nothing {
                 true
             } else if to_after < to_before && free_after > self.nothing {
@@ -662,6 +681,7 @@ impl<'a> Graph<'a> {
                 let next = if is_back { from.before } else { from.after };
                 let to = *self.end(next);
                 let contour = &self.contours[first.contour];
+
                 let length =
                     if is_back { contour.between(to.place, from.place) } else { contour.between(from.place, to.place) };
 
@@ -753,9 +773,11 @@ fn shortened(line: &[Point], length: f64) -> Vec<(Vector, Vector)> {
     let Some((first, start, start_part)) = place_along(line.iter().copied(), length) else {
         return Vec::new();
     };
+
     let Some((last, end, end_part)) = place_along(line.iter().rev().copied(), length) else {
         return Vec::new();
     };
+
     let last = line.len() - 2 - last;
     let end_part = 1.0 - end_part;
 
@@ -784,6 +806,7 @@ fn place_along(points: impl Iterator<Item = Point>, mut distance: f64) -> Option
 
             if length > distance {
                 let part = distance / length;
+
                 return Some((index - 1, plus(before, times(along, part)), part));
             }
 
@@ -815,6 +838,7 @@ fn overlap(side: (Vector, Vector), line: (Vector, Vector), radius: f64, nothing:
 
     if length < nothing * nothing {
         let center = middle(side);
+
         let distance =
             if line_length > nothing { distance_squared(line, center) } else { square(minus(middle(line), center)) };
 
@@ -822,6 +846,7 @@ fn overlap(side: (Vector, Vector), line: (Vector, Vector), radius: f64, nothing:
     }
 
     let (mut start, mut end) = (f64::MAX, -f64::MAX);
+
     let mut extend = |part: Option<(f64, f64)>| {
         if let Some((low, high)) = part {
             start = start.min(low);

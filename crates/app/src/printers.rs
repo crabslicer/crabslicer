@@ -452,17 +452,21 @@ pub mod tests {
                     true if asked.starts_with("get /server/files/gcodes/crab.gcode") => ("200 OK", GCODE.into()),
                     true if asked.starts_with("post /printer/objects/query") => {
                         stand.asked += 1;
+
                         ("200 OK", stand.status())
                     }
                     true if asked.starts_with("post /server/files/upload") => {
                         stand.obey("upload");
+
                         ("201 Created", r#"{"result": {"item": {"path": "crab.gcode", "root": "gcodes"}}}"#.into())
                     }
                     true => ("200 OK", r#"{"result": {"state": "ready", "hostname": "voron"}}"#.into()),
                 };
+
                 drop(stand);
 
                 let length = body.len();
+
                 let _ =
                     write!(stream, "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}");
             }

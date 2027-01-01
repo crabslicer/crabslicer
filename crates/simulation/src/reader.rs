@@ -92,6 +92,7 @@ struct Limits {
     speeds: [f32; 4],
     jerks: [f32; 4],
     junction_deviation: f32,
+
     /// While it prints, and while it travels.
     least_speeds: [f32; 2],
 }
@@ -118,11 +119,13 @@ pub(crate) struct Reader {
     printing: Limited,
     retracting: Limited,
     traveling: Limited,
+
     /// How much filament is fed, compared with what the G-code says.
     flow: f32,
 
     /// The one being read, counted from one.
     pub line: u32,
+
     /// How many of them were moves.
     move_lines: u32,
     layer: u32,
@@ -131,10 +134,13 @@ pub(crate) struct Reader {
     pub is_filament_relative: bool,
     pub from: Axes,
     pub to: Axes,
+
     /// Where the G-code's own zero is.
     origin: Axes,
+
     /// Repetier can go back to a place.
     kept: Option<(Axes, f32)>,
+
     /// Klipper can go back to many.
     states: BTreeMap<String, State>,
     pub speed: f32,
@@ -143,11 +149,14 @@ pub(crate) struct Reader {
     is_wiping: bool,
     is_preparation: bool,
     has_filament: bool,
+
     /// The last that the G-code chose, though there is only the first.
     tool: u32,
     has_measured_bed: bool,
+
     /// After the print, what the printer waits for does not count.
     is_at_end: bool,
+
     /// As the comments say. Zero until they do.
     told_width: f32,
     told_height: f32,
@@ -252,6 +261,7 @@ impl Reader {
 
         if let Some(comment) = line.comment() {
             self.read_comment(comment);
+
             return Ok(());
         }
 
@@ -265,19 +275,23 @@ impl Reader {
                 "SET_VELOCITY_LIMIT" => {
                     return {
                         self.limit_as_klipper(line);
+
                         Ok(())
                     };
                 }
                 "SET_PRESSURE_ADVANCE" => {
                     self.pressure_advance = line.last_setting("ADVANCE").unwrap_or(self.pressure_advance);
+
                     return Ok(());
                 }
                 "SAVE_GCODE_STATE" => {
                     self.keep_state(line);
+
                     return Ok(());
                 }
                 "RESTORE_GCODE_STATE" => {
                     self.restore_state(line);
+
                     return Ok(());
                 }
                 _ => {}
@@ -388,10 +402,12 @@ impl Reader {
                 }
 
                 change(&mut self.limits.jerks, line, 1.0);
+
                 self.limits.least_speeds = [
                     number('S').unwrap_or(self.limits.least_speeds[0]),
                     number('T').unwrap_or(self.limits.least_speeds[1]),
                 ];
+
                 self.limits.junction_deviation = number('J').unwrap_or(self.limits.junction_deviation);
             }
             "M221" => {
@@ -486,6 +502,7 @@ impl Reader {
     fn limit_as_klipper(&mut self, line: Line) {
         const STEADY_SHARE: &str = "MINIMUM_CRUISE_RATIO";
         let is_share = |value: f32| (0.0..1.0).contains(&value);
+
         // It replaces the older way to say the same.
         let has_share =
             line.number_parameters().any(|(name, value)| name.eq_ignore_ascii_case(STEADY_SHARE) && is_share(value));
@@ -548,11 +565,13 @@ impl Reader {
         // It is none of the G-code's own moves.
         self.move_lines = self.move_lines.wrapping_sub(1);
         let speed_before = self.speed;
+
         self.go(Words {
             axes: [None, None, None, Some(f64::from(length as f32))],
             speed: Some(f64::from((speed * 60.0) as f32)),
             ..Words::default()
         });
+
         self.speed = speed_before;
     }
 
@@ -623,6 +642,7 @@ impl Reader {
             has_changed: false,
             outlook: Outlook::default(),
         });
+
         self.planner.stop(&mut self.moves, self.load_time, Some(MoveKind::ToolChange));
     }
 
@@ -662,6 +682,7 @@ impl Reader {
 
         let is_up = by[2] != 0.0;
         let is_across = by[0] != 0.0 || by[1] != 0.0;
+
         let kind = if self.is_wiping {
             MoveKind::Wipe
         } else if by[E] > 0.0 && is_across {
@@ -768,8 +789,10 @@ impl Reader {
         let feeds = |speed: f32| {
             let mut feeds: Axes = by.map(|by| f64::from(speed) * by * f64::from(per_length));
             feeds[E] *= f64::from(self.flow);
+
             feeds
         };
+
         let mut feeds = feeds(speed);
         let mut factor: f32 = 1.0;
 
@@ -788,6 +811,7 @@ impl Reader {
         let mut acceleration = match kind {
             _ if is_klipper && is_only_filament => {
                 let most = self.limits.accelerations[E];
+
                 if most > 0.0 { most } else { self.retracting.value }
             }
             _ if is_klipper => self.printing.value,
@@ -810,8 +834,10 @@ impl Reader {
         }
 
         let course = Course { length, acceleration, ..Course::default() };
+
         let mut side =
             Side { speed, safe_speed: 0.0, feeds, direction, wide_direction: with_length_one(by.map(|by| by as f32)) };
+
         let before = self.planner.last().filter(|_| self.last.speed > 0.0001);
         let mut outlook = Outlook::default();
         let mut most_start_speed = 0.0;
@@ -859,6 +885,7 @@ impl Reader {
             has_changed: true,
             outlook,
         };
+
         block.plan();
 
         self.planner.push(block);
@@ -870,8 +897,10 @@ impl Reader {
         let flat = |[x, y, _]: [f32; 3]| {
             let squared = x * x + y * y;
             let size = squared.sqrt();
+
             (squared > 0.0).then(|| [x / size, y / size])
         };
+
         let (before, after) = (flat(self.last.direction)?, flat(direction)?);
         let change = [after[0] - before[0], after[1] - before[1]];
         let change = (change[0] * change[0] + change[1] * change[1]).sqrt();
@@ -901,6 +930,7 @@ impl Reader {
         // Marlin 2 says how far corners may be rounded instead.
         self.limits.accelerations.map(|most| {
             let acceleration = if acceleration <= 0.0 { self.printing.value } else { acceleration };
+
             let acceleration = match (most > 0.0, acceleration > 0.0) {
                 (true, true) => acceleration.min(most),
                 (true, false) => most,
@@ -930,6 +960,7 @@ impl Reader {
         if is_outer_wall {
             self.watch_outer_wall(true);
             self.wall_start.get_or_insert(place);
+
             return;
         }
 
@@ -957,12 +988,15 @@ impl Reader {
     fn add(&mut self, kind: MoveKind) {
         let by: Axes = std::array::from_fn(|axis| self.to[axis] - self.from[axis]);
         let [x, y, z, e] = by.map(|by| by.abs() as f32 > 0.0);
+
         let acceleration = match kind {
             MoveKind::Travel => self.traveling.value,
             MoveKind::Retract | MoveKind::Unretract => self.retracting.value,
             _ => self.printing.value,
         };
+
         let jerks = self.jerks(acceleration);
+
         let jerk = match (x, y, z, e) {
             (false, false, false, true) => jerks[E],
             (false, false, true, _) => jerks[2],
@@ -970,6 +1004,7 @@ impl Reader {
             (false, true, ..) => jerks[1],
             _ => jerks[0].min(jerks[1]),
         };
+
         let layer = self.layer.max(1) - 1;
         let [to_x, to_y, to_z] = [self.to[0], self.to[1], self.to[2] - f64::from(self.height_offset)];
 

@@ -303,6 +303,7 @@ impl PrintView {
             }
             _ => (Shown::Models, Camera::home(Vec3::ZERO, 130.0)),
         };
+
         self.last = Some(Instant::now());
 
         let camera = self.camera.get_or_insert(usual);
@@ -425,6 +426,7 @@ mod tests {
             let next = glide(playback, at, target, 0.05);
 
             assert!(playback.time_at(next) >= playback.time_at(at) && next.done <= target.done);
+
             at = next;
         }
 

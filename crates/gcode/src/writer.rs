@@ -24,32 +24,43 @@ pub struct Writer {
     pub text: String,
     params: GcodeParams,
     digits: Digits,
+
     /// Where the head can go, in units on the bed. Without corners, nobody knows.
     bed_outline: Polygon,
     scale: Scale,
     pub is_first_layer: bool,
+
     /// Where the head is, in millimetres on the bed.
     pub position: [f64; 3],
+
     /// Before the first move, nobody knows where the head is.
     is_position_known: bool,
+
     /// How far above its layer the head is.
     lifted: f64,
+
     /// How far the next travel lifts it.
     to_lift: f64,
     lift_slope: f64,
+
     /// In millimetres a minute.
     pub speed: f64,
+
     /// How much filament is pulled back.
     retracted: f64,
+
     /// How much more is pushed forward again.
     return_extra: f64,
+
     /// Where the filament is, if that is counted at all.
     filament: f64,
+
     /// What rounding left out of the commands so far, if they are precise.
     unfed: f64,
     print_acceleration: u32,
     travel_acceleration: u32,
     jerk: f64,
+
     /// The last one set, and whether the printer waited for it.
     bed: (u32, bool),
 }
@@ -93,6 +104,7 @@ impl Writer {
     /// Metric, places counted from the corner of the bed, and filament counted from the last command or retraction.
     pub fn units(&mut self) {
         self.text.push_str("G90\nG21\n");
+
         self.text.push_str(if self.params.is_filament_absolute {
             "M82 ; use absolute distances for extrusion\nG92 E0\n"
         } else {
@@ -119,6 +131,7 @@ impl Writer {
     pub fn heat_chamber(&mut self, degrees: u32) {
         let [on, off] =
             if self.params.cooling.additional_fan.is_some() { ["M106 P2 S255 \n", "M106 P2 S0 \n"] } else { [""; 2] };
+
         let _ = write!(self.text, "{on}M191 S{degrees} ;set chamber_temperature and wait for it to be reached\n{off}");
     }
 
@@ -165,9 +178,11 @@ impl Writer {
 
     fn klipper_acceleration(&self, acceleration: u32) -> String {
         let share = self.params.accelerations.in_short_moves;
+
         // Older versions know the first, newer ones the second.
         let in_short_moves = share.map(|percent| {
             let [acceleration, rest] = [f64::from(acceleration) * percent / 100.0, 1.0 - percent / 100.0];
+
             format!(" ACCEL_TO_DECEL={} MINIMUM_CRUISE_RATIO={}", general(acceleration), general(rest))
         });
 

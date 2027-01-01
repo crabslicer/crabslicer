@@ -11,6 +11,7 @@
 pub struct Spline {
     start: f32,
     segment: f32,
+
     /// Two rows, x and y.
     coefficients: [Vec<f32>; 2],
 }
@@ -62,6 +63,7 @@ impl Spline {
 
         (first..first + SPAN).map(move |index| {
             let distance = (start + index as f32 * segment - height) / segment;
+
             (index.clamp(0, last) as usize, kernel(distance))
         })
     }
@@ -79,6 +81,7 @@ fn kernel(distance: f32) -> f32 {
 
     if x <= 1.0 {
         let square = x * x;
+
         return TWO_THIRDS - square + 0.5 * (square * x);
     }
 
@@ -91,6 +94,7 @@ fn kernel(distance: f32) -> f32 {
 struct Matrix {
     rows: usize,
     columns: usize,
+
     /// Column by column.
     values: Vec<f32>,
 }
@@ -119,6 +123,7 @@ struct Solver {
     matrix: Matrix,
     factors: Vec<f32>,
     row_swaps: Vec<usize>,
+
     /// Which column of the equations each column was.
     columns: Vec<usize>,
     rank: usize,
@@ -242,6 +247,7 @@ fn make_mirror(column: &mut [f32]) -> (f32, f32) {
 
     if squared <= f32::MIN_POSITIVE {
         rest.fill(0.0);
+
         return (0.0, first);
     }
 
@@ -255,6 +261,7 @@ fn make_mirror(column: &mut [f32]) -> (f32, f32) {
 fn mirror_column(column: &mut [f32], mirror: &[f32], factor: f32) {
     if mirror.is_empty() {
         column[0] *= 1.0 - factor;
+
         return;
     }
 
@@ -282,6 +289,7 @@ mod tests {
 
         for (height, place) in heights.iter().zip(&places).skip(5).take(40) {
             let fitted = curve.at(*height);
+
             assert!((fitted[0] - place[0]).abs() < 0.15 && (fitted[1] - place[1]).abs() < 0.15, "{fitted:?} {place:?}");
         }
     }
@@ -291,6 +299,7 @@ mod tests {
         let mut matrix = Matrix::new(3, 2);
         [1.0, 1.0, 1.0, 1.0, 2.0, 3.0].iter().enumerate().for_each(|(index, value)| matrix.values[index] = *value);
         let solution = Solver::new(matrix).solve(vec![3.0, 5.0, 7.0]);
+
         assert!((solution[0] - 1.0).abs() < 1e-5 && (solution[1] - 2.0).abs() < 1e-5, "{solution:?}");
     }
 }

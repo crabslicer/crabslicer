@@ -29,8 +29,10 @@ impl OutlineTree {
         for polygon in regions.iter().flat_map(Region::polygons) {
             let place = |index: usize| {
                 let point = polygon.points[index % polygon.points.len()];
+
                 [point.x, point.y].map(|value| value as f64 * scale.mm_per_unit())
             };
+
             lines.extend((0..polygon.points.len()).map(|index| (place(index), place(index + 1))));
         }
 
@@ -59,8 +61,10 @@ impl OutlineTree {
 
         let distance = |place: &Place| {
             let [x, y] = [place[0] - from[0], place[1] - from[1]];
+
             x * x + y * y
         };
+
         found.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
 
         found
@@ -134,6 +138,7 @@ impl Node {
                 let touches = |half: &Node| {
                     (0..2).all(|axis| {
                         let (from, to) = (line.0[axis], line.1[axis]);
+
                         half.min[axis] <= from.max(to) && from.min(to) <= half.max[axis]
                     })
                 };
@@ -158,6 +163,7 @@ impl Node {
             Content::Halves(halves) => {
                 let [low, high] = halves.each_ref().map(|half| half.count_sides(place, axis));
                 let (low, high) = (low?, high?);
+
                 return Some((low.0 + high.0, low.1 + high.1));
             }
         };
@@ -227,8 +233,10 @@ mod tests {
     fn is_negative_inside() {
         let square = |from: i64, to: i64| {
             let corners = [(from, from), (to, from), (to, to), (from, to)];
+
             Polygon::new(corners.iter().map(|&(x, y)| Point::new(x * 1_000_000, y * 1_000_000)).collect())
         };
+
         let mut hole = square(4, 6);
         hole.points.reverse();
         let tree = OutlineTree::new(&[Region::new(square(0, 10), vec![hole])], Scale::STANDARD);

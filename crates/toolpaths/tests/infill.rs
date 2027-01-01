@@ -29,6 +29,7 @@ fn usual() -> InfillParams {
 fn prepare(layers: &[Vec<Region>], params: &InfillParams) -> (Vec<Vec<Surface>>, Vec<LayerWalls>) {
     let vase_bottom_layers = params.is_vase.then_some(params.bottom_layers as usize);
     let surfaces = SurfaceParams { walls: params.walls, vase_bottom_layers, ..SurfaceParams::default() };
+
     let walls = WallParams {
         walls: params.walls,
         vase_bottom_layers,
@@ -81,8 +82,10 @@ fn a_block_is_solid_at_the_top_and_the_bottom() {
 fn shells_are_as_thick_as_asked_for() {
     let solid_layers = |params: InfillParams| {
         let areas = areas_of(&vec![vec![block(0, 0, 20, 20)]; 30], &params);
+
         areas.iter().filter(|layer| area(layer, FillKind::Sparse) < 1.0).count()
     };
+
     let bare = InfillParams { top_layers: 0, bottom_layers: 0, top_thickness: 0.0, ..usual() };
 
     assert_eq!(solid_layers(bare), 0);
@@ -107,16 +110,19 @@ fn a_table_top_is_a_bridge_between_its_legs() {
     let areas = areas_of(&layers, &usual());
 
     let bridges: Vec<_> = areas[10].iter().filter(|area| area.kind == FillKind::Bridge).collect();
+
     assert_eq!(bridges.len(), 1);
     // From one leg to the other, a little of each included.
     assert!((330.0..460.0).contains(&area(&areas[10], FillKind::Bridge)));
 
     let across = bridges[0].bridge_angle.unwrap() % std::f64::consts::PI;
+
     assert!(across.min(std::f64::consts::PI - across) < 0.01, "{across}");
 
     let infill = make_infill(&areas, &heights(areas.len()), &usual(), &|| false).unwrap();
     let bridge = infill[10].iter().find(|infill| infill.kind == FillKind::Bridge).unwrap();
     let longest = bridge.paths.iter().flat_map(|path| path.windows(2)).map(path_length).fold(0.0, f64::max);
+
     assert!(longest > 20.0 * MM as f64, "{longest}");
 }
 
@@ -130,6 +136,7 @@ fn a_bridge_over_sparse_infill_runs_across_its_lines() {
 
     for bridge in bridges {
         let angle = bridge.bridge_angle.unwrap().to_degrees() % 180.0;
+
         assert!((angle - 120.0).abs() < 1.0, "{angle}");
     }
 }
@@ -140,12 +147,16 @@ fn a_bridge_over_sparse_infill_runs_across_its_lines() {
 fn nothing_stays_open_beside_the_bridges_in_a_stepped_pyramid() {
     const SIZE: i64 = 30 * MM;
     const STEP: i64 = 1_200_000;
+
     let square = |step: i64| {
         let (low, high) = (step * STEP, SIZE - step * STEP);
         let corners = [(low, low), (high, low), (high, high), (low, high)];
+
         vec![Region::new(Polygon::new(corners.map(|(x, y)| Point::new(x, y)).to_vec()), Vec::new())]
     };
+
     let layers: Vec<_> = (-9..=10).map(|step| square(step.max(0))).collect();
+
     let params = InfillParams {
         walls: 2,
         top_layers: 5,
@@ -156,8 +167,10 @@ fn nothing_stays_open_beside_the_bridges_in_a_stepped_pyramid() {
         sparse_pattern: Pattern::Grid,
         ..usual()
     };
+
     let (_, walls) = prepare(&layers, &params);
     let areas = areas_of(&layers, &params);
+
     assert!(areas.iter().flatten().any(|area| area.kind == FillKind::InternalBridge));
 
     for (number, (walls, areas)) in walls.iter().zip(&areas).enumerate() {
@@ -168,8 +181,10 @@ fn nothing_stays_open_beside_the_bridges_in_a_stepped_pyramid() {
         // Short pieces at the corners do no harm.
         for hole in offset_twice(&open, -1e5, 1e5, Corner::Miter(3.0)).unwrap() {
             let points = &hole.outline.points;
+
             let length =
                 |of: fn(&Point) -> i64| points.iter().map(of).max().unwrap() - points.iter().map(of).min().unwrap();
+
             assert!(length(|point| point.x).max(length(|point| point.y)) <= 2 * MM, "{number}: {points:?}");
         }
     }
@@ -178,8 +193,10 @@ fn nothing_stays_open_beside_the_bridges_in_a_stepped_pyramid() {
 #[test]
 fn small_sparse_areas_are_filled_up() {
     let layers = vec![vec![block(0, 0, 5, 5)]; 20];
+
     let sparse = |least_sparse_area| {
         let params = InfillParams { least_sparse_area, ..usual() };
+
         areas_of(&layers, &params).iter().map(|layer| area(layer, FillKind::Sparse)).sum::<f64>()
     };
 
@@ -197,6 +214,7 @@ fn lines_use_as_much_plastic_as_the_solid_they_make() {
     for (areas, infill) in areas.iter().zip(&infill) {
         for kind in [FillKind::Top, FillKind::Bottom, FillKind::Solid] {
             let room = area(areas, kind) * params.layer_height;
+
             let printed: f64 = infill
                 .iter()
                 .filter(|infill| infill.kind == kind)
@@ -237,6 +255,7 @@ fn layers_without_anything_are_fine() {
 
     let layers = [vec![block(0, 0, 20, 20)], Vec::new(), vec![block(0, 0, 20, 20)]];
     let areas = areas_of(&layers, &usual());
+
     assert_eq!(kinds(&areas[0]), [FillKind::Bottom]);
     assert!(areas[1].is_empty());
     assert_eq!(kinds(&areas[2]), [FillKind::Bridge]);
@@ -250,10 +269,12 @@ fn can_be_cancelled() {
 
     let is_asked = AtomicBool::new(false);
     let cancel = || is_asked.swap(true, Ordering::Relaxed);
+
     assert_eq!(
         find_fill_areas(&layers, &heights(layers.len()), &surfaces, &walls, &usual(), &cancel),
         Err(ToolpathError::Cancelled)
     );
+
     assert_eq!(make_infill(&areas, &heights(areas.len()), &usual(), &|| true), Err(ToolpathError::Cancelled));
 }
 
@@ -261,10 +282,13 @@ fn can_be_cancelled() {
 fn settings_that_make_no_sense_are_errors() {
     let layers = [vec![block(0, 0, 20, 20)]];
     let (surfaces, walls) = prepare(&layers, &usual());
+
     let error = |params: InfillParams| {
         let error =
             find_fill_areas(&layers, &heights(layers.len()), &surfaces, &walls, &params, &|| false).unwrap_err();
+
         assert_eq!(make_infill(&[], &heights(0), &params, &|| false), Err(error));
+
         error
     };
 
@@ -282,9 +306,11 @@ fn settings_that_make_no_sense_are_errors() {
     assert_eq!(error(InfillParams { layer_height: 3.0, ..usual() }), ToolpathError::LineTooNarrow);
 
     let missing = find_fill_areas(&layers, &heights(layers.len()), &surfaces, &[], &usual(), &|| false);
+
     assert_eq!(missing, Err(ToolpathError::LayersDiffer));
 
     // Two metres from the origin.
     let far = vec![vec![FillArea { kind: FillKind::Solid, region: block(2000, 0, 20, 20), bridge_angle: None }]];
+
     assert_eq!(make_infill(&far, &heights(1), &usual(), &|| false), Err(ToolpathError::OutOfRange));
 }

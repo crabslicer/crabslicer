@@ -56,6 +56,7 @@ struct Layers<'a> {
     heights: &'a LayerHeights,
     walls: &'a [LayerWalls],
     params: &'a InfillParams,
+
     /// What bridges are made of, and how far apart its threads are in units.
     thread: Flow,
     spacing: f64,
@@ -76,6 +77,7 @@ pub(super) fn add_bridges(
 
     let candidates = for_each_layer(areas.len(), |layer| {
         go_on()?;
+
         Ok(layers.find_candidates(layer)?)
     })?;
 
@@ -101,12 +103,14 @@ pub(super) fn add_bridges(
     })?;
 
     let mut bridges_of: Vec<Option<Vec<Candidate>>> = vec![None; areas.len() + 1];
+
     for job in bridges.into_iter().flatten() {
         bridges_of[job.layer] = Some(job.candidates);
     }
 
     for_each_layer(areas.len(), |layer| {
         go_on()?;
+
         Ok(layers.put_in(layer, bridges_of[layer].as_deref(), bridges_of[layer + 1].as_deref())?)
     })
 }
@@ -198,6 +202,7 @@ impl Layers<'_> {
         for job in jobs {
             let boxes: Vec<Polygon> =
                 job.candidates.iter().map(|candidate| outline_of(bounds_of(&candidate.area).grown(reach))).collect();
+
             let covered = united(&boxes)?;
             let top = self.heights.top(job.layer);
 
@@ -233,9 +238,11 @@ impl Layers<'_> {
         }
 
         let gap = self.params.scale.scaled(EPSILON) as f32;
+
         let whole = |regions: &[Region]| {
             offset_twice(&unite(polygons(regions), FillRule::NonZero)?, gap, -gap, Corner::default())
         };
+
         let (sparse, others) = (whole(&sparse)?, whole(&others)?);
 
         clip(Operation::Difference, polygons(&sparse), polygons(&others), FillRule::NonZero)
@@ -250,12 +257,14 @@ impl Layers<'_> {
 
         let height = self.thread.height() * HEIGHT_NEEDED;
         let bottom = self.heights.top(layer) - f64::from(height) - EPSILON;
+
         let filled: Vec<Polygon> = done
             .iter()
             .rev()
             .take_while(|below| self.heights.top(below.layer) >= bottom)
             .flat_map(|below| below.candidates.iter().flat_map(|bridge| bridge.area.iter().cloned()))
             .collect();
+
         let deep = grown(&difference(&self.deep_infill(layer, height)?, &filled)?, spacing * 1.5)?;
 
         let tops = polygons_of(areas, |kind| kind == FillKind::Top);
@@ -292,6 +301,7 @@ impl Layers<'_> {
 
             let beside =
                 |polygons: &[Polygon], share: f32| offset_polygons(polygons, share * spacing as f32, Corner::default());
+
             let edges = [beside(&inside, 1.3)?, beside(&limits, 0.3)?];
             let mut supports: Vec<Path> = edges.iter().flatten().map(open).collect();
             let mut angle = angle_across(&parts, if anchors.is_empty() { &supports } else { &anchors }, params.scale);
@@ -323,8 +333,10 @@ impl Layers<'_> {
 
             if !area.is_empty() {
                 let bounds = bounds_of(&area).grown(gap as i64);
+
                 let (near, mut rest): (Vec<Polygon>, Vec<Polygon>) =
                     room.into_iter().partition(|polygon| bounds_of(std::slice::from_ref(polygon)).overlaps(bounds));
+
                 rest.append(&mut difference(&near, &area)?);
                 room = rest;
             }
@@ -343,11 +355,13 @@ impl Layers<'_> {
 
         let mut area = area.to_vec();
         area.iter_mut().for_each(|polygon| turn(&mut polygon.points, turned_by));
+
         let supports: Vec<Line> = supports
             .iter()
             .map(|&(a, b)| {
                 let mut ends = [a, b];
                 turn(&mut ends, turned_by);
+
                 (ends[0], ends[1])
             })
             .collect();
@@ -407,10 +421,12 @@ impl Layers<'_> {
 
         let mut result: Vec<FillArea> =
             areas.iter().filter(|area| !matches!(area.kind, FillKind::Sparse | FillKind::Solid)).cloned().collect();
+
         result.extend(sparse.into_iter().map(|region| FillArea::new(FillKind::Sparse, region)));
 
         for bridge in bridges {
             let regions = unite(&bridge.area, FillRule::NonZero)?;
+
             result.extend(regions.into_iter().map(|region| FillArea {
                 kind: FillKind::InternalBridge,
                 region,
@@ -474,6 +490,7 @@ fn lines_of(paths: &[Path]) -> Vec<Line> {
 fn in_neighbour_order(candidates: &[Candidate]) -> Vec<&Candidate> {
     let mut ordered: Vec<(Bounds, &Candidate)> =
         candidates.iter().map(|candidate| (bounds_of(&candidate.area), candidate)).collect();
+
     ordered.sort_by_key(|(bounds, _)| bounds.min);
 
     if ordered.len() > 2 {
@@ -514,6 +531,7 @@ fn angle_across(area: &[Polygon], lines: &[Path], scale: Scale) -> f64 {
 
             for index in 0..count {
                 let distance = f64::from(index as f32 * step);
+
                 let sample =
                     Point::new((pair[0].x as f64 + dx * distance) as i64, (pair[0].y as f64 + dy * distance) as i64);
 
@@ -610,6 +628,7 @@ fn parts_of_thread(edges: &[Point], supports: &[Point], outlines: &LineTree, wid
                 if before.0.y < part.0.y { before.0 } else { part.0 },
                 if before.1.y < part.1.y { part.1 } else { before.1 },
             );
+
             parts[index - 1].0 = before.1;
         }
     }
@@ -648,6 +667,7 @@ fn draw_around(threads: impl Iterator<Item = Vec<Line>>, spacing: i64) -> Vec<Po
     let left_of = |point: Point| Point::new(point.x - half, point.y);
     let right_of = |point: Point| Point::new(point.x + half, point.y);
     let last = |path: &Path| *path.last().expect("a drawing starts with two points");
+
     let go_to = |path: &mut Path, to: Point| {
         let from = last(path);
 
@@ -688,6 +708,7 @@ fn draw_around(threads: impl Iterator<Item = Vec<Line>>, spacing: i64) -> Vec<Po
     }
 
     finished.extend(drawings.into_iter().map(Drawing::finish));
+
     finished
 }
 

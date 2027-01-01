@@ -24,6 +24,7 @@ pub struct Flow {
 pub struct BridgeLines {
     /// In millimetres. `None` is as wide as other lines, and for round threads as the nozzle.
     pub width: Option<f64>,
+
     /// How much they take, compared with what they should.
     pub ratio: f64,
 }
@@ -98,6 +99,7 @@ impl Flow {
             if wanted / self.height > self.spacing {
                 let height = wanted / self.spacing;
                 let width = (f64::from(self.spacing) + f64::from(height) * rounding) as f32;
+
                 return Ok(Self { width, height, ..self });
             }
 

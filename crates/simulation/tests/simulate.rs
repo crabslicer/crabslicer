@@ -65,6 +65,7 @@ fn loading_time_belongs_to_the_loading_and_to_no_line() {
         "M83\n;TYPE:Outer wall\nG1 X10 Y10 Z0.2 F600\nG1 X0 Y0 F6000\nT0\n;TYPE:Outer wall\nG1 X50 Y0 E5 F1800\n\
          G1 X50 Y50 E5\n;TYPE:Sparse infill\nG1 X0 Y50 E5\nG1 X0 Y0 E5\n;TYPE:Inner wall\nG1 X50 Y0 E5\nG1 X50 Y50 E5\n",
     );
+
     let times = time_by_role(&without);
 
     assert_eq!(times.len(), 3);
@@ -138,6 +139,7 @@ fn places_follow_the_units_and_what_they_are_counted_from() {
 fn a_line_is_as_wide_as_its_filament_makes_it() {
     let simulation =
         follow("M83\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n;TYPE:Inner wall\nG1 Z0.2 F600\nG1 X100 E3\n", 0.0);
+
     let [line] = of(&simulation, MoveKind::Extrude)[..] else { panic!("not one line") };
     let area = std::f32::consts::PI * 0.875 * 0.875 * 3.0 / 100.0;
 
@@ -157,6 +159,7 @@ fn a_closed_outer_wall_has_a_seam() {
     assert_eq!((seam.time, seam.line), (0.0, 7));
 
     let open = gcode.replace("Y10.1", "Y15");
+
     assert!(of(&follow(&open, 0.0), MoveKind::Seam).is_empty());
 }
 
@@ -191,6 +194,7 @@ fn nothing_strange_brings_it_down() {
         "G1 Xæøå\u{0}\r\nG1 X5 F600\r\n",
     ] {
         let simulation = follow(gcode, 0.0);
+
         assert!(simulation.time.is_finite() && simulation.time >= 0.0, "{gcode:?}: {}", simulation.time);
         assert!(simulation.moves.iter().all(|step| step.to.iter().all(|place| place.is_finite())), "{gcode:?}");
     }
@@ -199,11 +203,13 @@ fn nothing_strange_brings_it_down() {
 #[test]
 fn an_endless_arc_is_an_error() {
     let result = simulate("G1 X1 F600\nG2 X2 J1000000", &printer(0.0), &|| false);
+
     assert_eq!(result, Err(SimulationError::ArcTooLong(2)));
 }
 
 #[test]
 fn stops_when_it_is_cancelled() {
     let gcode = "G1 X10 F600\nG1 X0\n".repeat(10_000);
+
     assert_eq!(simulate(&gcode, &printer(0.0), &|| true), Err(SimulationError::Cancelled));
 }

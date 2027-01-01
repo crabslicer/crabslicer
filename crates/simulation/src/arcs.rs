@@ -36,11 +36,13 @@ impl Reader {
         let up = to[2] - from[2];
 
         let is_circle = (to[0] - from[0]).abs() < LEAST && (to[1] - from[1]).abs() < LEAST;
+
         let angle = if is_circle {
             2.0 * PI
         } else {
             let angle = atan2(start[0] * end[1] - start[1] * end[0], start[0] * end[0] + start[1] * end[1]);
             let angle = if angle < 0.0 { angle + 2.0 * PI } else { angle };
+
             if is_clockwise { angle - 2.0 * PI } else { angle }
         };
 
@@ -68,6 +70,7 @@ impl Reader {
     fn middle_of(&self, line: Line, to: Axes, is_clockwise: bool) -> Option<[f32; 2]> {
         if !line.has('R') {
             let offset = |letter| if line.has(letter) { line.number(letter) } else { Some(0.0) };
+
             return (line.has('I') || line.has('J')).then_some([offset('I')?, offset('J')?]);
         }
 
@@ -82,6 +85,7 @@ impl Reader {
         let middle: [f32; 2] = std::array::from_fn(|axis| {
             let middle = 0.5 * (from[axis] + to[axis]);
             let center = if is_left { middle + aside[axis] } else { middle - aside[axis] };
+
             (f64::from(center) - self.from[axis]) as f32
         });
 
@@ -96,6 +100,7 @@ impl Reader {
     fn follow_as_marlin(&mut self, arc: &Arc) -> Result<(), SimulationError> {
         /// How far the short moves may be from the arc, how many there are in a second, and how long they are.
         const MOST_AWAY: f32 = 0.02;
+
         const LEAST_A_SECOND: f32 = 50.0;
         const LENGTHS: [f32; 2] = [0.1, 2.0];
 
@@ -128,6 +133,7 @@ impl Reader {
                 left = MOVES_AT_ONCE;
                 let turned = index as f32 * step;
                 let (cosine, sine) = (cosf(turned), sinf(turned));
+
                 [-x * cosine + y * sine, -x * sine - y * cosine]
             };
 
@@ -141,6 +147,7 @@ impl Reader {
         }
 
         self.go_on(arc.to, before, is_up, arc, count == 1);
+
         Ok(())
     }
 
@@ -149,6 +156,7 @@ impl Reader {
 
         let inner = arc.radius - MOST_AWAY;
         let wide = arc.angle.abs();
+
         let count = if inner >= LEAST {
             self.count((wide / (2.0 * acos(inner / arc.radius))).ceil())?
         } else if wide < PI || arc.radius * (1.0 + cos(PI - 0.5 * wide)) < MOST_AWAY {
@@ -176,11 +184,13 @@ impl Reader {
                 left -= 1;
                 // The firmware keeps one of the two with fewer digits.
                 let along = (spoke[0] * sine + spoke[1] * cosine) as f32;
+
                 [spoke[0] * cosine - spoke[1] * sine, along.into()]
             } else {
                 left = MOVES_AT_ONCE;
                 let turned = index as f64 * step;
                 let (cosine, sine) = (cos(turned), sin(turned));
+
                 [-x * cosine + y * sine, -x * sine - y * cosine]
             };
 
@@ -190,6 +200,7 @@ impl Reader {
         }
 
         self.go_on(arc.to, before, is_up, arc, count == 1);
+
         Ok(())
     }
 
@@ -200,10 +211,13 @@ impl Reader {
         let words: Axes = std::array::from_fn(|axis| {
             let is_relative = self.is_relative || axis == E && self.is_filament_relative;
             let value = if is_relative { to[axis] - before[axis] } else { to[axis] };
+
             if self.is_inches { value / f64::from(MM_PER_INCH) } else { value }
         });
+
         let axes =
             [Some(words[0]), Some(words[1]), is_up.then_some(words[2]), arc.filament.is_some().then_some(words[E])];
+
         let speed = arc.speed.filter(|_| is_first).map(|speed| f64::from(speed) / f64::from(PER_SECOND));
 
         self.go_to(axes, speed, true);
@@ -212,12 +226,15 @@ impl Reader {
 
 struct Arc {
     to: Axes,
+
     /// Of the circle, from the start of the arc.
     middle: [f32; 2],
     center: [f64; 2],
+
     /// Negative when clockwise.
     angle: f64,
     radius: f64,
+
     /// In millimetres a second, if the command has one.
     speed: Option<f32>,
     filament: Option<f32>,

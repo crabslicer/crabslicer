@@ -39,6 +39,7 @@ struct EdgeToFace {
     high: u32,
     face: usize,
     corner: usize,
+
     /// Whether the triangle runs along the edge from its higher vertex to its lower.
     flipped: bool,
     connected: bool,
@@ -79,6 +80,7 @@ pub fn face_edge_ids(mesh: &TriangleMesh) -> Vec<[i32; 3]> {
 
         let same_edge =
             edges[i + 1..].iter().take_while(|other| other.low == edges[i].low && other.high == edges[i].high).count();
+
         let candidates = i + 1..i + 1 + same_edge;
 
         let partner = candidates
@@ -113,6 +115,7 @@ mod tests {
         let mut all: Vec<i32> = ids.concat();
         all.sort();
         all.dedup();
+
         assert_eq!(all, [0, 1, 2, 3, 4]);
     }
 

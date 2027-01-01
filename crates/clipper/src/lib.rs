@@ -73,10 +73,12 @@ fn attach_holes(regions: &mut Vec<Region>, holes: Vec<(Polygon, f64)>) {
         .enumerate()
         .map(|(index, Region { outline, .. })| (index, Rectangle::of(&outline.points).grown(SLACK), outline.area()))
         .collect();
+
     outlines.sort_by(|a, b| a.2.total_cmp(&b.2));
 
     for (hole, area) in holes {
         let bounds = Rectangle::of(&hole.points);
+
         let around = outlines.iter().find(|&&(index, outline_bounds, outline_area)| {
             outline_area > area && outline_bounds.contains(bounds) && ring::encloses(&regions[index].outline, &hole)
         });
@@ -175,13 +177,16 @@ pub fn cut_wide_path<'a>(
     clip.into_iter().for_each(|polygon| clipper.add_path(&polygon.points, Width(0), Role::Clip, true));
 
     let ((_, parts), _) = clipper.execute_marked(operation, FillRule::NonZero)?;
+
     let parts = parts.into_iter().map(|part| {
         let with_width = |spot: Spot<Width>| {
             let point = Point::from(spot);
             // A corner of what cuts it has no width.
             let width = if spot.mark.0 == 0 && path.len() > 2 { width_at(point, path, widths) } else { spot.mark.0 };
+
             (point, width)
         };
+
         part.into_iter().map(with_width).collect()
     });
 
@@ -219,6 +224,7 @@ fn closest_on(point: Point, a: Point, b: Point) -> Point {
 
     if (0.0..=1.0).contains(&share) {
         let between = |a: f64, b: f64| (share * a + (1.0 - share) * b) as i64;
+
         Point::new(between(ax, bx), between(ay, by))
     } else if a.distance_squared(point) < b.distance_squared(point) {
         a
@@ -283,6 +289,7 @@ pub fn cut_contours<'a>(
 /// large is quick. The contours change shape outside `bounds`.
 pub fn trim_to_bounds<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, bounds: Bounds) -> Vec<Polygon> {
     let Bounds { min, max } = bounds;
+
     let sides = |point: Point| {
         [point.x < min.x, point.x > max.x, point.y < min.y, point.y > max.y]
             .into_iter()
@@ -291,6 +298,7 @@ pub fn trim_to_bounds<'a>(polygons: impl IntoIterator<Item = &'a Polygon>, bound
 
     let trim = |polygon: &Polygon| {
         let points = &polygon.points;
+
         let &[_, _, .., last] = &points[..] else {
             return Polygon::default();
         };
@@ -339,6 +347,7 @@ pub fn clip_by_piece(
         }
 
         let clip = offset_polygons(clip, growth, Corner::default())?;
+
         clip_to_regions(operation, subject, &clip, FillRule::NonZero)
     };
 
@@ -367,8 +376,10 @@ fn pieces_of(regions: &[Region]) -> Vec<(Bounds, Vec<usize>)> {
     const IN_PIECE: f64 = 32.0;
 
     let side = (regions.len() as f64 / IN_PIECE).sqrt().clamp(1.0, 32.0) as i64;
+
     let bounds: Vec<Bounds> =
         regions.iter().map(|region| Bounds::of_polygons([&region.outline]).unwrap_or_default()).collect();
+
     let Some(all) = bounds.iter().copied().reduce(Bounds::merged).filter(|_| side > 1) else {
         return Vec::new();
     };

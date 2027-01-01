@@ -5,6 +5,7 @@ use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
 fn size(mesh: &TriangleMesh) -> [f32; 3] {
     [0, 1, 2].map(|axis| {
         let values = mesh.vertices.iter().map(|vertex| vertex[axis]);
+
         values.clone().fold(f32::MIN, f32::max) - values.fold(f32::MAX, f32::min)
     })
 }
@@ -25,6 +26,7 @@ fn reads_a_20_mm_box_however_it_was_written() {
         }
 
         assert_eq!((mesh.vertices.len(), mesh.triangles.len()), (8, 12), "{}", path.display());
+
         count += 1;
     }
 
@@ -48,7 +50,9 @@ fn a_binary_file_may_look_like_text() {
     }
 
     assert!(file.iter().all(|&byte| byte <= 127));
+
     let mesh = read_stl(&file).unwrap();
+
     assert_eq!((size(&mesh), mesh.vertices.len(), mesh.triangles.len()), ([10.0; 3], 8, 12));
 }
 
@@ -59,6 +63,7 @@ fn obj_textures_do_not_change_the_shape() {
 
     for face in ["f 1 2 3\n", "f 1/1 2/2 3/99\n", "f 1/-1 2/-2 3/-1\n", "f 1//1 2//1 3//1\n"] {
         let mesh = read_obj(&format!("{corners}{face}f 1 3 4\n")).unwrap();
+
         assert_eq!((size(&mesh), &mesh.triangles[..]), ([1.5, 2.25, 0.0], &[[0, 1, 2], [0, 2, 3]][..]), "{face}");
     }
 }

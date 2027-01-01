@@ -29,6 +29,7 @@ impl Ends {
             [first, .., last] => [Some(first), Some(last)],
             _ => [None, None],
         };
+
         let mut ends = Self { points: lines.iter().flat_map(ends).collect(), cells: HashMap::new(), size };
 
         for (end, point) in ends.points.iter().enumerate() {
@@ -64,6 +65,7 @@ fn around((x, y): Cell, distance: i64) -> impl Iterator<Item = Cell> {
 struct Gap {
     /// Whether the ends do not meet.
     is_open: bool,
+
     /// Whether one of two ends that do not meet is where its line ends, rather than where it starts.
     is_behind: bool,
     length: f64,
@@ -144,11 +146,13 @@ fn find_gaps(lines: &[Path], ends: &Ends, is_reversible: bool, nothing: f64) -> 
             let &[first, .., last] = &line[..] else {
                 return false;
             };
+
             let (x, y) = ((last.x - first.x) as f64, (last.y - first.y) as f64);
 
             if x.abs() >= y.abs() { x < 0.0 } else { y < 0.0 }
         })
         .collect();
+
     let is_behind = |end: usize| (end % 2 == 1) != is_backwards[end / 2];
     let mut gaps = Vec::new();
 
@@ -177,6 +181,7 @@ fn find_gaps(lines: &[Path], ends: &Ends, is_reversible: bool, nothing: f64) -> 
             .then(a.length.total_cmp(&b.length))
             .then(a.ends.cmp(&b.ends))
     });
+
     gaps
 }
 
@@ -187,6 +192,7 @@ fn sides_near(lines: &[Path], ends: &Ends, gaps: &[Gap]) -> Vec<Line> {
 
     let cells: HashSet<Cell> =
         gaps.iter().flat_map(|gap| gap.ends).flat_map(|end| around(ends.cell(ends.point(end)), 1)).collect();
+
     let is_near = |&(a, b): &Line| {
         let (a, b) = (ends.cell(a), ends.cell(b));
         let (low, high) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
@@ -208,9 +214,11 @@ fn is_crossed(ends: &Ends, partners: &[Option<usize>], lines: &LineTree, [a, b]:
     }
 
     let along = [(to.x - from.x) as f64 / length, (to.y - from.y) as f64 / length];
+
     let moved = |point: Point, by: f64| {
         Point::new((point.x as f64 + by * along[0]) as i64, (point.y as f64 + by * along[1]) as i64)
     };
+
     let inner = (moved(from, nothing), moved(to, -nothing));
 
     !lines.crossings(inner).is_empty()
@@ -223,8 +231,10 @@ fn is_crossed(ends: &Ends, partners: &[Option<usize>], lines: &LineTree, [a, b]:
 fn do_cross(a: Line, b: Line) -> bool {
     let side = |line: Line, point: Point| {
         let turn = (line.1.x - line.0.x) * (point.y - line.0.y) - (line.1.y - line.0.y) * (point.x - line.0.x);
+
         turn.signum()
     };
+
     let (of_b, of_a) = (side(a, b.0) * side(a, b.1), side(b, a.0) * side(b, a.1));
 
     if of_b > 0 || of_a > 0 {

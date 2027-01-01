@@ -79,6 +79,7 @@ fn says_what_it_does_not_do() {
 
     // The other quality does not ask for them.
     let fine = Plan::from_settings(settings("0.12mm Fine")).unwrap();
+
     assert!(!fine.changes.iter().any(|change| change.contains("supports")));
 }
 
@@ -87,9 +88,11 @@ fn layers_are_cut_in_their_middles() {
     let middles: Vec<f32> = plan().layer_heights(1.0).middles();
 
     assert_eq!(middles.len(), 5);
+
     assert!(
         middles.iter().zip([0.125, 0.35, 0.55, 0.75, 0.95]).all(|(middle, expected)| (middle - expected).abs() < 1e-6)
     );
+
     // Something flat still has a layer.
     assert_eq!(plan().layer_heights(0.01).count(), 1);
 }
@@ -114,8 +117,10 @@ fn a_print_has_to_fit_the_printer() {
     let check = |plan: &Plan, size: f64, count: usize| {
         let layers = blocks(size, count);
         let facts = plan.facts("block", LocalTime::default(), &[alone(&layers, &heights(&layers))]).unwrap();
+
         plan.check_place(&facts, &[alone(&layers, &heights(&layers))]).map_err(|error| error.place)
     };
+
     let mut plan = plan();
 
     assert_eq!(check(&plan, 190.0, 1), Ok(()));
@@ -126,6 +131,7 @@ fn a_print_has_to_fit_the_printer() {
     assert_eq!(check(&plan, 20.0, 901).unwrap_err(), "printable_height");
 
     plan.settings.set("bed_exclude_area", "0x0,30x0,30x30,0x30").unwrap();
+
     assert_eq!(check(&plan, 100.0, 1), Ok(()));
     assert_eq!(check(&plan, 180.0, 1).unwrap_err(), "bed_exclude_area");
 }
@@ -135,6 +141,7 @@ fn refuses_what_it_cannot_make() {
     let refused = |key: &str, value: &str| {
         let mut settings = settings("0.20mm Standard");
         settings.set(key, value).unwrap();
+
         Plan::from_settings(settings).unwrap_err().place
     };
 
@@ -150,10 +157,12 @@ fn knows_all_models_of_a_print() {
     let at = |x: i64| Point::new(x * 1_000_000, 0);
     let (two, one) = ([at(-40), at(20)], [at(50)]);
     let (of_high, of_low) = (heights(&high), heights(&low));
+
     let solids = [
         Solid { layers: &high, heights: &of_high, copies: &two },
         Solid { layers: &low, heights: &of_low, copies: &one },
     ];
+
     let facts = plan.facts("block", LocalTime::default(), &solids).unwrap();
 
     assert_eq!((facts.count, facts.layer_count()), (3, 30));
@@ -165,6 +174,7 @@ fn knows_all_models_of_a_print() {
     // One copy beside the bed is too much.
     let beside = [Solid { layers: &high, heights: &of_high, copies: &[at(0), at(105)] }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();
+
     assert_eq!(plan.check_place(&facts, &beside).unwrap_err().place, "printable_area");
 }
 
@@ -173,8 +183,10 @@ fn reads_the_settings_that_are_new() {
     let with = |changes: &[(&str, &str)]| {
         let mut settings = settings("0.20mm Standard");
         changes.iter().for_each(|(key, value)| settings.set(key, value).unwrap());
+
         Plan::from_settings(settings).unwrap()
     };
+
     let (usual, own) = (
         plan(),
         with(&[
@@ -193,6 +205,7 @@ fn reads_the_settings_that_are_new() {
     assert!(usual.surfaces.top_expansion.is_none() && !usual.walls.has_expanded_top);
 
     let expansion = own.surfaces.top_expansion.unwrap();
+
     assert_eq!((expansion.distance, expansion.margin), (2.0, 0.5));
     assert_eq!(expansion.direction, ExpansionDirection::Inward);
     assert!(own.walls.has_expanded_top);
@@ -203,6 +216,7 @@ fn reads_the_settings_that_are_new() {
     let mut filament = brand.filaments_for(printer, None).next().unwrap().clone();
     filament.settings.set("filament_retract_after_wipe", "40%").unwrap();
     let combined = Settings::combine(printer, brand.processes_for(printer).next().unwrap(), &filament);
+
     assert_eq!(Plan::from_settings(combined).unwrap().gcode.retraction.after_wipe, 40.0);
 }
 
@@ -213,8 +227,10 @@ fn tops_and_bottoms_change_walls_only_where_they_are() {
         let mut settings = settings("0.20mm Standard");
         let usual = [("only_one_wall_top", "1"), ("only_one_wall_first_layer", "1"), ("top_surface_expansion", "2")];
         usual.iter().chain(changes).for_each(|(key, value)| settings.set(key, value).unwrap());
+
         Plan::from_settings(settings).unwrap()
     };
+
     let asks = |plan: Plan| {
         (plan.surfaces.top_expansion.is_some(), plan.walls.has_expanded_top, plan.walls.one_wall_on_top.is_some())
     };
@@ -232,6 +248,7 @@ fn tops_and_bottoms_change_walls_only_where_they_are() {
 #[test]
 fn accelerations_are_percentages_of_the_right_ones() {
     let mut settings = settings("0.20mm Standard");
+
     for (key, value) in [
         ("default_acceleration", "4000"),
         ("initial_layer_acceleration", "0"),
@@ -242,6 +259,7 @@ fn accelerations_are_percentages_of_the_right_ones() {
     ] {
         settings.set(key, value).unwrap();
     }
+
     let accelerations = Plan::from_settings(settings).unwrap().gcode.accelerations;
 
     assert_eq!((accelerations.bridge, accelerations.sparse, accelerations.solid), (1500.0, 1000.0, 2400.0));
@@ -250,12 +268,15 @@ fn accelerations_are_percentages_of_the_right_ones() {
 #[test]
 fn a_preset_takes_what_the_ones_it_includes_say() {
     let file = |name: &str, more: &str| format!(r#"{{"type": "machine", "name": "{name}", {more}}}"#);
+
     let read = |path: &str| {
         let listed = |name: &str| format!(r#"{{"name": "{name}", "sub_path": "{name}.json"}}"#);
+
         let text = match path {
             "Brand.json" => {
                 let list = ["base", "first", "second", "Printer"].map(listed).join(",");
                 let models = listed("Model");
+
                 format!(r#"{{"name": "Brand", "machine_model_list": [{models}], "machine_list": [{list}]}}"#)
             }
             "Brand/Model.json" => r#"{"type": "machine_model", "name": "Model", "nozzle_diameter": "0.4"}"#.to_owned(),
@@ -277,9 +298,11 @@ fn a_preset_takes_what_the_ones_it_includes_say() {
             ),
             _ => return None,
         };
+
         // Some files start with a mark of how their letters are written.
         Some(format!("\u{feff}{text}").into_bytes())
     };
+
     let brand = Brand::read("Brand", None, &mut |path| read(path)).unwrap();
     let [printer] = &brand.printers[..] else { panic!("{} printers", brand.printers.len()) };
     let text = |key: &str| printer.settings.text(key).to_owned();

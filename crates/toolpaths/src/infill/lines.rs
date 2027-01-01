@@ -30,6 +30,7 @@ pub(super) fn turned(point: Point, cos: f64, sin: f64) -> Point {
 #[derive(Clone)]
 pub(super) struct Outlines {
     source: Region,
+
     /// First the outer contours, where lines end, and then the inner ones, along which they are joined.
     contours: Vec<Polygon>,
     outer: usize,
@@ -55,6 +56,7 @@ impl Outlines {
         } else {
             offset(std::slice::from_ref(&source), outer as f32, Corner::default())?
         };
+
         let mut inside = match inner {
             Some(inner) => offset_polygons(&contours, -((outer - inner) as f32), Corner::default())?,
             None => Vec::new(),
@@ -110,8 +112,10 @@ impl Outlines {
     /// How long the contour is between two points on it. Both lie on the sides that end in the given points.
     pub fn length_between(&self, contour: usize, (from, start): (usize, Point), (to, end): (usize, Point)) -> f64 {
         let points = &self.contours[contour].points;
+
         let (first, second) =
             if from <= to { (&points[from..to], &points[..0]) } else { (&points[from..], &points[..to]) };
+
         let mut length = 0.0;
         let mut previous = start;
 
@@ -212,6 +216,7 @@ fn remove_all_spikes(polygons: &mut Vec<Polygon>) {
     polygons.iter_mut().for_each(|polygon| {
         remove_spikes(&mut polygon.points);
     });
+
     polygons.retain(|polygon| polygon.points.len() >= 3);
 }
 
@@ -237,6 +242,7 @@ pub(super) enum Quality {
     /// Another part of the region is in between.
     Blocked,
     Good,
+
     /// There is a way, but the lines are not to be joined.
     Apart,
 }
@@ -264,16 +270,20 @@ impl Link {
 #[derive(Clone, Debug)]
 pub(super) struct Crossing {
     pub contour: usize,
+
     /// The number of the point where the side of the contour ends.
     side: usize,
+
     /// The height, as an exact fraction.
     numerator: i64,
     denominator: u32,
     pub kind: Kind,
     pub left: Link,
     pub right: Link,
+
     /// Whether the line from here to the next crossing above is drawn.
     pub is_used_up: bool,
+
     /// Whether the contour from here to the next line is drawn.
     pub is_used_right: bool,
 }
@@ -477,6 +487,7 @@ pub(super) fn link_crossings(outlines: &Outlines, lines: &mut [Line], is_joined:
     for index in 0..lines.len() {
         let links: Vec<_> =
             (0..lines[index].crossings.len()).map(|number| links_of(outlines, lines, index, number)).collect();
+
         let crossings = &mut lines[index].crossings;
 
         for (crossing, [left, right]) in crossings.iter_mut().zip(links) {
@@ -514,6 +525,7 @@ fn links_of(outlines: &Outlines, lines: &[Line], index: usize, number: usize) ->
 
     let mut nearest = [(None, usize::MAX); 2];
     let mut is_same_line = [false; 2];
+
     let distance = |other: &Crossing, is_right: bool| {
         if is_right {
             outlines.sides_between(crossing, other, is_along)
@@ -627,6 +639,7 @@ pub(super) fn follow_lines(outlines: &Outlines, lines: &mut [Line], scale: Scale
                     }
                     [_, can_go_right] => can_go_right,
                 };
+
                 let (next_index, next) = if go_right { (index + 1, right?) } else { (index - 1, left?) };
                 let line = &lines[next_index];
 
@@ -637,6 +650,7 @@ pub(super) fn follow_lines(outlines: &Outlines, lines: &mut [Line], scale: Scale
             }
 
             let crossings = &mut lines[index].crossings;
+
             let link = crossing.along(if is_up { Way::Up } else { Way::Down }).filter(|&(next, quality)| {
                 quality != Quality::Blocked && !crossings[if is_up { next } else { next - 1 }].is_used_up
             });
@@ -748,6 +762,7 @@ pub(super) fn length_beside(
 
         Some((crossing.side, Point::new(line.x, crossing.y())))
     };
+
     let crossing = &lines[index].crossings[left];
     let (left, right) = (place(index, left)?, place(index + 1, right)?);
     let (from, to) = if crossing.is_low() { (left, right) } else { (right, left) };

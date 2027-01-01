@@ -139,6 +139,7 @@ pub(crate) fn best_order(
     let mut order: Vec<_> = std::iter::successors(Some(best), |&last| ways[last].before)
         .map(|last| (last / 2 % count, last % 2 == 1))
         .collect();
+
     order.reverse();
 
     order
@@ -147,8 +148,10 @@ pub(crate) fn best_order(
 /// Item `n` has the ends `2n` and `2n + 1`.
 struct Chains {
     places: Vec<[f64; 2]>,
+
     /// The end each is to be joined to, or is.
     next: Vec<Option<usize>>,
+
     /// The square of how far that is.
     distance: Vec<f64>,
     chains: ChainNumbers,
@@ -157,6 +160,7 @@ struct Chains {
 /// Which chain a joined end is part of. Zero is none.
 struct ChainNumbers {
     of_end: Vec<usize>,
+
     /// For each chain, one that it has become part of, or itself.
     joined_to: Vec<usize>,
 }
@@ -197,6 +201,7 @@ impl Chains {
     fn new(items: &[(Point, Point)]) -> Self {
         let places: Vec<_> =
             items.iter().flat_map(|&(first, last)| [first, last]).map(|end| [end.x as f64, end.y as f64]).collect();
+
         let count = places.len();
 
         Self {
@@ -215,6 +220,7 @@ impl Chains {
         }
 
         let ends = || (0..self.places.len()).filter(move |&end| Some(end) != first);
+
         let closest: Vec<_> = ends()
             .map(|end| (end, tree.closest(self.places[end], |other| Some(other) != first && other ^ end > 1)))
             .collect();
@@ -232,6 +238,7 @@ impl Chains {
             let Some(end) = queue.first() else {
                 break;
             };
+
             let Some(other) = self.next[end] else {
                 break;
             };
@@ -258,6 +265,7 @@ impl Chains {
                 (0, chain) | (chain, 0) => chain,
                 (a, b) => self.chains.merge(a, b),
             };
+
             self.chains.of_end[end] = chain;
             self.chains.of_end[other] = chain;
             left -= 1;
@@ -277,8 +285,10 @@ impl Chains {
         let [x, y] = self.places[end];
 
         self.next[end] = other;
+
         self.distance[end] = other.map_or(f64::MAX, |other| {
             let [dx, dy] = [self.places[other][0] - x, self.places[other][1] - y];
+
             dx * dx + dy * dy
         });
     }
@@ -287,6 +297,7 @@ impl Chains {
 /// Ends with the closest to another first. Where several are as close, the outcome depends on every step here.
 pub(crate) struct Queue {
     heap: Vec<usize>,
+
     /// Where in the heap each end is. The highest number when it is not there.
     index: Vec<usize>,
 }
@@ -420,6 +431,7 @@ mod tests {
             for start in [None, Some(Point::new(2, 2))] {
                 let mut order: Vec<_> = order_by_distance(&dots(&places), start).iter().map(|item| item.0).collect();
                 order.sort_unstable();
+
                 assert!(order.into_iter().eq(0..count as usize), "{count}");
             }
         }

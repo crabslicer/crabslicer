@@ -10,11 +10,13 @@ fn outline(points: &[Spot]) -> Vec<(Spot, Spot)> {
 
 fn distance(segment: (Spot, Spot), source: Source, x: f64, y: f64) -> f64 {
     let ([ax, ay], [bx, by]) = (segment.0.map(f64::from), segment.1.map(f64::from));
+
     let along = match source {
         Source::Start => 0.0,
         Source::End => 1.0,
         Source::Segment => {
             let (dx, dy) = (bx - ax, by - ay);
+
             (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0)
         }
     };
@@ -27,9 +29,11 @@ fn star() -> Vec<(Spot, Spot)> {
         .map(|index| {
             let angle = f64::from(index) * std::f64::consts::TAU / 40.0;
             let radius = if index % 2 == 0 { 5_000_000.0 } else { 2_100_000.0 + 50_000.0 * f64::from(index) };
+
             [(angle.cos() * radius) as i32, (angle.sin() * radius) as i32]
         })
         .collect();
+
     outline(&points)
 }
 
@@ -40,6 +44,7 @@ fn a_rectangle_has_a_ridge_in_the_middle() {
     places.sort_by(|a, b| a.partial_cmp(b).unwrap());
 
     let corners = [(0.0, 0.0), (0.0, 100.0), (300.0, 0.0), (300.0, 100.0)];
+
     assert_eq!(places, [corners[0], corners[1], (50.0, 50.0), (250.0, 50.0), corners[2], corners[3]]);
     // Four sides, and four corners.
     assert_eq!(diagram.cells.len(), 8);
@@ -58,7 +63,9 @@ fn each_vertex_is_as_far_from_all_cells_round_it_and_no_cell_is_nearer() {
         loop {
             let cell = diagram.cells[diagram.edges[edge].cell];
             let found = distance(segments[cell.segment], cell.source, vertex.x, vertex.y);
+
             assert!((found - nearest).abs() < 0.01, "{found} {nearest}");
+
             edge = diagram.around(edge);
             count += 1;
 
@@ -91,6 +98,7 @@ fn nothing_and_a_single_segment_have_no_vertices() {
     assert!(Diagram::new([]).cells.is_empty());
 
     let diagram = Diagram::new([([0, 0], [10, 0])]);
+
     assert_eq!((diagram.cells.len(), diagram.vertices.len()), (3, 0));
 }
 

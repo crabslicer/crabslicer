@@ -21,6 +21,7 @@ pub struct Look {
     pub hover: Color32,
     pub accent: Color32,
     pub on_accent: Color32,
+
     /// Behind what is chosen.
     pub chosen: Color32,
     pub error: Color32,
@@ -30,6 +31,7 @@ pub struct Look {
     pub model: Color32,
     pub travel: Color32,
     pub wipe: Color32,
+
     /// Where the filament is pushed forward again. Where it is pulled back, it is `error`.
     pub restart: Color32,
     pub seam: Color32,
@@ -226,8 +228,10 @@ pub fn logo(ui: &mut Ui, height: f32) {
         // A claw is a disc with a slice taken out. egui fills it from its first point, so that is the middle.
         let edge = (0..=40).map(|step| {
             let angle = (-29.0 + 290.0 * step as f32 / 40.0).to_radians();
+
             mirrored(82.0 - 38.0 * angle.cos(), 58.0 + 38.0 * angle.sin())
         });
+
         let mut claw: Vec<_> = std::iter::once(mirrored(82.0, 58.0)).chain(edge).collect();
 
         // egui wants the points clockwise.
@@ -261,6 +265,7 @@ pub fn panel<R>(ui: &mut Ui, look: &Look, name: &str, rect: Rect, margin: Vec2, 
 
     ui.scope_builder(UiBuilder::new().scope_id(id).max_rect(rect.shrink2(margin)), |ui| {
         ui.set_clip_rect(rect.shrink(1.0));
+
         add(ui)
     })
     .inner
@@ -277,6 +282,7 @@ pub fn main_button(ui: &mut Ui, look: &Look, text: &str) -> Response {
     ui.painter().rect_filled(rect, 7.0, fill);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, font, look.on_accent);
     focus_ring(ui, look, &response);
+
     response
 }
 
@@ -352,6 +358,7 @@ pub fn tab(ui: &mut Ui, look: &Look, name: &str, is_chosen: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width + 12.0, 30.0), Sense::click());
 
     response.widget_info(|| WidgetInfo::selected(Role::Tab, true, is_chosen, name));
+
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
@@ -366,6 +373,7 @@ pub fn tab(ui: &mut Ui, look: &Look, name: &str, is_chosen: bool) -> Response {
     }
 
     focus_ring(ui, look, &response);
+
     response
 }
 
@@ -377,11 +385,13 @@ mod tests {
     fn is_dark_until_light_is_chosen() {
         let context = Context::default();
         install(&context);
+
         assert_eq!(context.options(|options| options.theme_preference), ThemePreference::Dark);
 
         // The choice is there again the next time.
         context.set_theme(Theme::Light);
         install(&context);
+
         assert_eq!(context.options(|options| options.theme_preference), ThemePreference::Light);
     }
 }

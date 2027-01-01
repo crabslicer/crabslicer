@@ -50,6 +50,7 @@ impl LineTree {
             .enumerate()
             .map(|(line, &(a, b))| Entry { line, bounds: around(a, b), middle: middle_of(a, b) })
             .collect();
+
         let root = (!entries.is_empty()).then(|| Node::new(&mut entries));
 
         Self { lines, root }
@@ -75,6 +76,7 @@ impl LineTree {
         }
 
         crossings.sort_by(|a, b| line.0.distance_squared(*a).total_cmp(&line.0.distance_squared(*b)));
+
         crossings
     }
 
@@ -166,8 +168,10 @@ impl Node {
         let halves = match self {
             Self::Leaf(index, _) => {
                 let (a, b) = lines[*index];
+
                 let [(low, high), (from, to)] = [axis, other].map(|axis| {
                     let (a, b) = (axis.of(a), axis.of(b));
+
                     (a.min(b), a.max(b))
                 });
 
@@ -229,11 +233,13 @@ fn split(entries: &mut [Entry], wanted: usize, axis: Axis) {
 
         loop {
             i += 1;
+
             while place(&entries[i]) < pivot {
                 i += 1;
             }
 
             j -= 1;
+
             while place(&entries[j]) > pivot && i < j {
                 j -= 1;
             }
@@ -326,6 +332,7 @@ fn crossing(first: Line, second: Line) -> Option<Point> {
 
     is_on_both.then(|| {
         let at = |start: i64, along: f64| (start as f64 + part * along) as i64;
+
         Point::new(at(first.0.x, along.0), at(first.0.y, along.1))
     })
 }

@@ -47,19 +47,26 @@ pub struct Palette {
     /// Of the background, at the top and at the bottom.
     pub backdrop: [Color; 2],
     pub bed: Color,
+
     /// Of the bed's grid: every centimetre, every fifth of those, and the edge.
     pub grid: [Color; 3],
+
     /// What pale lines go towards. Each model has a color of its own in [`Standing`].
     pub model: Color,
+
     /// For each [`LineKind`].
     pub lines: [Color; LineKind::ALL.len()],
+
     /// Of slow, middling and fast lines.
     pub scale: [Color; 3],
     pub travel: Color,
+
     /// Of moving back over a line with the filament pulled back.
     pub wipe: Color,
+
     /// For each [`Mark`].
     pub marks: [Color; Mark::ALL.len()],
+
     /// Its tip, and the block above.
     pub nozzle: [Color; 2],
 }
@@ -72,9 +79,11 @@ pub enum Shown {
     Lines {
         /// How many layers, from the lowest up.
         layers: usize,
+
         /// The rest of the models is a shadow above this height.
         shadow_above: Option<f32>,
     },
+
     /// What [`View::set_print`] got, up to a moment.
     Print {
         moment: Moment,
@@ -87,6 +96,7 @@ pub enum Shown {
 pub struct Standing {
     /// What it was called in [`View::set_shape`].
     pub shape: u64,
+
     /// How far it is moved from where its corners are.
     pub at: Vec2,
     pub color: Color,
@@ -98,10 +108,12 @@ pub struct Picture {
     /// Width and height in pixels.
     pub size: [u32; 2],
     pub camera: Camera,
+
     /// Where the camera's target is drawn, from the middle: 1 is the right or upper edge.
     pub shift: Vec2,
     pub palette: Palette,
     pub shown: Shown,
+
     /// The lines do not go with them.
     pub models: Vec<Standing>,
 }
@@ -209,15 +221,18 @@ pub struct View {
     line_indices: wgpu::Buffer,
     bed: wgpu::Buffer,
     grid: wgpu::Buffer,
+
     /// The corners and triangles of each.
     shapes: HashMap<u64, (wgpu::Buffer, wgpu::Buffer)>,
     lines: Parts,
     layer_ends: Vec<u32>,
     print: Option<PrintParts>,
+
     /// The line and the travel that the nozzle is on.
     unfinished: [wgpu::Buffer; 2],
     nozzle: wgpu::Buffer,
     target: Option<Target>,
+
     /// What is in the texture now.
     drawn: Option<Picture>,
 }
@@ -231,6 +246,7 @@ impl View {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -244,12 +260,15 @@ impl View {
                 count: None,
             }],
         });
+
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("scene"),
             layout: &layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: scene.as_entire_binding() }],
         });
+
         let (bed, grid) = bed_buffers(device, bed);
+
         let unfinished = [size_of::<lines::Line>(), size_of::<[Corner; 2]>()].map(|size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("unfinished"),
@@ -315,12 +334,14 @@ impl View {
     /// What [`Shown::Print`] shows. None takes it away.
     pub fn set_print(&mut self, device: &wgpu::Device, print: Option<&Print>) {
         self.print = None;
+
         self.print = print.map(|print| PrintParts {
             lines: Parts::new(device, "printed", &print.lines.lines),
             travels: Parts::new(device, "travels", &print.travels),
             wipes: Parts::new(device, "wipes", &print.wipes),
             marks: print.marks.each_ref().map(|marks| Parts::new(device, "marks", marks)),
         });
+
         self.drawn = None;
     }
 
@@ -358,6 +379,7 @@ impl View {
 
         let result = target.result.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("view") });
+
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("view"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -389,10 +411,12 @@ impl View {
             Shown::Lines { layers, shadow_above } => {
                 self.prepare_lines(&mut pass);
                 self.lines.draw(&mut pass, lines::lowest(&self.layer_ends, layers), draw_lines);
+
                 shadow_above.map(|_| &self.pipelines.shadow)
             }
             Shown::Print { moment, shadow_above } => {
                 self.draw_print(&mut pass, &moment);
+
                 shadow_above.map(|_| &self.pipelines.shadow)
             }
         };
@@ -403,6 +427,7 @@ impl View {
                 .iter()
                 .map(|Standing { at, color: [red, green, blue], .. }| [at.x, at.y, *red, *green, *blue])
                 .collect();
+
             pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(1, buffer(device, "places", &places, wgpu::BufferUsages::VERTEX).slice(..));
 
@@ -418,6 +443,7 @@ impl View {
         drop(pass);
         queue.submit([encoder.finish()]);
         self.drawn = Some(picture.clone());
+
         true
     }
 
@@ -480,6 +506,7 @@ impl Target {
                 view_formats: &[],
             })
         };
+
         let view = |texture: wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
         let read = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
 
@@ -494,11 +521,13 @@ impl Target {
 impl Pipelines {
     fn new(device: &wgpu::Device, scene: &wgpu::BindGroupLayout) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders.wgsl"));
+
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("view"),
             bind_group_layouts: &[Some(scene)],
             immediate_size: 0,
         });
+
         let make = |name: &str, topology, buffers: &[wgpu::VertexBufferLayout<'_>], writes_depth, blend| {
             let buffers: Vec<_> = buffers.iter().cloned().map(Some).collect();
 
@@ -534,11 +563,13 @@ impl Pipelines {
                 cache: None,
             })
         };
+
         let bed = [wgpu::VertexBufferLayout {
             array_stride: size_of::<Corner>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
         }];
+
         let model = [
             wgpu::VertexBufferLayout {
                 array_stride: 12,
@@ -551,16 +582,19 @@ impl Pipelines {
                 attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x3],
             },
         ];
+
         let lines = [wgpu::VertexBufferLayout {
             array_stride: size_of::<lines::Line>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32, 2 => Uint32],
         }];
+
         let dots = [wgpu::VertexBufferLayout {
             array_stride: size_of::<Corner>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
         }];
+
         let triangles = wgpu::PrimitiveTopology::TriangleList;
 
         Self {
@@ -587,10 +621,13 @@ fn bed_buffers(device: &wgpu::Device, size: [f32; 2]) -> (wgpu::Buffer, wgpu::Bu
     // Just below the first layer.
     let vertex = |x, y, color| Corner { position: [x, y, -0.02], color };
     let surface = [[-x, -y], [x, -y], [x, y], [-x, -y], [x, y], [-x, y]].map(|[x, y]| vertex(x, y, 2));
+
     let steps = |half: f32| {
         let count = (half / 10.0).ceil() as i32 - 1;
+
         (-count..=count).map(|step| (step as f32 * 10.0, if step % 5 == 0 { 4 } else { 3 }))
     };
+
     let mut grid = Vec::new();
 
     // The brighter lines last, on top.
@@ -612,6 +649,7 @@ fn bed_buffers(device: &wgpu::Device, size: [f32; 2]) -> (wgpu::Buffer, wgpu::Bu
     }
 
     let usage = wgpu::BufferUsages::VERTEX;
+
     (buffer(device, "bed", &surface, usage), buffer(device, "grid", &grid, usage))
 }
 
@@ -631,6 +669,7 @@ fn scene(picture: &Picture) -> Scene {
         Shown::Lines { shadow_above, .. } => (None, shadow_above),
         Shown::Print { moment, shadow_above } => (Some(moment), shadow_above),
     };
+
     let (lowest, opacity) = shadow.map_or((f32::MIN, 1.0), |height| (height, 0.12));
     let moment = moment.unwrap_or_default();
     let [width, height] = picture.size.map(|size| moment.dot / size as f32);

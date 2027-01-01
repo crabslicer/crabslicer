@@ -20,10 +20,13 @@ const SNAP_DISTANCE: i64 = 5;
 pub struct Transition {
     /// Which tells it from all others.
     pub id: usize,
+
     /// From the start of the edge.
     pub place: i64,
+
     /// The number of lines on the thinner side.
     pub lines: i64,
+
     /// Half the thickness there.
     pub radius: i64,
 }
@@ -40,16 +43,20 @@ pub struct TransitionEnd {
 pub struct Edge {
     pub from: usize,
     pub to: usize,
+
     /// The same the other way round.
     pub twin: usize,
+
     /// In the same quad.
     pub next: usize,
     pub previous: usize,
     pub is_rib: bool,
+
     /// Whether lines lie along it, in the middle between two sides, rather than along the sides. `None` is not known.
     pub is_central: Option<bool>,
     pub transitions: Vec<Transition>,
     pub ends: Vec<TransitionEnd>,
+
     /// Where lines cross it, from its thicker end to its thinner.
     pub junctions: Option<Vec<Junction>>,
     is_removed: bool,
@@ -58,14 +65,19 @@ pub struct Edge {
 #[derive(Clone, Debug)]
 pub struct Node {
     pub point: Point,
+
     /// One of the edges from here.
     pub edge: usize,
+
     /// To the closest side. Negative while not known.
     pub radius: i64,
+
     /// How many lines are here. Negative while not known.
     pub lines: i64,
+
     /// How far the change to one line more has come.
     pub transition_ratio: f32,
+
     /// The number of its lines among those of all nodes.
     pub beading: Option<usize>,
     is_removed: bool,
@@ -75,6 +87,7 @@ pub struct Node {
 pub struct Graph {
     edges: Vec<Edge>,
     nodes: Vec<Node>,
+
     /// How many were there when OrcaSlicer stopped putting new ones in front of all others.
     front: [usize; 2],
 }
@@ -311,6 +324,7 @@ impl Graph {
         while self.edges[edge].previous != NONE {
             edge = self.edges[edge].previous;
         }
+
         edge
     }
 
@@ -318,6 +332,7 @@ impl Graph {
         while self.edges[edge].next != NONE {
             edge = self.edges[edge].next;
         }
+
         edge
     }
 
@@ -420,6 +435,7 @@ impl Graph {
         }
 
         let (edges, is_at_border) = self.around(node);
+
         !is_at_border && !edges.iter().any(|&edge| self.can_go_up(edge, is_strict))
     }
 
@@ -446,6 +462,7 @@ impl Graph {
             let Some(first) = self.edge_at(place).filter(|&edge| self.edges[edge].previous == NONE) else {
                 continue;
             };
+
             let last = self.last_of_quad(first);
             let middle = self.edges[first].next;
 

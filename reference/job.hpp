@@ -30,8 +30,10 @@ template<class Config> void apply_job_settings(Config &config)
     // Only here do lists of choices know the names of their values.
     Slic3r::DynamicPrintConfig        dynamic;
     Slic3r::ConfigSubstitutionContext substitutions(Slic3r::ForwardCompatibilitySubstitutionRule::Disable);
+
     for (const auto &[name, text] : job_text.settings)
         if (config.option(name))
             dynamic.set_deserialize(name, text, substitutions);
+
     config.apply(dynamic, true);
 }

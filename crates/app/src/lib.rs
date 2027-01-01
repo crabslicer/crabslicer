@@ -38,6 +38,7 @@ pub use settings::{Changes, change};
 pub fn run(files: &[std::path::PathBuf]) -> eframe::Result {
     // docs/logo-simple.svg as a picture.
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("icon.png")).expect("the icon is part of the program");
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_icon(icon)
@@ -46,6 +47,7 @@ pub fn run(files: &[std::path::PathBuf]) -> eframe::Result {
             .with_min_inner_size([1000.0, 640.0]),
         ..Default::default()
     };
+
     let files = files.iter().map(|file| files::read(file)).collect();
 
     eframe::run_native("CrabSlicer", options, Box::new(|context| Ok(Box::new(app::App::new(context, files)?))))
@@ -58,6 +60,7 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, folder: String) -> Result
     task::set_worker(format!("{folder}worker.js"));
     files::set_folder(folder);
     let options = eframe::WebOptions::default();
+
     eframe::WebRunner::new()
         .start(canvas, options, Box::new(|context| Ok(Box::new(app::App::new(context, Vec::new())?))))
         .await

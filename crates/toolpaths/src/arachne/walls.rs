@@ -40,6 +40,7 @@ impl Layer<'_> {
         let wall_resolution = if params.keeps_arcs { 0.2 * resolution } else { resolution };
 
         let is_precise = params.is_outer_wall_precise && params.sequence == WallSequence::InnerOuter;
+
         let (moved_in, outer_offset) = if is_precise {
             ((sizes.outer_width - sizes.outer_spacing) as f32, -(sizes.outer_width / 2 - sizes.outer_spacing / 2))
         } else {
@@ -57,6 +58,7 @@ impl Layer<'_> {
             is_first_layer: self.index == 0,
             is_outside: self.index == 0 || self.near.above.is_none(),
         };
+
         let lines = |outline: &[Polygon], outer: i64, count: usize, offset: i64| {
             if (self.is_cancelled)() {
                 return Err(ToolpathError::Cancelled);
@@ -122,11 +124,13 @@ impl Layer<'_> {
 
                 if let ([outer], false) = (&insets[..], is_cut) {
                     let (outer_spacing, inner_spacing) = (sizes.outer_spacing, sizes.inner_spacing);
+
                     let outer_reach = if is_precise {
                         outer_spacing + inner_spacing / 2
                     } else {
                         (outer_spacing + inner_spacing) / 2
                     };
+
                     let rounding = (scale.scaled(0.001) as i64) as f64;
                     inner.insets = by_depth(outer, inner.insets, (outer_reach, inner_spacing), rounding);
                 }
@@ -138,6 +142,7 @@ impl Layer<'_> {
                     Some(all) => all,
                     None => lines(&outline, sizes.outer_spacing, count, outer_offset)?,
                 };
+
                 insets = all.insets;
                 inside = unite(&all.inside, FillRule::NonZero)?;
             }
@@ -219,6 +224,7 @@ impl Layer<'_> {
                     else {
                         continue;
                     };
+
                     let distance = position.distance_squared(line.junctions[0].point).sqrt();
 
                     if best.is_none_or(|(least, _)| distance < least) {
@@ -251,12 +257,14 @@ impl Layer<'_> {
     fn by_touch(&self, lines: Vec<Line>, is_precise: bool) -> Vec<Line> {
         let (mut lines, others): (Vec<Line>, Vec<Line>) =
             lines.into_iter().partition(|line| line.inset == 0 && line.is_contour());
+
         lines.extend(others);
 
         let (outer, inner) = (self.sizes.outer_spacing, self.sizes.inner_spacing as f64);
         let most_outer = (if is_precise { outer as f64 } else { outer as f64 / 2.0 } + inner / 2.0) as i64;
 
         let most_outer = most_outer as f64;
+
         let touching = |from: &[usize], inset: usize| {
             let mut found = Vec::new();
 
@@ -274,6 +282,7 @@ impl Layer<'_> {
 
             found
         };
+
         let longest = |numbers: &[usize]| {
             let mut longest: Option<(i64, usize)> = None;
 
@@ -290,6 +299,7 @@ impl Layer<'_> {
 
         let mut is_used = vec![false; lines.len()];
         let mut order = Vec::new();
+
         let add = |numbers: &[usize], is_used: &mut Vec<bool>, order: &mut Vec<usize>| {
             for &number in numbers {
                 if !std::mem::replace(&mut is_used[number], true) {
@@ -360,6 +370,7 @@ impl Layer<'_> {
         }
 
         add(&(0..lines.len()).collect::<Vec<_>>(), &mut is_used, &mut order);
+
         rearranged(lines, &order)
     }
 
@@ -405,6 +416,7 @@ impl Layer<'_> {
         }
 
         self.turn_steep(&mut walls, steep);
+
         Ok(walls)
     }
 
@@ -414,6 +426,7 @@ impl Layer<'_> {
             0 => (WallKind::Outer, self.flows.outer),
             _ => (WallKind::Inner, self.flows.inner),
         };
+
         let reversal = self.params.overhang_reversal.filter(|_| self.index % 2 == 1);
         let points = line.points();
         let widths: Vec<i64> = line.junctions.iter().map(|junction| junction.width).collect();
@@ -459,6 +472,7 @@ impl Layer<'_> {
         }
 
         let ends: Vec<_> = paths.iter().map(|path| (path.points[0], path.points[path.points.len() - 1])).collect();
+
         let Some(&(mut start, _)) = ends.first() else {
             return Ok(paths);
         };
@@ -468,6 +482,7 @@ impl Layer<'_> {
         }
 
         let mut paths: Vec<_> = paths.into_iter().map(Some).collect();
+
         let in_order = order_by_distance(&ends, Some(start)).into_iter().filter_map(|(index, is_reversed)| {
             let mut path = paths[index].take()?;
 
@@ -490,6 +505,7 @@ impl Layer<'_> {
         for width in widths {
             let same: Vec<&[Point]> =
                 paths.iter().filter(|path| path.flow.width() == width).map(|path| &path.points[..]).collect();
+
             if self.reaches_beyond(&same, bounds_of(&same), width.into(), threshold)? {
                 return Ok(true);
             }
@@ -505,11 +521,13 @@ impl Layer<'_> {
         let least = scale.scaled(LEAST_LENGTH);
         let step = scale.scaled(STEP) as f32;
         let line: Vec<(Point, i64)> = line.collect();
+
         let mut pieces: Vec<Piece> = line
             .windows(2)
             .rev()
             .map(|ends| Piece { from: ends[0].0, to: ends[1].0, widths: [ends[0].1 as f64, ends[1].1 as f64] })
             .collect();
+
         let mut paths: Vec<WallPath> = Vec::new();
         let unit = scale.mm_per_unit() as f32;
 
@@ -523,6 +541,7 @@ impl Layer<'_> {
                 } else if let Some(next) = pieces.last_mut() {
                     next.from = piece.from;
                 }
+
                 continue;
             }
 
@@ -535,6 +554,7 @@ impl Layer<'_> {
             }
 
             let width = piece.widths[0].max(piece.widths[1]) as f32 * unit;
+
             let flow = match kind {
                 WallKind::Overhang if flow.is_bridge() => flow,
                 // Only a line without any width has none.
@@ -565,6 +585,7 @@ impl Layer<'_> {
 
         let spacing = if made == 1 {
             let sum = self.flows.outer.spacing() + self.flows.inner.spacing();
+
             (0.5 * sum / scale.mm_per_unit() as f32) as i64
         } else {
             sizes.inner_spacing
@@ -579,6 +600,7 @@ impl Layer<'_> {
             1 => sizes.outer_spacing,
             _ => sizes.inner_spacing,
         };
+
         let of_whole = |percent| scale.scaled(Length::Percent(percent).of(whole as f64 * scale.mm_per_unit())) as i64;
         let top_overlap = of_whole(params.top_bottom_infill_overlap);
         let is_outside = self.index == 0 || self.near.above.is_none();
@@ -633,6 +655,7 @@ impl Piece {
                     _ => {
                         let place = |from: i64, along: f64| (from as f64 + along * away) as i64;
                         let point = Point::new(place(self.from.x, x), place(self.from.y, y));
+
                         (point, start + away * (end - start) / length)
                     }
                 }
@@ -652,14 +675,17 @@ fn open_end(paths: &[WallPath]) -> Option<Point> {
         for point in [path.points[0], path.points[path.points.len() - 1]] {
             let (count, is_overhang) = known.entry(point).or_insert_with(|| {
                 ends.push(point);
+
                 (0, false)
             });
+
             *count += 1;
             *is_overhang |= path.kind == WallKind::Overhang;
         }
     }
 
     ends.retain(|point| known[point].0 == 1);
+
     ends.iter().find(|point| !known[point].1).or(ends.last()).copied()
 }
 
@@ -727,8 +753,10 @@ mod tests {
     #[test]
     fn a_ten_thousandth_of_a_millimetre_is_no_wall() {
         let flow = Flow::new(0.4, 0.2).unwrap();
+
         let count = |length, scale| {
             let line = [(Point::new(0, 0), 400_000), (Point::new(0, length), 400_000)];
+
             Layer::evened(line.into_iter(), WallKind::Overhang, flow, scale).len()
         };
 

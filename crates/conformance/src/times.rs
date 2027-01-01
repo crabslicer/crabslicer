@@ -80,6 +80,7 @@ fn row(step: &Move) -> Row {
         MoveKind::Wipe => 9,
         MoveKind::Extrude => 10,
     };
+
     let role = ROLES.iter().position(|role| *role == step.role).unwrap_or(ROLES.len());
     let [x, y, z] = step.to;
 
@@ -117,11 +118,14 @@ fn speeds(course: &Course, from: [f32; 3], to: [f32; 3]) -> (Vec<([f32; 3], f32)
     let wide = |value: f32| f64::from(value);
     let Course { length, top_speed, end_speed, fast_from, slow_from, .. } = *course;
     let mut splits = Vec::new();
+
     let mut split = |at: f32| {
         let part = at / length;
         let place: [f32; 3] = std::array::from_fn(|axis| (1.0 - part) * from[axis] + part * to[axis]);
+
         let is_apart = |other: [f32; 3]| {
             let [x, y, z]: [f32; 3] = std::array::from_fn(|axis| place[axis] - other[axis]);
+
             wide((x * x + y * y + z * z).sqrt()) > LEAST
         };
 
@@ -141,6 +145,7 @@ fn speeds(course: &Course, from: [f32; 3], to: [f32; 3]) -> (Vec<([f32; 3], f32)
     }
 
     let is_steady = wide(((slow_from - fast_from) - length).abs()) < LEAST;
+
     (splits, if is_steady || !slows_down { top_speed } else { end_speed })
 }
 
@@ -149,6 +154,7 @@ fn seam_from_preparation(moves: &[Move]) -> Option<(usize, usize)> {
     let is_wall = |step: &Move| step.kind == MoveKind::Extrude && step.role == Role::OuterWall;
     let start = moves.iter().position(is_wall)?.checked_sub(1).filter(|start| moves[*start].is_preparation)?;
     let seam = moves.iter().position(|step| step.kind == MoveKind::Seam)?;
+
     // Another wall may have come first, without a seam.
     moves[start + 1..seam].iter().all(|step| step.kind == MoveKind::Extrude).then_some((start, seam))
 }
@@ -169,6 +175,7 @@ fn take_far_seam(moves: &mut Vec<Move>, original: &[Row]) -> Option<usize> {
     moves.remove(seam);
     // Digits are lost at a seam, and so the move after one seems to go somewhere.
     moves.get_mut(seam)?.jerk = given[JERK];
+
     Some(index)
 }
 
@@ -277,6 +284,7 @@ fn difference(simulation: &Simulation, times: [f32; 3], original: &[Row], gcode:
 
             if is_shown && !is_early_seam && !is_near && own[number] != original[number] {
                 let line = gcode.lines().nth(original[0] as usize - 1).unwrap_or_default();
+
                 return Some(format!(
                     "move {index}, {name}: original {:?}, port {:?}, at line {} “{line}”",
                     original[number], own[number], original[0]
@@ -290,6 +298,7 @@ fn difference(simulation: &Simulation, times: [f32; 3], original: &[Row], gcode:
     }
 
     let own = [simulation.time, simulation.preparation_time, simulation.first_layer_time];
+
     (own != times)
         .then(|| format!("times in total, to prepare and of the first layer: original {times:?}, port {own:?}"))
 }
@@ -317,6 +326,7 @@ impl Random {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
+
         (self.0 >> 8) % limit
     }
 
@@ -333,6 +343,7 @@ impl Random {
         // The settings are written with six digits.
         let mut set = |key: &str, value: f64| {
             let value = if value < 100.0 { value } else { value.round() };
+
             settings.set(key, &format!("{value},{value}"))
         };
 
@@ -379,6 +390,7 @@ impl Random {
             "Custom",
             "something else",
         ];
+
         let mut lines = String::new();
         let mut say = |line: String| lines.push_str(&(line + "\n"));
         let count = self.one(&[3, 40, 400, 1500]);
@@ -406,6 +418,7 @@ impl Random {
                     (at, ring) = (start, None);
                     continue;
                 }
+
                 ring = Some((start, left - 1));
             }
 
@@ -414,11 +427,14 @@ impl Random {
                     if self.below(12) == 0 {
                         turn = self.one(&[0.0, 0.05, 0.2, -0.4, 1.5, 3.1]);
                     }
+
                     heading += turn;
                     let length = usual * (0.1 + self.number(1));
                     at = [at[0] + length * heading.cos(), at[1] + length * heading.sin()];
+
                     let speed =
                         if self.below(8) == 0 { format!(" F{}", 60 + self.below(18_000)) } else { String::new() };
+
                     let filament = if self.below(6) > 0 { format!(" E{small:.5}") } else { String::new() };
                     say(format!("G1 X{:.3} Y{:.3}{filament}{speed}", at[0], at[1]));
                 }
@@ -427,18 +443,22 @@ impl Random {
                     let command = self.one(&["G2", "G3"]);
                     let (i, j) = (self.number(20) - 10.0, self.number(20) - 10.0);
                     let place = self.one(&["", "", "xy", "xyz"]);
+
                     let middle = match self.below(3) {
                         // With nowhere to go, a radius says nothing.
                         0 if !place.is_empty() => format!("R{:.3}", i * 5.0),
                         1 => format!("I{i:.3}"),
                         _ => format!("I{i:.3} J{j:.3}"),
                     };
+
                     at = if place.is_empty() { at } else { [at[0] + x, at[1] + y] };
+
                     let to = match place {
                         "" => String::new(),
                         "xy" => format!("X{:.3} Y{:.3} ", at[0], at[1]),
                         _ => format!("X{:.3} Y{:.3} Z{height:.2} ", at[0], at[1]),
                     };
+
                     say(format!("{command} {to}{middle} E{small:.5} F{}", 300 + self.below(9000)));
                 }
                 42..=44 => {
@@ -524,6 +544,7 @@ impl Random {
                     .into()),
                 67 if self.below(2) == 0 => {
                     let [length, number] = [self.number(300), self.number(400)];
+
                     say(format!(
                         "M6211 L{length:.1} T0 {}{number:.1}",
                         self.one(&["", "K", "M", "N", "P", "S", "S200 R"])
@@ -589,11 +610,14 @@ pub fn compare(reference: &Path, folder: &Path, model: &Path, rounds: &str) -> R
             Job::Random(round) => {
                 let mut random = Random(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(2 * *round as u64 + 1));
                 let plan = Plan::from_settings(random.settings(base.settings.clone())?)?;
+
                 compare_gcode(reference, job, &plan, &random.gcode())
             }
         }
     };
+
     let next = AtomicUsize::new(0);
+
     let work = |worker: usize| {
         let job = jobs.join(format!("{worker}.txt"));
         let mut outcomes = Vec::new();
@@ -611,11 +635,14 @@ pub fn compare(reference: &Path, folder: &Path, model: &Path, rounds: &str) -> R
 
         outcomes
     };
+
     let work = &work;
     // The reference runs beside each thread, and half the processors are left for other work.
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2));
+
     let outcomes: Vec<_> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..workers).map(|worker| scope.spawn(move || work(worker))).collect();
+
         threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
     });
 

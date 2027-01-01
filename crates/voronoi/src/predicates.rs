@@ -19,11 +19,14 @@ pub type Spot = [i32; 2];
 pub struct Site {
     pub start: Spot,
     pub end: Spot,
+
     /// Its place in the order of the sweep.
     pub order: u32,
+
     /// The number of the segment that it is from.
     pub segment: u32,
     pub source: Source,
+
     /// Whether its ends are swapped: the side that the sweep sees is the other one.
     pub is_swapped: bool,
 }
@@ -135,10 +138,12 @@ pub fn is_border_before(a: &Border, b: &Border) -> bool {
         Ordering::Equal => height(a, true) < height(b, true),
         Ordering::Less => {
             let (y_a, y_b) = (height(a, false), height(b, true));
+
             if y_a.0 != y_b.0 { y_a.0 < y_b.0 } else { !site_a.is_segment() && y_a.1 < 0 }
         }
         Ordering::Greater => {
             let (y_a, y_b) = (height(a, true), height(b, false));
+
             if y_a.0 != y_b.0 { y_a.0 < y_b.0 } else { site_b.is_segment() || y_b.1 > 0 }
         }
     }
@@ -291,6 +296,7 @@ fn may_end_segments(point: &Site, a: &Site, b: &Site, place: u32) -> bool {
         if !a.is_swapped && b.is_swapped {
             return false;
         }
+
         if a.is_swapped == b.is_swapped && turn(a.start, point.start, b.end) >= 0.0 {
             return false;
         }
@@ -378,10 +384,13 @@ fn of_points_and_segment(a: &Site, b: &Site, segment: &Site, place: u32) -> Circ
     let (across_x, across_y) = (to_b.1 as f64, from_b.0 as f64);
 
     let once = |a: (i64, i64), b: (i64, i64)| Robust::new(cross_of(a, b), 1.0);
+
     let end_from = |site: &Site| {
         let (x, y) = between(site.start, segment.end);
+
         (y, x)
     };
+
     let along = once((line_a, line_b), to_b);
     let to_a = once((-line_a, line_b), end_from(a));
     let to_b = once((-line_a, line_b), end_from(b));
@@ -450,8 +459,10 @@ fn exactly_of_points_and_segment(a: &Site, b: &Site, segment: &Site, place: u32,
 
     let to_line = |site: &Site| {
         let (x, y) = between(segment.end, site.start);
+
         line_a * x - line_b * -y
     };
+
     let (to_a, to_b) = (to_line(a), to_line(b));
     let both = to_a + to_b;
     let one = Big::from(1);
@@ -466,9 +477,11 @@ fn exactly_of_points_and_segment(a: &Site, b: &Site, segment: &Site, place: u32,
         if unsure.x {
             circle.x = 0.25 * x.to_f64() * inverse;
         }
+
         if unsure.y {
             circle.y = 0.25 * y.to_f64() * inverse;
         }
+
         if unsure.right {
             let numbers = [x, divisor * both * 2 + number * along];
             circle.right = 0.25 * sum_of_roots(&numbers, &[square_length, one]).to_f64() * inverse / length();
@@ -488,9 +501,11 @@ fn exactly_of_points_and_segment(a: &Site, b: &Site, segment: &Site, place: u32,
     if unsure.x {
         circle.x = 0.5 * sum_of_roots(&[x, signed(across_x)], &[one, root]).to_f64() * inverse;
     }
+
     if unsure.y {
         circle.y = 0.5 * sum_of_roots(&[y, signed(across_y)], &[one, root]).to_f64() * inverse;
     }
+
     if unsure.right {
         let numbers = [x, signed(across_x), both * (slant * slant + along * along), signed(along)];
         let roots = [square_length, root * square_length, one, root];
@@ -514,10 +529,12 @@ fn of_point_and_segments(point: &Site, first: &Site, second: &Site, place: u32) 
     let (x, y, right) = if slant.value == 0.0 {
         let square = Robust::new(a1 * a1 + b1 * b1, 2.0);
         let apart = once(flip(along1), flip(between(start1, start2)));
+
         let root = Robust::new(
             cross_of(along1, between(start1, point.start)) * cross_of(flip(along1), flip(between(start2, point.start))),
             3.0,
         );
+
         let middle = |axis: usize| (coordinate(start1, axis) + coordinate(start2, axis)) * 0.5;
 
         let mut t = Balance::default();
@@ -653,6 +670,7 @@ fn exactly_of_point_and_segments(
             let rest = a1 * a1 * sum_y - a1 * b1 * (sum_x - point_x * 2) + b1 * b1 * (point_y * 2);
             circle.y = sum_of_roots(&[b1 * sign, rest], &roots[..2]).to_f64() / divisor;
         }
+
         if unsure.x || unsure.right {
             let rest = b1 * b1 * sum_x - a1 * b1 * (sum_y - point_y * 2) + a1 * a1 * (point_x * 2);
             let numbers = [a1 * sign, rest, if apart.is_negative() { -apart } else { apart }];
@@ -660,6 +678,7 @@ fn exactly_of_point_and_segments(
             if unsure.x {
                 circle.x = sum_of_roots(&numbers[..2], &roots[..2]).to_f64() / divisor;
             }
+
             if unsure.right {
                 circle.right = sum_of_roots(&numbers, &roots).to_f64() / divisor;
             }
@@ -679,12 +698,15 @@ fn exactly_of_point_and_segments(
         let divisor = slant.to_f64();
         let x = meet_x.to_f64() / divisor;
         *circle = Circle { x, y: meet_y.to_f64() / divisor, right: x };
+
         return;
     }
 
     let sign = (if place == 2 { 1 } else { -1 }) * (if slant.is_negative() { 1 } else { -1 });
+
     let roots =
         [a1 * a1 + b1 * b1, a2 * a2 + b2 * b2, a1 * a2 + b1 * b2, (a1 * dy - b1 * dx) * (a2 * dy - b2 * dx) * -2];
+
     let scale = nested_roots(&[a2 * -dx + b2 * -dy, a1 * -dx + b1 * -dy, Big::from(sign), Big::ZERO], &roots).to_f64();
     let divisor = scale * slant.to_f64();
     let square = dx * dx + dy * dy;
@@ -694,12 +716,14 @@ fn exactly_of_point_and_segments(
         let numbers = [b2 * square - meet_y * along2, b1 * square - meet_y * along1, meet_y * sign, Big::ZERO];
         circle.y = nested_roots(&numbers, &roots).to_f64() / divisor;
     }
+
     if unsure.x || unsure.right {
         let mut numbers = [a2 * square - meet_x * along2, a1 * square - meet_x * along1, meet_x * sign, Big::ZERO];
 
         if unsure.x {
             circle.x = nested_roots(&numbers, &roots).to_f64() / divisor;
         }
+
         if unsure.right {
             numbers[3] = slant * square * if scale < 0.0 { -1 } else { 1 };
             circle.right = nested_roots(&numbers, &roots).to_f64() / divisor;
@@ -723,6 +747,7 @@ fn nested_roots(a: &[Big; 4], b: &[Big; 4]) -> Wide {
         }
 
         let numbers = [squares - a[2] * a[2] * b[3] * b[2], mixed];
+
         return sum_of_roots(&numbers, &[one, b[0] * b[1]]) / (left - right);
     }
 
@@ -755,12 +780,15 @@ fn four_roots(a: &[Big; 4], b: &[Big; 4]) -> Wide {
 
 fn of_segments(a: &Site, b: &Site, c: &Site) -> Circle {
     let once = |a: (i64, i64), b: (i64, i64)| Robust::new(cross_of(a, b), 1.0);
+
     let line = |site: &Site| {
         let spot = |spot: Spot| (i64::from(spot[0]), i64::from(spot[1]));
         let (x, y) = site.direction();
         let (x, y) = (Robust::exact(x as f64), Robust::exact(y as f64));
+
         (x, y, once(spot(site.start), spot(site.end)), (x * x + y * y).sqrt())
     };
+
     let (a1, b1, c1, length1) = line(a);
     let (a2, b2, c2, length2) = line(b);
     let (a3, b3, c3, length3) = line(c);
@@ -786,8 +814,10 @@ fn of_segments(a: &Site, b: &Site, c: &Site) -> Circle {
         place -= a3 * c2 * length1;
         place += a3 * c1 * length2;
         place -= a1 * c3 * length2;
+
         place
     };
+
     let (x, y) = (place(a1, a2, a3), place(b1, b2, b3));
     let mut right = x;
     right += radius;
@@ -806,15 +836,20 @@ fn of_segments(a: &Site, b: &Site, c: &Site) -> Circle {
 fn exactly_of_segments(sites: [&Site; 3], circle: &mut Circle, unsure: Unsure) {
     let a = sites.map(|site| Big::from(site.direction().0));
     let b = sites.map(|site| Big::from(site.direction().1));
+
     let c = sites.map(|Site { start, end, .. }| {
         let product = |a: i32, b: i32| i64::from(a) * i64::from(b);
+
         Big::from(product(start[0], end[1]).wrapping_sub(product(start[1], end[0])))
     });
+
     let one = Big::from(1);
     let squares = [0, 1, 2].map(|i| a[i] * a[i] + b[i] * b[i]);
+
     let crossed = |a: &[Big; 3], b: &[Big; 3]| {
         [0, 1, 2].map(|i| {
             let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+
             a[j] * b[k] - a[k] * b[j]
         })
     };
@@ -824,12 +859,14 @@ fn exactly_of_segments(sites: [&Site; 3], circle: &mut Circle, unsure: Unsure) {
     if unsure.y {
         circle.y = sum_of_roots(&crossed(&b, &c), &squares).to_f64() / divisor;
     }
+
     if unsure.x || unsure.right {
         let numbers = crossed(&a, &c);
 
         if unsure.x {
             circle.x = sum_of_roots(&numbers, &squares).to_f64() / divisor;
         }
+
         if unsure.right {
             let [first, second, third] = numbers;
             let rest = first * b[0] + second * b[1] + third * b[2];

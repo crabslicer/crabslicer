@@ -20,8 +20,10 @@ const ROUNDING: i64 = 10;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Likeness {
     Identical,
+
     /// In another order, or starting elsewhere.
     Reordered,
+
     /// But for points in the middle of a straight line.
     SameShape,
     Rounded,
@@ -41,6 +43,7 @@ pub fn compare(old: &Path, new: &Path, models: &[&str]) -> Result<bool, Failure>
     std::fs::create_dir_all(&folder)?;
 
     let mut jobs = Vec::new();
+
     for model in models {
         let cases = cases_for(&read_model(Path::new(model))?).into_iter().enumerate();
         jobs.extend(cases.filter(|(_, case)| case.name.contains(&only)));
@@ -78,6 +81,7 @@ pub fn compare(old: &Path, new: &Path, models: &[&str]) -> Result<bool, Failure>
     println!("| Case | Identical | Reordered | Same shape | Rounded | Different | Models that failed |");
     println!("|---|---|---|---|---|---|---|");
     let rows = rows.into_inner()?;
+
     for ((_, name), Row { layers, failed }) in &rows {
         let counts: Vec<String> = layers.iter().map(usize::to_string).collect();
         println!("| {name} | {} | {failed} |", counts.join(" | "));
@@ -95,11 +99,13 @@ fn run(program: &Path, job: &Path, case: &Case) -> Result<Layers, Failure> {
     }
 
     let text = std::str::from_utf8(&output.stdout)?;
+
     if matches!(case.stage, Stage::Gcode(_)) {
         return Ok(gcode::decode(text));
     }
 
     let mut layers = decode(text)?;
+
     if matches!(&case.stage, Stage::Walls(params) if params.variable_width.is_some()) {
         layers.iter_mut().flatten().for_each(|(name, _)| *name = without_depth(name));
     }
@@ -120,6 +126,7 @@ fn likeness(before: Vec<(String, Region)>, after: Vec<(String, Region)>) -> Like
     }
 
     let (before, after) = (canonical(before), canonical(after));
+
     if before == after {
         return Likeness::Reordered;
     }
@@ -128,9 +135,12 @@ fn likeness(before: Vec<(String, Region)>, after: Vec<(String, Region)>) -> Like
         let region = |outline: Vec<Point>, holes: Vec<Vec<Point>>| {
             Region::new(without_straight(outline), holes.into_iter().map(without_straight).collect())
         };
+
         canonical(layer.into_iter().map(|(name, outline, holes)| (name, region(outline, holes))).collect())
     };
+
     let (before, after) = (straightened(before), straightened(after));
+
     if before == after {
         return Likeness::SameShape;
     }
@@ -139,6 +149,7 @@ fn likeness(before: Vec<(String, Region)>, after: Vec<(String, Region)>) -> Like
         before.len() == after.len()
             && before.iter().zip(after).all(|(a, b)| (a.x - b.x).abs() <= ROUNDING && (a.y - b.y).abs() <= ROUNDING)
     };
+
     let are_near = before.len() == after.len()
         && before.iter().zip(&after).all(|(before, after)| {
             before.0 == after.0

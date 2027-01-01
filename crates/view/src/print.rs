@@ -14,8 +14,10 @@ const ABOVE: f32 = 0.05;
 pub enum Mark {
     /// The filament is pulled back.
     Retraction,
+
     /// It is pushed forward again.
     Restart,
+
     /// An outer wall ends where it began.
     Seam,
 }
@@ -55,20 +57,27 @@ pub struct Moment {
     /// How many lines are done, and the one that the nozzle is on, as far as that.
     pub lines: usize,
     pub line: Option<Stroke>,
+
     /// The first that is shown, and the first after it that is not.
     pub travels: [usize; 2],
     pub travel: Option<[[f32; 3]; 2]>,
     pub wipes: [usize; 2],
+
     /// There is no travel at the same time.
     pub wipe: Option<[[f32; 3]; 2]>,
+
     /// For each [`Mark`].
     pub marks: [[usize; 2]; Mark::ALL.len()],
+
     /// How wide a mark is, in pixels.
     pub dot: f32,
+
     /// Where its tip is.
     pub nozzle: Option<Vec3>,
+
     /// Lines whose upper side is below this are close to the color of the model.
     pub pale_below: Option<f32>,
+
     /// Lines have the color of their value, and not of their kind.
     pub colors_value: bool,
 }
@@ -86,8 +95,10 @@ pub(crate) fn unfinished(moment: &Moment) -> Option<[Corner; 2]> {
 /// Triangles around the tip.
 pub(crate) fn nozzle() -> Vec<Corner> {
     const SIDES: usize = 12;
+
     /// How far out and how high, from below.
     const TIP: &[[f32; 2]] = &[[0.0, 0.0], [0.5, 0.0], [2.6, 3.0], [3.5, 3.0], [3.5, 6.0], [0.0, 6.0]];
+
     const BLOCK: &[[f32; 2]] = &[[0.0, 6.0], [2.2, 6.0], [2.2, 13.0], [0.0, 13.0]];
 
     let mut corners = Vec::new();
@@ -97,8 +108,10 @@ pub(crate) fn nozzle() -> Vec<Corner> {
             for side in 0..SIDES {
                 let corner = |[away, up]: [f32; 2], side: usize| {
                     let (sine, cosine) = (side as f32 * std::f32::consts::TAU / SIDES as f32).sin_cos();
+
                     Corner { position: [away * cosine, away * sine, up], color }
                 };
+
                 let [a, b] = [corner(ring[0], side), corner(ring[0], side + 1)];
                 let [c, d] = [corner(ring[1], side + 1), corner(ring[1], side)];
                 corners.extend([a, b, c, a, c, d]);

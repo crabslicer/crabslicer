@@ -16,8 +16,10 @@ const TAIL_SPEED: f32 = 400.0;
 pub enum FilamentChanger {
     /// Elegoo Centauri, and Centauri Carbon.
     Centauri,
+
     /// Elegoo Centauri 2, and Centauri Carbon 2.
     Centauri2,
+
     /// Another printer by Elegoo. Nothing tells how long it takes.
     Elegoo,
 }
@@ -47,6 +49,7 @@ impl FilamentChanger {
 fn time_of_centauri(line: Line, flushed: f32, [x, y]: [f64; 2]) -> f32 {
     /// Changing and heating, and wiping after each part that is flushed.
     const START: f32 = 18.2;
+
     const WIPING: f32 = 2.8;
     const MOST_AT_ONCE: f32 = 73.0;
     const SPEED: f32 = 500.0;
@@ -77,11 +80,14 @@ fn time_of_centauri(line: Line, flushed: f32, [x, y]: [f64; 2]) -> f32 {
 fn time_of_centauri_2(line: Line, flushed: f32) -> f32 {
     const START: f32 = 31.0;
     const WIPING: f32 = 5.0;
+
     /// How much is flushed at the speed of the filament before.
     const OLD: f32 = 15.0;
+
     const RETRACT_SPEED: f32 = 1800.0;
     const SPEEDS: [f32; 2] = [10.0, 600.0];
     const TEMPERATURES: [f32; 2] = [185.0, 350.0];
+
     /// In degrees a second.
     const COOLING: f32 = 1.36;
 
@@ -91,8 +97,10 @@ fn time_of_centauri_2(line: Line, flushed: f32) -> f32 {
     let waiting = word(line, 'P', 3000.0, [0.0, 20_000.0]) * 0.001;
 
     let times = ((flushed - OLD).max(0.0) / at_once).ceil().max(1.0);
+
     let feed =
         |speed: f32| time_to_feed((at_once - 10.0).max(0.0), speed) + time_to_feed(at_once.min(10.0), TAIL_SPEED);
+
     let between = feed(speed) + time_to_feed(6.0, RETRACT_SPEED) + waiting + WIPING;
 
     let mut time = START + time_to_feed(OLD.min(flushed), old_speed);

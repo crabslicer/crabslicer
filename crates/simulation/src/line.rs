@@ -18,8 +18,10 @@ pub(crate) struct Words {
     /// X, Y, Z and the filament.
     pub axes: [Option<f64>; 4],
     pub speed: Option<f64>,
+
     /// P: which fan, for one.
     pub index: Option<f64>,
+
     /// There is a letter with a number that means nothing here.
     pub has_unknown: bool,
 }
@@ -118,6 +120,7 @@ impl<'a> Line<'a> {
         for word in self.words() {
             let bytes = word.as_bytes();
             let starts_number = bytes.get(1).is_some_and(|byte| byte.is_ascii_digit() || b"+-.".contains(byte));
+
             let named = if bytes.iter().all(|byte| axis_of(*byte).is_some()) {
                 bytes
             } else {
@@ -285,6 +288,7 @@ mod tests {
             limits.number_parameters().collect::<Vec<_>>(),
             [("Accel", 5000.0), ("SQUARE_CORNER_VELOCITY", 7.5)]
         );
+
         assert_eq!(limits.parameter("ACCEL_TO_DECEL"), Some("2500x"));
         assert_eq!(limits.parameter("accel"), Some("5e3"));
         assert_eq!(limits.parameter("A"), None);

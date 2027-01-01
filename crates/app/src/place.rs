@@ -12,8 +12,10 @@ const FLATNESS: f32 = 0.01;
 pub struct Placement {
     /// In percent of the size in the file.
     pub scale: f32,
+
     /// In degrees around the x, y and z axis, in that order. The axes are the bed's.
     pub turn: [f32; 3],
+
     /// Of the model's middle from the bed's, in millimetres.
     pub at: [f32; 2],
 }
@@ -45,6 +47,7 @@ impl Placement {
 
     fn with_rotation(self, rotation: Mat3) -> Self {
         let (z, y, x) = rotation.to_euler(EulerRot::ZYX);
+
         // A quarter turn stays exactly that, and zero has no sign.
         let exact =
             |degrees: f32| if (degrees - degrees.round()).abs() < 1e-3 { degrees.round() + 0.0 } else { degrees };
@@ -87,6 +90,7 @@ pub fn pick(mesh: &TriangleMesh, origin: Vec3, direction: Vec3) -> Option<(usize
 pub struct Face {
     /// Out of the model.
     pub normal: Vec3,
+
     /// The numbers of all triangles in it.
     pub triangles: Vec<usize>,
 }
@@ -100,8 +104,10 @@ pub fn face(mesh: &TriangleMesh, triangle: usize, direction: Vec3) -> Option<Fac
     let height = |place: Vec3| normal.dot(place - a);
     let is_in_face = |triangle: &usize| corners(mesh, *triangle).into_iter().all(|corner| height(corner) > -FLATNESS);
     let triangles: Vec<usize> = (0..mesh.triangles.len()).filter(is_in_face).collect();
+
     let sticks_out = mesh.triangles.iter().flatten().any(|&corner| {
         let corner = Vec3::from(mesh.vertices[corner as usize]);
+
         height(corner) > FLATNESS
     });
 
@@ -124,6 +130,7 @@ mod tests {
         let vertices = mesh.mesh.vertices.iter().map(|[x, y, z]| [x / 2.0, *y, z * 1.5]).collect();
         mesh.mesh = TriangleMesh::new(vertices, mesh.mesh.triangles.clone()).into();
         mesh.size = [10.0, 20.0, 30.0];
+
         mesh
     }
 
@@ -137,6 +144,7 @@ mod tests {
 
         for (axis, expected) in [(0, [10.0, 30.0, 20.0]), (1, [30.0, 20.0, 10.0]), (2, [20.0, 10.0, 30.0])] {
             let model = block().placed(&usual.turned(axis, 90.0));
+
             assert_eq!(model.size, expected);
             assert_eq!(model.mesh.vertices.iter().map(|vertex| vertex[2]).fold(f32::MAX, f32::min), 0.0);
         }
@@ -150,6 +158,7 @@ mod tests {
     fn turns_follow_the_axes_of_the_bed() {
         // The top goes to the front, and from there to the right.
         let placement = Placement::default().turned(0, 90.0).turned(2, 90.0);
+
         assert!((placement.rotation() * Vec3::Z).abs_diff_eq(Vec3::X, 1e-5));
     }
 
@@ -179,8 +188,11 @@ mod tests {
             assert!(face.normal.abs_diff_eq(outwards, 1e-4));
 
             let laid = tilted.laid_on(face.normal);
+
             assert!((laid.rotation() * side).abs_diff_eq(Vec3::NEG_Z, 1e-4));
+
             let height = side.abs().dot(Vec3::new(10.0, 20.0, 30.0));
+
             assert_eq!(sizes(&block().placed(&laid))[2], height);
         }
     }

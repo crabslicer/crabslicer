@@ -74,9 +74,11 @@ impl From<FillKind> for Role {
 pub struct Line {
     pub role: Role,
     pub points: Vec<Point>,
+
     /// In millimetres.
     pub width: f32,
     pub height: f32,
+
     /// In mm³ for each millimetre.
     pub volume: f64,
 }
@@ -97,6 +99,7 @@ pub struct Loop {
     pub lines: Vec<Line>,
     pub is_closed: bool,
     pub is_hole: bool,
+
     /// Whether no other wall is outside of it, as of a wall that hangs over all around too.
     pub is_outermost: bool,
 }
@@ -135,6 +138,7 @@ impl Loop {
 
             for (index, other) in points.iter().enumerate() {
                 let distance = other.distance_squared(point);
+
                 if distance < best.1 {
                     best = (Some(index), distance);
                 }
@@ -145,6 +149,7 @@ impl Loop {
 
         let lines = &mut self.lines;
         let found = lines.iter().enumerate().find_map(|(line, Line { points, .. })| Some((line, closest(points)?)));
+
         let Some((number, index)) = found else {
             return false;
         };
@@ -315,6 +320,7 @@ fn closest_on_segment(point: Point, a: Point, b: Point) -> Point {
 
     if (0.0..=1.0).contains(&share) {
         let between = |a: i64, b: i64| (share * a as f64 + (1.0 - share) * b as f64) as i64;
+
         return Point::new(between(a.x, b.x), between(a.y, b.y));
     }
 
@@ -337,6 +343,7 @@ pub fn shorten(points: &mut Vec<Point>, mut length: f64) {
             let between = |last: i64, before: i64| (last as f64 + (before as f64 - last as f64) * share) as i64;
 
             points.push(Point::new(between(last.x, before.x), between(last.y, before.y)));
+
             return;
         }
 
@@ -366,6 +373,7 @@ mod tests {
     #[test]
     fn opens_at_a_corner_or_beside_one() {
         let mut ring = square();
+
         assert!(ring.open_at_point(Point::new(10_100, 9_900), 1_000.0));
         assert_eq!(ends(&ring), (Point::new(10_000, 10_000), Point::new(10_000, 10_000)));
         assert_eq!(ring.length(), 40_000.0);
@@ -373,6 +381,7 @@ mod tests {
 
         let mut ring = square();
         ring.open_near(Point::new(5_000, -300), false, Scale::STANDARD);
+
         assert_eq!(ends(&ring), (Point::new(5_000, 0), Point::new(5_000, 0)));
         assert_eq!((ring.length(), ring.lines[0].points.len()), (40_000.0, 6));
     }
@@ -385,10 +394,12 @@ mod tests {
         let below = Point::new(8_000, -5_000);
 
         ring.open_near(below, false, Scale::STANDARD);
+
         assert_eq!(ends(&ring).0, Point::new(8_000, 0));
         assert_eq!(ring.lines.len(), 3);
 
         ring.open_near(below, true, Scale::STANDARD);
+
         assert_eq!(ends(&ring).0, Point::new(10_000, 0));
         assert_eq!(ring.length(), 40_000.0);
     }
@@ -397,6 +408,7 @@ mod tests {
     fn shortens_from_the_end() {
         let ring = square();
         let shortened = ring.shortened(12_500.0);
+
         assert_eq!(shortened[0].points.last(), Some(&Point::new(2_500, 10_000)));
         assert!(ring.shortened(40_000.0).is_empty());
         assert_eq!(ring.shortened(0.0), ring.lines);

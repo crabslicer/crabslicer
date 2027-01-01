@@ -22,11 +22,13 @@ pub fn do_touch(a: &Line, b: &Line, least: f64) -> bool {
                 let [end_x, end_y] = to_f64(side[1].point);
                 let (along_x, along_y) = (end_x - start_x, end_y - start_y);
                 let squared = along_x * along_x + along_y * along_y;
+
                 let share = if squared > 0.0 {
                     (((x - start_x) * along_x + (y - start_y) * along_y) / squared).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
+
                 let width = side[0].width as f64 + share * (side[1].width - side[0].width) as f64;
                 let most = least.max(0.5 * (junction.width as f64 + width));
                 let (away_x, away_y) = (start_x + share * along_x - x, start_y + share * along_y - y);
@@ -86,6 +88,7 @@ pub fn by_depth(outer: &[Line], inner: Vec<Vec<Line>>, reaches: (i64, i64), roun
         let is_next = |&number: &usize| {
             depths[number] == 0 && lines[number].inset == depth && latest.iter().any(|&last| touch(last, number))
         };
+
         let next: Vec<usize> = (0..lines.len()).filter(is_next).collect();
 
         next.iter().for_each(|&number| depths[number] = depth);
@@ -149,6 +152,7 @@ pub fn length_beside(lines: &[Line], others: &[Line], left_out: &[Region], toler
     let paths = |lines: &[Line]| -> Vec<Vec<Point>> {
         lines.iter().filter(|line| line.junctions.len() >= 2).map(Line::points).collect()
     };
+
     let (lines, others) = (paths(lines), paths(others));
     let near = widen_paths(others.iter().map(Vec::as_slice), tolerance, Corner::Square, End::Flat)?;
     let mut beside = cut_paths(Operation::Difference, lines.iter().map(Vec::as_slice), &near)?;

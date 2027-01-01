@@ -16,8 +16,10 @@ use crate::ring::{Rectangle, area};
 pub enum Corner {
     /// Sharp, but cut off where the point would be further away than this many times the offset. Below 2 counts as 2.
     Miter(f64),
+
     /// Cut off at the offset distance.
     Square,
+
     /// Rounded, straying at most this far from a circle.
     Round(f64),
 }
@@ -57,6 +59,7 @@ impl Moved {
     fn new(paths: &Paths, rule: FillRule) -> Self {
         let mut clipper = Clipper::new();
         clipper.add(paths.iter().map(Vec::as_slice), Role::Subject);
+
         Self { clipper, rule }
     }
 
@@ -127,8 +130,10 @@ pub(crate) fn offset_contour(contour: &[Point], delta: f32, corner: Corner) -> R
 fn are_holes_surrounded(paths: &Paths, areas: &[f64]) -> bool {
     let bounds = |is_wanted: fn(f64) -> bool| {
         let wanted = paths.iter().zip(areas).filter(move |&(_, &area)| is_wanted(area));
+
         wanted.map(|(path, _)| Rectangle::of(path))
     };
+
     let outlines: Vec<Rectangle> = bounds(|area| area > 0.0).collect();
 
     bounds(|area| area < 0.0).all(|hole| outlines.iter().any(|outline| outline.surrounds(hole)))
@@ -145,6 +150,7 @@ pub(crate) fn offset_regions(regions: &[Region], delta: f32, corner: Corner) -> 
         let Some(mut outline) = without_short_sides(&region.outline.points, shortest) else {
             continue;
         };
+
         let size = area(&outline);
 
         if size == 0.0 {
@@ -165,6 +171,7 @@ pub(crate) fn offset_regions(regions: &[Region], delta: f32, corner: Corner) -> 
             let Some(mut hole) = without_short_sides(&hole.points, shortest) else {
                 continue;
             };
+
             let size = area(&hole);
 
             if size > 0.0 {
@@ -229,6 +236,7 @@ fn offset_together(paths: &Paths, delta: f64, corner: Corner) -> Moved {
         Some(_) if is_reversed => -delta,
         Some(_) => delta,
     };
+
     let mut offsetter = Offsetter::new(delta, corner, false);
 
     union(&paths.iter().map(|path| offsetter.run(path)).collect())
@@ -361,8 +369,10 @@ fn cross_to([a, b]: [Vector; 2], [c, d]: [Vector; 2]) -> Option<Vector> {
 struct Offsetter {
     delta: f64,
     corner: Corner,
+
     /// The cosine of a turn, plus one, below which a miter is cut off.
     miter_limit: f64,
+
     /// One step round a rounded corner.
     sin: f64,
     cos: f64,
@@ -379,6 +389,7 @@ impl Offsetter {
             Corner::Miter(limit) => limit.max(2.0),
             _ => 2.0,
         };
+
         let tolerance = match corner {
             Corner::Round(tolerance) if tolerance > 0.0 => tolerance.min(largest_tolerance),
             Corner::Round(_) => DEFAULT_ARC_TOLERANCE,
@@ -511,6 +522,7 @@ impl Offsetter {
         }
 
         self.miter_corner(point, k, j, cos);
+
         true
     }
 
@@ -527,6 +539,7 @@ impl Offsetter {
             self.push_moved(point, k);
             self.result.push(point);
             self.push_moved(point, j);
+
             return;
         }
 

@@ -54,6 +54,7 @@ impl<'a> MadePart<'a> {
 pub fn part_lines(parts: &[Part]) -> String {
     let line = |part: &Part| {
         let copies: String = part.copies.iter().map(|copy| format!(" {} {}", copy.x, copy.y)).collect();
+
         format!("text\tobject\t{} {}{copies}\n", part.layers.start, part.layers.end)
     };
 
@@ -98,18 +99,22 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
     numbers.extend([retraction.wipe_length, yes(retraction.wipe_speed.is_none())]);
     numbers.push(retraction.wipe_speed.unwrap_or(1.0));
     numbers.push(retraction.lift);
+
     numbers.push(match retraction.lift_kind {
         LiftKind::Straight => 1.0,
         LiftKind::Slope => 2.0,
         LiftKind::Spiral => 3.0,
     });
+
     numbers.push(retraction.lift_slope);
+
     numbers.extend([
         cooling.fan_min,
         cooling.fan_max,
         cooling.layers_without_fan.into(),
         cooling.full_fan_layer.into(),
     ]);
+
     numbers.extend([cooling.fan_layer_time, cooling.overhang_fan.into()]);
     numbers.push(cooling.internal_bridge_fan.map_or(-1.0, f64::from));
     numbers.extend([yes(cooling.slows_down), cooling.least_layer_time, cooling.least_speed]);
@@ -121,6 +126,7 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
     numbers.extend([params.height_offset, params.position.x as f64, params.position.y as f64]);
     numbers.push(cooling.first_layer_fan.map_or(-1.0, f64::from));
     numbers.extend([yes(params.is_precise), retraction.after_wipe]);
+
     // Which of OrcaSlicer's choices it is.
     numbers.push(match cooling.overhang_overlap {
         None => 0.0,
@@ -130,10 +136,12 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
         Some(overlap) if overlap >= 0.25 => 4.0,
         Some(_) => 5.0,
     });
+
     numbers.extend(speeds.overhangs.into_iter().flat_map(|speed| match speed {
         OverhangSpeed::Absolute(speed) => [speed, 0.0],
         OverhangSpeed::Percent(percent) => [percent, 1.0],
     }));
+
     numbers.push(params.bed.len() as f64);
     numbers.extend(params.bed.iter().flat_map(|corner| [corner.x, corner.y].map(|value| value as f64 * 1e-6)));
 
@@ -147,10 +155,13 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
     let print = |infill| Print::new(infill, walls).expect(expect);
 
     let usual = InfillParams::usual(0.4, 0.2);
+
     let widths =
         LineWidths { outer_wall: 0.42, inner_wall: 0.45, sparse: 0.5, solid: 0.42, top: 0.4, first_layer: Some(0.6) };
+
     let uneven = InfillParams { first_layer_height: 0.3, layer_height: 0.16, widths, ..usual };
     let grid = InfillParams { sparse_pattern: Pattern::Grid, sparse_density: 15.0, ..uneven };
+
     let zigzag = InfillParams {
         sparse_pattern: Pattern::Rectilinear,
         top_pattern: Pattern::Rectilinear,
@@ -161,6 +172,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
 
     let plain = GcodeParams::usual(0.4);
     let on_bed = GcodeParams { position: Point::new(110_000_000, 105_123_457), ..plain.clone() };
+
     let modern = GcodeParams {
         flavor: Flavor::Marlin,
         speeds: Speeds {
@@ -201,21 +213,25 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
         temperatures: Temperatures { first_layer_nozzle: 220, nozzle: 215, first_layer_bed: 60, bed: 55, chamber: 0 },
         ..on_bed.clone()
     };
+
     let precise = GcodeParams {
         is_precise: true,
         retraction: Retraction { before_wipe: 30.0, after_wipe: 20.0, ..modern.retraction },
         ..modern.clone()
     };
+
     // Not much larger than some of the models, so that there is no room to circle next to the edge.
     let corners = [(95, 90), (125, 90), (125, 120), (95, 120)];
     let corners = corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000));
     let little_room = GcodeParams { bed: corners.to_vec(), ..modern.clone() };
+
     let overhang_speeds = [
         OverhangSpeed::Percent(80.0),
         OverhangSpeed::Absolute(50.0),
         OverhangSpeed::Absolute(0.0),
         OverhangSpeed::Percent(15.0),
     ];
+
     let with_retraction = |params: &GcodeParams, retraction| GcodeParams { retraction, ..params.clone() };
     let with_cooling = |params: &GcodeParams, cooling| GcodeParams { cooling, ..params.clone() };
     let with_skirt = |params: &GcodeParams, skirt| GcodeParams { skirt, ..params.clone() };

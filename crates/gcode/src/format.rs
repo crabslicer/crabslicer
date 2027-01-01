@@ -8,6 +8,7 @@
 pub struct Digits {
     /// Of X, Y and Z.
     pub place: i32,
+
     /// Of E.
     pub filament: i32,
 }
@@ -71,6 +72,7 @@ pub fn rounded_to(value: f64, count: i32) -> String {
 
     let without_zeros = |text: &str| {
         let is_decimal = text.contains('.');
+
         if is_decimal { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text.to_owned() }
     };
 
@@ -83,6 +85,7 @@ pub fn rounded_to(value: f64, count: i32) -> String {
     }
 
     let sign = if exponent < 0 { '-' } else { '+' };
+
     format!("{}e{sign}{:02}", without_zeros(digits), exponent.abs())
 }
 
@@ -105,6 +108,7 @@ mod tests {
         ] {
             let mut text = String::new();
             push_word(&mut text, 'X', value, digits);
+
             assert_eq!(text, expected);
         }
     }

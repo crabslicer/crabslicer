@@ -85,8 +85,10 @@ fn diagram(sides: &[(Point, Point)]) -> Diagram {
 /// `None` if anything is wrong with it.
 fn turned_diagram(sides: &[(Point, Point)], angle: f64) -> Option<Diagram> {
     let (cosine, sine) = (math::cos(angle), math::sin(angle));
+
     let turned: Vec<_> =
         sides.iter().map(|&(from, to)| (rotated(from, cosine, sine), rotated(to, cosine, sine))).collect();
+
     let mut diagram = diagram(&turned);
 
     if !is_sound(&diagram, &turned) {
@@ -99,6 +101,7 @@ fn turned_diagram(sides: &[(Point, Point)], angle: f64) -> Option<Diagram> {
         let Some(inside) = inside_of_side(&diagram, cell, turned[cell.segment]) else {
             continue;
         };
+
         let (from, to) = sides[cell.segment];
         known[diagram.end(inside.last)].get_or_insert(from);
         known[diagram.edges[inside.first].start].get_or_insert(to);
@@ -142,10 +145,13 @@ fn is_cell_sound(diagram: &Diagram, cell: &Cell, (from, to): (Point, Point)) -> 
     let Some(inside) = inside_of_side(diagram, cell, (from, to)) else {
         return false;
     };
+
     let ([ax, ay], [dx, dy]) = (to_f64(from), {
         let (from, to) = (to_f64(from), to_f64(to));
+
         [to[0] - from[0], to[1] - from[1]]
     });
+
     let mut edge = inside.first;
 
     while edge != inside.last {
@@ -178,6 +184,7 @@ pub fn place(diagram: &Diagram, vertex: usize) -> Point {
 fn edges_of<'a>(diagram: &'a Diagram, cell: &Cell) -> impl Iterator<Item = usize> + 'a {
     let first = cell.edge;
     let next = move |&edge: &usize| Some(diagram.edges[edge].next).filter(|&next| next != first);
+
     std::iter::successors(Some(first), next)
 }
 
@@ -200,6 +207,7 @@ pub fn inside_of_side(diagram: &Diagram, cell: &Cell, (from, to): (Point, Point)
     }
 
     let (first, last) = (first?, last?);
+
     (first != last).then_some(Inside { start: to, end: from, first, last })
 }
 
@@ -228,6 +236,7 @@ pub fn inside_of_corner(diagram: &Diagram, cell: &Cell, sides: &Sides) -> Option
         .filter(|&edge| is_finite(diagram, edge))
         .filter(|&edge| place(diagram, diagram.end(edge)) == point)
         .last()?;
+
     let first = diagram.edges[last].next;
 
     (first != last).then_some(Inside { start: point, end: point, first, last })
@@ -308,6 +317,7 @@ pub fn points_on_parabola(
     }
 
     points.push(end);
+
     points
 }
 
@@ -361,5 +371,6 @@ pub fn points_between(
     }
 
     points.push(end);
+
     points
 }

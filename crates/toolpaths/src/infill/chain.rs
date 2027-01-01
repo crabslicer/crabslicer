@@ -74,6 +74,7 @@ impl Cost {
 struct Row {
     cost: Cost,
     ends: [usize; 2],
+
     /// The row it has become part of, or itself.
     joined_to: usize,
 }
@@ -84,12 +85,16 @@ struct Rows {
     tree: PointTree<f64, 2>,
     queue: Queue,
     nothing: f64,
+
     /// The closest end to each that it could be joined to.
     candidate: Vec<Option<usize>>,
+
     /// How much longer the row gets by that.
     distance: Vec<f64>,
+
     /// The end each is joined to.
     next: Vec<Option<usize>>,
+
     /// The row each end is inside of. Zero is none, or that the end is that of the row.
     row_of: Vec<usize>,
     rows: Vec<Row>,
@@ -218,17 +223,21 @@ impl Rows {
         let row = match rows {
             [0, 0] => {
                 self.rows.push(Row::default());
+
                 self.rows.len() - 1
             }
             [0, row] | [row, 0] => row,
             [a, b] => a.min(b),
         };
+
         let [a, b] = ends;
         let costs = rows.map(|row| self.rows[row].cost.0);
+
         let far = |index: usize| match rows[index] {
             0 => ends[index] ^ 1,
             row => {
                 let [first, last] = self.rows[row].ends;
+
                 if first == ends[index] { last } else { first }
             }
         };
@@ -287,6 +296,7 @@ impl Rows {
     fn look_again(&mut self, end: usize) {
         let row_at = |end: usize| self.row(self.row_of[end].max(self.row_of[end ^ 1]));
         let own = row_at(end);
+
         let is_free = |other: usize| {
             other ^ end > 1
                 && (self.row_of[other] == 0 || self.row_of[other ^ 1] == 0)
@@ -308,6 +318,7 @@ impl Rows {
 
             distance
         });
+
         self.candidate[end] = candidate;
 
         if self.queue.contains(end) {
@@ -372,6 +383,7 @@ fn find_better(steps: &[Step], costs: &[Cost], gaps: &[(f64, usize)]) -> Option<
 
         for other in (1..steps.len()).filter(|&other| !is_tried[other]) {
             let (a, b) = (cut.min(other), cut.max(other));
+
             let parts = [
                 Part { start: 0, end: a, cost: costs[a - 1] },
                 Part { start: a, end: b, cost: costs[b - 1].minus(costs[a]) },
@@ -449,6 +461,7 @@ fn length_of(steps: &[Step], parts: [&Part; 3], flips: usize) -> f64 {
             steps[parts[place].end - 1].ends[usize::from(!is_turned)]
         }
     };
+
     let cost = |place: usize| parts[place].cost.0[usize::from(flags[place].1)];
 
     cost(0) + cost(1) + cost(2) + distance(point(1, true), point(0, false)) + distance(point(2, true), point(1, false))

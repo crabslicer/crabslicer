@@ -23,6 +23,7 @@ const MOST_LOOPS: usize = 10_000;
 pub struct SkirtLines {
     /// From the outermost in. Each starts and ends in the same point.
     pub loops: Vec<Vec<Point>>,
+
     /// Around all of them, or nothing without any.
     pub outline: Vec<Point>,
 }
@@ -54,9 +55,11 @@ pub fn make_skirt(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Sc
 
         let corner = Corner::Round((scale.scaled(ROUNDNESS) as f32).into());
         let grown = offset_polygon(&hull, distance, corner)?;
+
         let Some(outline) = grown.into_iter().next() else {
             break;
         };
+
         let Some(outline) =
             simplify_to_polygons(&Region::new(outline, Vec::new()), scale.scaled(TOLERANCE))?.into_iter().next()
         else {
@@ -141,6 +144,7 @@ mod tests {
     #[test]
     fn hull_leaves_out_dents_and_points_on_its_sides() {
         let dented = points(&[(0, 0), (5, 0), (10, 0), (10, 10), (5, 5), (0, 10), (0, 0)]);
+
         assert_eq!(convex_hull(dented).points, points(&[(0, 0), (10, 0), (10, 10), (0, 10)]));
         assert!(convex_hull(points(&[(0, 0), (1, 1)])).points.is_empty());
     }
@@ -155,9 +159,11 @@ mod tests {
         let heights = LayerHeights::even(0.2, 0.2, 1);
         let flow = Flow::new(0.45, 0.2).unwrap();
         let mut params = GcodeParams::usual(0.4);
+
         let mut count = |loops, least_filament| {
             params.skirt.loops = loops;
             params.skirt.least_filament = least_filament;
+
             make_skirt(
                 &[Solid { layers: &layers, heights: &heights, copies: &[Point::default()] }],
                 &flow,
@@ -177,6 +183,7 @@ mod tests {
     #[test]
     fn starts_at_an_angle() {
         let square = points(&[(-300, -400), (300, -400), (300, 400), (-300, 400)]);
+
         assert_eq!(start_at(&square, 0.0), Point::new(500, 0));
         assert_eq!(start_at(&square, 90.0), Point::new(0, 500));
     }

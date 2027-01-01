@@ -180,6 +180,7 @@ mod tests {
         for Rule { key, supported, instead, .. } in RULES {
             let definition = definition(key).unwrap_or_else(|| panic!("there is no {key}"));
             let value = Value::parse(instead, definition).unwrap();
+
             assert!(supported.contains(instead), "{key}");
 
             for item in value.items() {

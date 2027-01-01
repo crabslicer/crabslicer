@@ -115,6 +115,7 @@ impl Followed {
                     // Trying again could make the system ask for the keychain again and again.
                     let _ = sender.send((Instant::now(), Err(error)));
                     context.request_repaint();
+
                     return;
                 }
             };

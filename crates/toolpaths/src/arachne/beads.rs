@@ -59,8 +59,10 @@ impl Beads<'_> {
     /// The edges that go up between two ribs, with those that end furthest from the outlines first.
     fn upward_edges(&self) -> Vec<usize> {
         let graph = &self.graph;
+
         let is_upward =
             |&edge: &usize| graph[edge].previous != NONE && graph[edge].next != NONE && graph.is_upward(edge);
+
         let mut edges: Vec<usize> = graph.all_edges().into_iter().filter(is_upward).collect();
 
         // Of those with the same end, first those that are flat, and of them those closest to going up.
@@ -79,6 +81,7 @@ impl Beads<'_> {
     fn keep(&mut self, node: usize, carried: Carried) -> usize {
         self.graph.node_mut(node).beading = Some(self.all.len());
         self.all.push(carried);
+
         self.all.len() - 1
     }
 
@@ -135,6 +138,7 @@ impl Beads<'_> {
 
         let Some(bottom) = self.graph.from(edge).beading else {
             self.keep(self.graph[edge].from, carried);
+
             return;
         };
 
@@ -169,6 +173,7 @@ impl Beads<'_> {
 
         let Node { radius, lines } = Node::of(&self.graph, node);
         let beading = self.strategy().beading(radius * 2, lines);
+
         self.keep(node, beading.into())
     }
 
@@ -219,8 +224,10 @@ impl Beads<'_> {
 
             // From the middle line outwards.
             let count = places.len();
+
             let mut next =
                 (0..=(count.max(1) - 1) / 2).rev().find(|&index| index < count && places[index] <= start + 1);
+
             let following = next.map_or(0, |next| next + 1);
 
             if following < count && places[following] <= start + snap && *thickness < start + snap {
@@ -260,6 +267,7 @@ impl Beads<'_> {
         }
 
         let is_flat = self.graph.to(highest).radius - snap < self.graph.from(highest).radius;
+
         if self.graph[highest].next == NONE && is_flat { self.graph[highest].previous } else { highest }
     }
 
@@ -269,6 +277,7 @@ impl Beads<'_> {
             NONE => &[],
             edge => self.graph[edge].junctions.as_deref().unwrap_or_default(),
         };
+
         let (mut upper, lower) = (junctions(upper).to_vec(), junctions(lower));
 
         if let Some(first) = lower.first() {
@@ -278,6 +287,7 @@ impl Beads<'_> {
         }
 
         upper.extend(lower);
+
         upper
     }
 
@@ -317,13 +327,16 @@ impl Beads<'_> {
 
         let (start, end) = (graph[first].to, graph[last].from);
         let snap = self.strategy().hundredth / 2;
+
         let is_in_middle = |node: usize, junction: &Junction| {
             let here = graph.node(node);
+
             here.lines > 0
                 && here.lines % 2 == 1
                 && here.transition_ratio == 0.0
                 && is_within(minus(junction.point, here.point), snap)
         };
+
         let middle = graph[first].next;
         let mut pieces = Vec::new();
 
@@ -375,12 +388,14 @@ impl Beads<'_> {
 
             if !is_start_crossing && is_next(&from) {
                 line.junctions.push(to);
+
                 return;
             }
 
             // Turning a line of two sides would join two outlines into one that cannot be closed.
             if is_odd && !is_end_crossing && is_next(&to) {
                 line.junctions.push(from);
+
                 return;
             }
         }
@@ -402,6 +417,7 @@ impl Beads<'_> {
 
         for node in self.graph.all_nodes() {
             let here = self.graph.node(node);
+
             let Some(beading) = here.beading.map(|number| &self.all[number].beading) else {
                 continue;
             };
@@ -413,11 +429,14 @@ impl Beads<'_> {
             let (center, inset) = (here.point, beading.widths.len() / 2);
             let width = beading.widths[inset];
             let radius = (width / 8) as f32;
+
             let junctions = (0..SIDES).map(|side| {
                 let angle = (2.0 * PI / f64::from(SIDES) * f64::from(side)) as f32;
                 let [x, y] = [math::cosf(angle), math::sinf(angle)].map(|part| f64::from(radius * part).round() as i64);
+
                 Junction { point: plus(center, Point::new(x, y)), width, inset }
             });
+
             let line = Line { junctions: junctions.collect(), inset, is_odd: true, is_closed: false };
 
             self.lines_at(inset).push(line);
@@ -499,6 +518,7 @@ fn between_up_to(left: &Beading, ratio: f64, right: &Beading, radius: i64) -> Be
     {
         let ratio = (radius - right_place) as f32 / (left.places[next] - right_place) as f32;
         let ratio = (f64::from(ratio) + 0.1).min(1.0) as f32;
+
         return between(left, ratio.into(), right);
     }
 
@@ -517,6 +537,7 @@ mod tests {
             widths: vec![420_000; places.len()],
             places: places.to_vec(),
         };
+
         let left = beading(1_000_000, &[100_000, 300_000, 500_000, 700_000]);
         let right = beading(2_000_000, &[100_000, 300_000]);
         // The line on the left that is next lies beyond the last on the right.

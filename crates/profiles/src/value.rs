@@ -22,6 +22,7 @@ pub enum Item {
     Int(i32),
     Bool(bool),
     Text(String),
+
     /// The number of a name in [`Definition::names`].
     Choice(i32),
     Point([f64; 2]),
@@ -132,6 +133,7 @@ impl Value {
                     _ => Item::Number(number(text).unwrap_or(0.0)),
                 })
             };
+
             let items: Option<Vec<Item>> = match definition.kind {
                 Kind::Text => Some(unescape_list(text)?.into_iter().map(Item::Text).collect()),
                 // That is how another setting writes spaces above the bed.
@@ -139,10 +141,12 @@ impl Value {
                 Kind::Point => Some(parts(text, ',').map(|part| Item::Point(point(part))).collect()),
                 Kind::PointGroup => {
                     let group = |group| Item::Points(parts(group, ',').map(point).collect());
+
                     Some(parts(text, '#').map(group).collect())
                 }
                 Kind::IntGroup => {
                     let ints = |group| parts(group, ',').map(|part| leading_integer(part).unwrap_or(0)).collect();
+
                     Some(parts(text, '#').map(|group| Item::Ints(ints(group))).collect())
                 }
                 Kind::Float if text.is_empty() => Some(vec![Item::Number(0.0)]),
@@ -219,6 +223,7 @@ impl Item {
             Self::Text(text) => text.clone(),
             Self::Choice(value) => {
                 let name = names.iter().find(|(_, number)| number == value);
+
                 name.map(|(name, _)| (*name).to_owned()).unwrap_or_default()
             }
             Self::Point(point) => pair(point, if is_in_list { "x" } else { "," }),
@@ -249,8 +254,10 @@ impl Settings {
     /// Reads a value as text, which may be of an older version. Settings that no longer exist are left out.
     pub fn set(&mut self, key: &str, text: &str) -> Result<(), ProfileError> {
         let Some((definition, text)) = renamed(key, text) else { return Ok(()) };
+
         let value = Value::parse(&text, definition)
             .ok_or_else(|| ProfileError::new(key, format!("“{text}” is not a value of this setting")))?;
+
         self.put(definition, value);
 
         Ok(())
@@ -325,6 +332,7 @@ mod tests {
     fn round_trip(key: &str, text: &str) -> String {
         let mut settings = Settings::default();
         settings.set(key, text).unwrap();
+
         settings.iter().map(|(definition, value)| value.to_text(definition)).collect()
     }
 
@@ -332,6 +340,7 @@ mod tests {
     fn usual_values_are_written_as_they_were_read() {
         for definition in crate::definitions() {
             let text = definition.usual.to_text(definition);
+
             assert_eq!(Value::parse(&text, definition).unwrap().to_text(definition), text, "{}", definition.key);
         }
     }

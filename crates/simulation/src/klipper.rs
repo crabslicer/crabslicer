@@ -17,8 +17,10 @@ const STEADY_SHARE: f32 = 0.5;
 #[derive(Debug)]
 pub(crate) struct Klipper {
     steady_share: f32,
+
     /// The older way to say it: how hard to brake, where the head speeds up only to slow down again.
     braking: Option<f32>,
+
     /// Seconds of moves until it plans them.
     left: f32,
     is_starting: bool,
@@ -29,9 +31,11 @@ pub(crate) struct Klipper {
 pub(crate) struct Outlook {
     /// How far corners may be rounded, in millimetres.
     pub deviation: f32,
+
     /// The highest speed at its start, squared, and how much more it may be at its end, if it is to have a steady part.
     pub most_start: f32,
     pub gain: f32,
+
     /// The highest speed, squared, for the moves after it that do not get faster.
     top: f32,
 }

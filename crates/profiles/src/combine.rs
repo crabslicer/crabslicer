@@ -62,6 +62,7 @@ impl Brand {
         library: Option<&'a Brand>,
     ) -> impl Iterator<Item = &'a Preset> {
         let own: Vec<&Preset> = self.filaments.iter().filter(|filament| filament.is_for_printer(printer)).collect();
+
         let is_replaced = {
             let named = own.iter().filter(|filament| filament.settings.count("compatible_printers") > 0);
             let names: Vec<&str> = named.map(|filament| filament.short_name()).collect();
@@ -70,6 +71,7 @@ impl Brand {
                 filament.settings.count("compatible_printers") == 0 && names.contains(&filament.short_name())
             }
         };
+
         let shared = library.into_iter().flat_map(|library| &library.filaments);
         let shared = shared.filter(move |filament| !is_replaced(filament) && filament.is_for_printer(printer));
 
@@ -237,8 +239,10 @@ impl Settings {
                 let lists = (1..).zip(self.texts("extruder_variant_list"));
                 let kinds = lists.flat_map(|(number, list)| list.split(',').map(move |kind| (number, kind.trim())));
                 let kinds = kinds.filter(|(_, kind)| !kind.is_empty());
+
                 kinds.map(|(number, kind)| (Item::Int(number), Item::Text(kind.to_owned()))).unzip()
             });
+
         let of_process: Option<(Vec<Item>, Vec<Item>)> = of_process.filter(|(ids, _): &(Vec<_>, Vec<_>)| ids.len() > 1);
 
         // First those that have two, as after the others the printer has only the variants that were chosen.
@@ -249,6 +253,7 @@ impl Settings {
             2,
             Definition::is_twice_per_printer_variant,
         );
+
         self.choose("printer_extruder_id", "printer_extruder_variant", &every, 1, Definition::is_per_printer_variant);
 
         if let Some((numbers, variants)) = of_process {
@@ -286,11 +291,14 @@ impl Settings {
     ) {
         let names: Vec<&str> = self.texts(variants).collect();
         let numbers = self.get(numbers).map(Value::items);
+
         let find = |(number, name): &(i32, String)| {
             let is_of = |index: usize| numbers.is_none_or(|all| all.get(index) == Some(&Item::Int(*number)));
             let is_wanted = |index: &usize| names[*index] == name && is_of(*index);
+
             (0..names.len()).find(is_wanted).unwrap_or(0)
         };
+
         let chosen: Vec<usize> = wanted.iter().map(find).collect();
 
         for definition in definitions().filter(|definition| is_one(definition)) {

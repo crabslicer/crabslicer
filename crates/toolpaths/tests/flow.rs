@@ -42,6 +42,7 @@ fn a_ratio_is_of_what_a_line_takes() {
     for (width, ratio) in [(0.2, 0.95), (0.2, 0.5), (0.3, 0.95), (0.2, 1.2)] {
         let flow = Flow::new(width, 0.2).unwrap();
         let share = flow.with_ratio(ratio).unwrap().area() / flow.area();
+
         assert!((share / ratio - 1.0).abs() < 1e-4, "{width} {ratio}: {share}");
     }
 }

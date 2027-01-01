@@ -18,12 +18,15 @@ const WAITING: usize = 4 * QUEUE;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Course {
     pub length: f32,
+
     /// In millimetres a second, each second.
     pub acceleration: f32,
     pub start_speed: f32,
+
     /// The highest. A short move does not get as fast as the G-code says.
     pub top_speed: f32,
     pub end_speed: f32,
+
     /// How far from the start it stops to speed up, and begins to slow down.
     pub fast_from: f32,
     pub slow_from: f32,
@@ -46,6 +49,7 @@ impl Course {
             } else {
                 (2.0 * acceleration * length - start * start + end * end) / (4.0 * acceleration)
             };
+
             rise = rise.max(0.0).min(length);
             steady = 0.0;
             self.top_speed = speed_after(start, rise, acceleration);
@@ -87,19 +91,24 @@ pub(crate) fn fastest_start(acceleration: f32, end: f32, length: f32) -> f32 {
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub kind: MoveKind,
+
     /// Which of the moves it is.
     pub index: usize,
     pub is_first_layer: bool,
     pub is_preparation: bool,
     pub course: Course,
+
     /// What the G-code and the printer's limits allow.
     pub wanted_speed: f32,
     pub most_start_speed: f32,
+
     /// At which the printer may start or stop at once.
     pub safe_speed: f32,
+
     /// Whether the move is long enough to slow down from its speed to `safe_speed`.
     pub is_long: bool,
     pub has_changed: bool,
+
     /// What only Klipper's planner needs.
     pub outlook: Outlook,
 }
@@ -125,6 +134,7 @@ impl Block {
         }
 
         let [rise, fall] = [start_speed, end_speed].map(|speed| top - f64::from(speed));
+
         steady + (rise * rise + fall * fall) / (2.0 * f64::from(acceleration) * top)
     }
 }
@@ -138,6 +148,7 @@ pub(crate) struct Planner {
     pub klipper: Option<Klipper>,
     blocks: Vec<Block>,
     waits: Vec<Wait>,
+
     /// A long sum of small numbers, so with more digits than those have.
     pub time: f64,
     pub preparation: f32,
@@ -185,6 +196,7 @@ impl Planner {
 
         if self.blocks.len() < least && !(is_last && !self.waits.is_empty()) {
             self.waits.extend(wait);
+
             return;
         }
 
@@ -201,8 +213,10 @@ impl Planner {
             klipper.plan(&mut self.blocks, kept > 0)
         } else {
             self.find_speeds();
+
             self.blocks.len() - kept
         };
+
         let mut waits = waits.into_iter().peekable();
 
         for block in &self.blocks[..done] {

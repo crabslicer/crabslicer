@@ -19,11 +19,14 @@ use crate::{Flow, Length, SAFETY_OFFSET, ToolpathError, for_each_layer, polygons
 #[derive(Clone, Debug, PartialEq)]
 pub struct Infill {
     pub kind: FillKind,
+
     /// Their cross-section, which is the same for all.
     pub flow: Flow,
     pub paths: Vec<Vec<Point>>,
+
     /// Whether the lines may be printed from their last point to their first.
     pub is_reversible: bool,
+
     /// Whether the lines must be printed in this order.
     pub keeps_order: bool,
 }
@@ -32,12 +35,14 @@ pub struct Infill {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Style {
     kind: FillKind,
+
     /// The kind as it is printed: on the bed nothing is a bridge.
     is_bridge: bool,
     bridge_angle: Option<f32>,
     pattern: Pattern,
     spacing: f64,
     angle: f32,
+
     /// In percent.
     density: f32,
     anchor: f32,
@@ -50,6 +55,7 @@ impl Style {
     fn new(area: &FillArea, layer: usize, params: &InfillParams) -> Option<Self> {
         let is_sparse = area.kind == FillKind::Sparse;
         let is_bridge = layer > 0 && matches!(area.kind, FillKind::Bridge | FillKind::InternalBridge);
+
         let kind = match area.kind {
             FillKind::Bridge if !is_bridge => FillKind::Bottom,
             FillKind::InternalBridge if !is_bridge => FillKind::Solid,
@@ -73,6 +79,7 @@ impl Style {
             FillKind::Top => LineKind::Top,
             _ => LineKind::Solid,
         };
+
         let flow = match kind {
             FillKind::Bridge => params.bridge_flow(params.has_thick_bridges, layer),
             FillKind::InternalBridge => params.bridge_flow(params.has_thick_internal_bridges, layer),
@@ -81,10 +88,12 @@ impl Style {
 
         // Sparse lines are in the same places in every layer, also when the first is higher.
         let spacing = if is_sparse { params.usual_sparse_flow() } else { flow }.spacing().into();
+
         let anchor = |length: Length| match length {
             Length::Millimetres(length) => length as f32,
             Length::Percent(percent) => (f64::from(percent as f32) * 0.01 * spacing) as f32,
         };
+
         let longest_anchor = if is_sparse { anchor(params.longest_anchor) } else { 1000.0 };
         let direction = if is_sparse { params.sparse_direction } else { params.solid_direction };
 
@@ -116,6 +125,7 @@ impl Style {
             Pattern::Cubic => 7,
             Pattern::CrossHatch => 8,
         };
+
         let kind = |style: &Self| match style.kind {
             FillKind::Sparse => 0,
             FillKind::Solid => 1,
@@ -124,11 +134,15 @@ impl Style {
             FillKind::Bridge => 4,
             FillKind::InternalBridge => 5,
         };
+
         let bridge_angle = |style: &Self| style.bridge_angle.unwrap_or(-1.0);
+
         let numbers = |style: &Self| {
             let flow = style.flow;
+
             [style.angle, style.density, style.anchor, style.longest_anchor, flow.width(), flow.height()]
         };
+
         let compare = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a.total_cmp(b)).find(|order| order.is_ne());
 
         bridge_angle(other)
@@ -204,6 +218,7 @@ fn group_areas(areas: &[FillArea], layer: usize, params: &InfillParams) -> Resul
         } else {
             before
         };
+
         taken.extend(contours);
     }
 

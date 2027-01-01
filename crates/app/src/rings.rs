@@ -20,6 +20,7 @@ const LEAST_TILT: f32 = 0.25;
 #[derive(Clone, Copy)]
 pub struct Screen<'a> {
     pub picture: &'a Picture,
+
     /// In points.
     pub size: Vec2,
 }
@@ -58,6 +59,7 @@ impl Rings {
 
         (0..PARTS).filter_map(move |part| {
             let [from, to] = [part, part + 1].map(|end| self.place(axis, angle_of(end)));
+
             Some(([screen.find(from)?, screen.find(to)?], ((from + to) / 2.0 - self.middle).dot(towards) >= 0.0))
         })
     }
@@ -69,8 +71,10 @@ impl Rings {
                 // Of two that cross, the one in front.
                 distance_to(line, pointer) + if is_near { 0.0 } else { REACH / 3.0 }
             });
+
             lines.fold(f32::INFINITY, f32::min)
         };
+
         let (axis, distance) =
             (0..3).map(|axis| (axis, distance(axis))).min_by(|one, other| one.1.total_cmp(&other.1))?;
 
@@ -100,6 +104,7 @@ fn angle_of(part: usize) -> f32 {
 fn distance_to([from, to]: [Vec2; 2], place: Vec2) -> f32 {
     let along = to - from;
     let part = (place - from).dot(along) / along.length_squared().max(1e-6);
+
     place.distance(from + along * part.clamp(0.0, 1.0))
 }
 
@@ -108,6 +113,7 @@ fn distance_to([from, to]: [Vec2; 2], place: Vec2) -> f32 {
 enum Way {
     /// Around the ring, from this angle.
     Around(f32),
+
     /// Along the ring where it was taken. So many points on the screen, in this direction, are a radian.
     Along(Vec2),
 }
@@ -116,8 +122,10 @@ enum Way {
 pub struct Turning {
     pub id: u64,
     pub axis: usize,
+
     /// They stay in place until the pointer lets go.
     pub rings: Rings,
+
     /// How the model stood before.
     stood: Placement,
     from: Vec2,
@@ -129,19 +137,24 @@ impl Turning {
     /// None when the pointer is on no ring.
     pub fn start(id: u64, stood: Placement, rings: Rings, screen: Screen, pointer: Vec2) -> Option<Self> {
         let axis = rings.find(screen, pointer)?;
+
         let way = match rings.angle(axis, screen, pointer) {
             Some(angle) => Way::Around(angle),
             None => {
                 let places =
                     (0..PARTS).filter_map(|part| Some((part, screen.find(rings.place(axis, angle_of(part)))?)));
+
                 let towards = screen.picture.camera.eye() - rings.middle;
                 let is_near = |part| (rings.place(axis, angle_of(part)) - rings.middle).dot(towards) >= 0.0;
                 let near = places.filter(|(part, _)| is_near(*part));
+
                 let (part, _) =
                     near.min_by(|one, other| one.1.distance(pointer).total_cmp(&other.1.distance(pointer)))?;
+
                 // A little further along the ring.
                 let step = 0.01;
                 let [here, there] = [0.0, step].map(|more| screen.find(rings.place(axis, angle_of(part) + more)));
+
                 Way::Along((there? - here?) / step)
             }
         };
@@ -210,6 +223,7 @@ mod tests {
         // From the top, the front, and the right.
         for (axis, turn, tilt) in [(2, 0.0, FRAC_PI_2), (1, 0.0, 0.0), (0, FRAC_PI_2, 0.0)] {
             let picture = picture(turn, tilt);
+
             assert_eq!(drag(&picture, axis, 20.0, 110.0, 5.0), 90.0);
             assert_eq!(drag(&picture, axis, 20.0, -50.0, 5.0), -70.0);
             assert_eq!(drag(&picture, axis, 20.0, 22.0, 5.0), 0.0);
@@ -223,6 +237,7 @@ mod tests {
     fn a_ring_seen_from_its_side_turns_too() {
         // The ring around z is a line from the front. Its near side is at -90 degrees.
         let turned = drag(&picture(0.0, 0.0), 2, -80.0, -60.0, 1.0);
+
         assert!((15.0..25.0).contains(&turned), "{turned}");
     }
 

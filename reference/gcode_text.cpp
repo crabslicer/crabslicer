@@ -41,8 +41,10 @@ size_t Print::get_extruder_id(unsigned int) const { return 0; }
 unsigned int Print::num_object_instances() const
 {
     unsigned int count = 0;
+
     for (const PrintObject *object : m_objects)
         count += (unsigned int) object->instances().size();
+
     return count;
 }
 std::vector<unsigned int> Print::extruders(bool) const { return { 0 }; }
@@ -181,12 +183,15 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     print.high_precision_gcode.value = number() != 0;
     floats(print.retract_after_wipe);
     ints(print.overhang_fan_threshold);
+
     for (auto *speed : { &region.overhang_1_4_speed, &region.overhang_2_4_speed, &region.overhang_3_4_speed,
                          &region.overhang_4_4_speed }) {
         double value = number();
         set_option(*speed, FloatOrPercent(value, number() != 0));
     }
+
     print.printable_area.values.clear();
+
     for (size_t corners = size_t(number()); corners > 0; -- corners) {
         double corner_x = number();
         print.printable_area.values.emplace_back(corner_x, number());
@@ -220,6 +225,7 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     print.before_layer_change_gcode.value.clear();
     print.filament_start_gcode.values.assign(1, job_text.text("filament_start"));
     print.filament_end_gcode.values.assign(1, job_text.text("filament_end"));
+
     return Point(x, y);
 }
 
@@ -256,14 +262,17 @@ struct Part
 static std::vector<Part> read_parts(const std::vector<ExPolygons> &layers)
 {
     std::vector<Part> parts;
+
     for (size_t i = 0; i < job_text.texts["object"].size(); ++ i) {
         std::istringstream words(job_text.text("object", i));
         size_t             from, to;
         words >> from >> to;
         parts.push_back({ { layers.begin() + from, layers.begin() + to }, {} });
+
         for (long long x, y; words >> x >> y; )
             parts.back().copies.emplace_back(coord_t(x), coord_t(y));
     }
+
     return parts;
 }
 
@@ -275,6 +284,7 @@ static std::vector<coordf_t> layers_of(double model_height)
     apply_job_settings(print);
     apply_job_settings(object);
     SlicingParameters slicing = SlicingParameters::create_from_config(print, object, model_height, { 0 }, Vec3d::Ones());
+
     return generate_object_layers(slicing, layer_height_profile_from_ranges(slicing, {}), object.precise_z_height.value);
 }
 
@@ -288,12 +298,16 @@ std::vector<double> layers_of_model(const std::vector<float> &middles, double mo
 {
     if (job_text.settings.empty())
         return {};
+
     std::vector<coordf_t> layers = layers_of(model_height);
+
     if (layers.size() != 2 * middles.size())
         fail("the number of layers of model", 0, double(middles.size()), double(layers.size() / 2));
+
     for (size_t i = 0; i < middles.size(); ++ i)
         if (float middle = float(0.5 * (layers[2 * i] + layers[2 * i + 1])); middles[i] != middle)
             fail("the middle of layer", i, middles[i], middle);
+
     return layers;
 }
 
@@ -302,23 +316,30 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
 {
     Print *all = nullptr;
     size_t layer_count = 0;
+
     for (const Part &part : read_parts(layers)) {
         // Those that are not as high are as if the model ended on top of their last layer.
         std::vector<double> own = heights;
+
         if (size_t count = part.layers.size(); 2 * count < heights.size())
             own = layers_of(heights[2 * count - 1]);
+
         if (!own.empty() && own.size() != 2 * part.layers.size())
             fail("the number of layers of object", all ? all->m_objects.size() : 0, double(part.layers.size()), double(own.size() / 2));
+
         FilledPrint  filled = make_filled_print(part.layers, numbers, own);
         PrintObject &object = *filled.object;
         PrintRegion &region = *object.m_shared_regions->all_regions.front();
+
         if (!all)
             all = filled.print;
+
         Point shift = read_settings(all->m_config, object.m_config, region.m_config, numbers);
         all->m_objects.push_back(&object);
         region.m_print_region_id = 0;
         object.m_print = all;
         object.m_model_object = static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+
         for (const Point &copy : part.copies) {
             PrintInstance instance {};
             instance.print_object   = &object;
@@ -326,6 +347,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
             instance.shift          = shift + copy;
             object.m_instances.push_back(instance);
         }
+
         layer_count = std::max(layer_count, object.m_layers.size());
     }
 
@@ -347,6 +369,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
         layer->make_fills(nullptr);
         simplify(only.perimeters, scaled<double>(print.m_config.resolution.value));
         simplify(only.fills, scaled<double>(print.m_config.resolution.value));
+
         for (const ExPolygon &island : layer->lslices)
             layer->lslices_bboxes.emplace_back(get_extents(island));
     }
@@ -380,25 +403,33 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     file.write(heading);
     gcode.m_placeholder_parser_integration.init(gcode.m_writer);
     gcode.print_machine_envelope(file, print);
+
     if (config.auxiliary_fan.value && config.close_fan_the_first_x_layers.get_at(0)) {
         file.write(gcode.m_writer.set_fan(0));
         file.write(gcode.m_writer.set_additional_fan(0));
     }
+
     const std::string &start = config.machine_start_gcode.value;
+
     if (config.gcode_flavor != gcfKlipper) {
         gcode._print_first_layer_bed_temperature(file, print, start, 0, true);
         gcode._print_first_layer_extruder_temperatures(file, print, start, 0, false);
     }
+
     file.write(";TYPE:Custom\n");
     int  chamber       = config.chamber_temperature.get_at(0);
     bool heats_chamber = config.activate_chamber_temp_control.get_at(0) && chamber > 0;
+
     if (heats_chamber && !sets_chamber_temperature(start))
         file.write(gcode.m_writer.set_chamber_temperature(chamber, true));
+
     file.writeln(start);
     gcode.m_writer.set_current_position_clear(false);
     bool filters_air = config.support_air_filtration.value && config.activate_air_filtration.get_at(0);
+
     if (filters_air && config.activate_air_filtration_during_print.get_at(0))
         file.write(gcode.m_writer.set_exhaust_fan(config.during_print_exhaust_fan_speed.get_at(0)));
+
     file.write(gcode.preamble());
     gcode.m_seam_placer.init(print, [] {});
     file.write(gcode.set_extruder(0, 0.));
@@ -407,6 +438,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
         // As GCode::collect_layers_to_print() does, with nothing for an object that is not as high.
         std::vector<GCode::LayerToPrint> to_print(print.m_objects.size());
         double                           lowest = DBL_MAX, highest = 0.;
+
         for (size_t object = 0; object < to_print.size(); ++ object)
             if (i < print.m_objects[object]->m_layers.size()) {
                 to_print[object].object_layer    = print.m_objects[object]->m_layers[i];
@@ -414,28 +446,36 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
                 lowest  = std::min(lowest, to_print[object].object_layer->print_z);
                 highest = std::max(highest, to_print[object].object_layer->print_z);
             }
+
         LayerTools tools(0.5 * (lowest + highest));
         tools.extruders  = { 0 };
         tools.has_object = true;
         tools.has_skirt  = true;
+
         for (auto *part : { &print.m_config, static_cast<PrintConfig*>(&gcode.m_config) }) {
             part->before_layer_change_gcode.value = job_text.text("before", i);
             part->time_lapse_gcode.value          = job_text.text("timelapse", i);
             part->layer_change_gcode.value        = job_text.text("after", i);
         }
+
         LayerResult result = gcode.process_layer(print, to_print, tools, i + 1 == layer_count, nullptr, size_t(-1));
         file.write(heading);
+
         file.write(getenv("BEFORE_COOLING") ? result.gcode :
                    gcode.m_cooling_buffer->process_layer(std::move(result.gcode), result.layer_id, true));
     }
 
     file.write(heading);
+
     if (gcode.m_second_layer_things_done && config.enable_power_loss_recovery.value == PowerLossRecoveryMode::Enable)
         file.write(gcode.m_writer.enable_power_loss_recovery(PowerLossRecoveryMode::Disable));
+
     file.write(gcode.retract(false, true));
     file.write(gcode.m_writer.set_fan(0));
+
     if (config.auxiliary_fan.value)
         file.write(gcode.m_writer.set_additional_fan(0));
+
     file.write(";TYPE:Custom\n");
     DynamicConfig facts;
     facts.set_key_value("layer_num", new ConfigOptionInt(gcode.m_layer_index));
@@ -444,9 +484,12 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     facts.set_key_value("filament_extruder_id", new ConfigOptionInt(0));
     file.writeln(gcode.placeholder_parser_process("filament_end_gcode", config.filament_end_gcode.get_at(0), 0, &facts));
     file.writeln(gcode.placeholder_parser_process("machine_end_gcode", config.machine_end_gcode.value, 0, &facts));
+
     if (heats_chamber)
         file.write(gcode.m_writer.set_chamber_temperature(0, false));
+
     if (filters_air && config.activate_air_filtration_on_completion.get_at(0))
         file.write(gcode.m_writer.set_exhaust_fan(config.complete_print_exhaust_fan_speed.get_at(0)));
+
     file.flush();
 }

@@ -38,14 +38,17 @@ void Geometry::MedialAxis::build(ThickPolylines *) {}
 static void print(const char *kind, const Points &points)
 {
     printf("%s", kind);
+
     for (const Point &point : points)
         printf(" %lld,%lld", (long long) point.x(), (long long) point.y());
+
     printf("\n");
 }
 
 static void print(const char *kind, const ExPolygon &region)
 {
     print(kind, region.contour.points);
+
     for (const Polygon &hole : region.holes)
         print("hole", hole.points);
 }
@@ -54,6 +57,7 @@ static unsigned bits(float value)
 {
     unsigned result;
     memcpy(&result, &value, sizeof(result));
+
     return result;
 }
 
@@ -62,12 +66,17 @@ static void print(const ExtrusionPaths &paths, const char *kind, int depth, size
     for (const ExtrusionPath &path : paths) {
         const char *role = path.role() == erExternalPerimeter ? "outer" : path.role() == erPerimeter ? "inner" :
                            path.role() == erOverhangPerimeter ? "overhang" : "unexpected";
+
         Points points;
+
         for (const auto &point : path.polyline.points)
             points.emplace_back(point.x(), point.y());
+
         char name[200];
+
         snprintf(name, sizeof(name), "loop/%zu/%s/%d/%s/%x/%x/%x", number, kind, depth, role,
                  bits(path.width), bits(path.height), bits(float(path.mm3_per_mm)));
+
         print(name, points);
     }
 }
@@ -76,6 +85,7 @@ static void print(const ExtrusionEntity &entity, size_t number)
 {
     if (auto *line = dynamic_cast<const ExtrusionMultiPath*>(&entity))
         return print(line->paths, "line", line->inset_idx, number);
+
     const auto &loop = dynamic_cast<const ExtrusionLoop&>(entity);
     const char *kind = loop.loop_role() == elrHole ? "hole" : loop.loop_role() == elrInternal ? "innermost" : "outline";
     print(loop.paths, kind, loop.inset_idx, number);
@@ -96,8 +106,10 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
     auto length = [&](auto &option) {
         int  kind  = int(number());
         auto value = number();
+
         if (kind >= 0)
             option = ConfigOptionFloatOrPercent(value, kind == 1);
+
         return kind >= 0;
     };
 
@@ -105,8 +117,10 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
     print_config.nozzle_diameter.values          = { nozzle };
     region.wall_loops.value                      = int(number());
     int sequence                                 = int(number());
+
     region.wall_sequence.value                   = sequence == 0 ? WallSequence::InnerOuter :
                                                    sequence == 1 ? WallSequence::OuterInner : WallSequence::InnerOuterInner;
+
     region.wall_direction.value                  = number() != 0 ? WallDirection::Clockwise : WallDirection::CounterClockwise;
     region.precise_outer_wall.value              = number() != 0;
     region.detect_overhang_wall.value            = number() != 0;
@@ -128,12 +142,15 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
     print_config.spiral_mode.value               = vase_bottom_layers >= 0;
 
     object.wall_generator.value = number() != 0 ? PerimeterGeneratorType::Arachne : PerimeterGeneratorType::Classic;
+
     for (auto *percent : { &object.wall_transition_length, &object.wall_transition_filter_deviation, &object.min_bead_width,
                            &object.initial_layer_min_bead_width, &object.min_feature_size })
         percent->value = number();
+
     for (auto *value : { &object.wall_transition_angle, &object.min_length_factor, &object.wall_maximum_resolution,
                          &object.wall_maximum_deviation })
         value->value = number();
+
     object.wall_distribution_count.value = int(number());
     region.top_surface_expansion.value           = number();
     region.top_surface_expansion_margin.value    = number();
@@ -151,8 +168,10 @@ void print_walls(const std::vector<ExPolygons> &layers, const std::vector<double
         auto          line   = [&](int index) { return Flow(float(values[index]), float(values[0]), float(settings.nozzle)); };
 
         SurfaceCollection slices, infill;
+
         for (const ExPolygon &region : layers[i])
             slices.surfaces.emplace_back(stInternal, region);
+
         ExtrusionEntityCollection walls, gap_lines;
         ExPolygons                inner;
         LayerRegionPtrs           no_others;
@@ -162,6 +181,7 @@ void print_walls(const std::vector<ExPolygons> &layers, const std::vector<double
                                      &settings.object, &settings.print,
                                      settings.vase_bottom_layers >= 0 && i >= size_t(settings.vase_bottom_layers), 0.,
                                      &walls, &gap_lines, &infill, &inner);
+
         generator.layer_id           = int(i);
         generator.upper_slices       = i + 1 == layers.size() ? nullptr : &layers[i + 1];
         generator.ext_perimeter_flow = line(1);
@@ -169,27 +189,35 @@ void print_walls(const std::vector<ExPolygons> &layers, const std::vector<double
         generator.solid_infill_flow  = line(5);
         // As LayerRegion::make_perimeters() has it.
         ExPolygons below;
+
         if (i > 0) {
             below                  = generator.printable_slices(layers[i - 1]);
             generator.lower_slices = &below;
         }
+
         bool is_vase = settings.vase_bottom_layers >= 0 && i >= size_t(settings.vase_bottom_layers);
+
         if (settings.object.wall_generator.value == PerimeterGeneratorType::Arachne && !is_vase)
             generator.process_arachne();
         else
             generator.process_classic();
 
         printf("%s", heading);
+
         for (const ExtrusionEntity *island : walls.entities) {
             printf("island\n");
             size_t count = 0;
+
             for (const ExtrusionEntity *entity : dynamic_cast<const ExtrusionEntityCollection&>(*island).entities)
                 print(*entity, count ++);
         }
+
         for (const Surface &surface : infill.surfaces)
             print("infill", surface.expolygon);
+
         for (const ExPolygon &region : inner)
             print("inner", region);
+
         for (const ExPolygon &gap : gaps)
             print("gap", gap);
     }

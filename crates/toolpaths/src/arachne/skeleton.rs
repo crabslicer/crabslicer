@@ -19,10 +19,13 @@ use super::plane::{is_within, length, minus, part_of, plus};
 
 pub struct Settings<'a> {
     pub strategy: &'a Strategy,
+
     /// How long the straight pieces are that stand for a curve.
     pub step_size: i64,
+
     /// Changes closer together than this may go.
     pub filter_distance: i64,
+
     /// As long as lines become no more than this wider or narrower by that.
     pub filter_deviation: i64,
 }
@@ -37,9 +40,11 @@ impl Settings<'_> {
 /// The skeleton of outlines, with how many lines lie where. It is empty if their diagram cannot be made.
 pub fn skeleton_of(outlines: &[Polygon], settings: &Settings) -> Graph {
     let sides = Sides::new(outlines);
+
     let Some(diagram) = diagram_of(&sides) else {
         return Graph::default();
     };
+
     let graph = Builder::new(&sides, &diagram, settings).build();
 
     let mut counts = Counts { graph, settings, known: 0 };
@@ -60,8 +65,10 @@ struct Builder<'a> {
     diagram: &'a Diagram,
     settings: &'a Settings<'a>,
     graph: Graph,
+
     /// For each edge of the diagram the last of its pieces.
     pieces: Vec<usize>,
+
     /// For each vertex of the diagram.
     nodes: Vec<usize>,
 }
@@ -183,6 +190,7 @@ impl<'a> Builder<'a> {
         }
 
         self.pieces[edge] = last;
+
         last
     }
 
@@ -211,11 +219,13 @@ impl<'a> Builder<'a> {
             (false, false) => vec![ends.0, ends.1],
             (true, true) => {
                 let points = (self.sides.point_of(left), self.sides.point_of(right));
+
                 points_between(points, ends, step_size, angle.into())
             }
             (is_left, _) => {
                 let (point, side) = if is_left { (left, right) } else { (right, left) };
                 let side = self.sides.side(side.segment);
+
                 points_on_parabola(self.sides.point_of(point), side, ends, step_size, angle)
             }
         }
@@ -239,6 +249,7 @@ impl<'a> Builder<'a> {
 struct Counts<'a> {
     graph: Graph,
     settings: &'a Settings<'a>,
+
     /// How many transitions there have been.
     known: usize,
 }
@@ -265,6 +276,7 @@ impl Counts<'_> {
                         && ((to - from).abs() as f32) < self.graph.length(edge) as f32 * cap
                 }
             };
+
             self.graph[edge].is_central = Some(is_central);
         }
 
@@ -309,10 +321,13 @@ impl Counts<'_> {
     fn fill_gap(&mut self, edge: usize, lines: i64, travelled: i64, most: i64) -> bool {
         let radius = self.graph.to(edge).radius;
         let least = self.settings.hundredths(1);
+
         let upward = self.graph.onward(edge).find(|&next| {
             let (from, to) = (self.graph.from(next), self.graph.to(next));
+
             to.radius >= radius || is_within(minus(to.point, from.point), least)
         });
+
         let Some(next) = upward else {
             return false;
         };
@@ -373,6 +388,7 @@ impl Counts<'_> {
             let Some(&last) = self.graph[edge].transitions.last() else {
                 continue;
             };
+
             let undone = self.undone_near(edge, last, length - last.place, most, true);
             let mut is_undone = !undone.is_empty();
 
@@ -392,6 +408,7 @@ impl Counts<'_> {
             let Some(&first) = self.graph[edge].transitions.first() else {
                 continue;
             };
+
             let undone = self.undone_near(twin, first, first.place, most, false);
             let mut is_undone = !undone.is_empty();
 
@@ -538,12 +555,15 @@ impl Counts<'_> {
         if end <= length {
             let (upward, place) =
                 if self.graph.is_upward(edge) { (edge, end) } else { (self.graph[edge].twin, length - end) };
+
             let ends = &mut self.graph[upward].ends;
             let is_first = ends.first().is_none_or(|first| place < first.place);
+
             ends.insert(
                 if is_first { 0 } else { ends.len() },
                 TransitionEnd { place, lines, is_lower: to_ratio == 0.0 },
             );
+
             return false;
         }
 
@@ -606,6 +626,7 @@ impl Counts<'_> {
 
         let central = self.graph.onward(edge).filter(|&next| self.graph.is_central(next));
         let down = central.map(|next| self.goes_down(next, travelled + length, most, lines));
+
         down.reduce(|all, down| all && down).unwrap_or(false)
     }
 

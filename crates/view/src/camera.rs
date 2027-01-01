@@ -12,8 +12,10 @@ const FIELD_OF_VIEW: f32 = 0.6;
 pub struct Camera {
     pub target: Vec3,
     pub distance: f32,
+
     /// How far it has gone around the target, counter-clockwise from the front.
     pub turn: f32,
+
     /// How high it stands: zero is beside the target, a right angle above it.
     pub tilt: f32,
 }
@@ -91,10 +93,12 @@ mod tests {
 
         // From above, the back of the bed is up.
         camera.tilt = FRAC_PI_2;
+
         assert!(seen(camera, Vec3::Y).y > 0.0 && seen(camera, Vec3::X).x > 0.0);
 
         // From the right, the back is to the right.
         camera = Camera { turn: FRAC_PI_2, tilt: 0.0, ..camera };
+
         assert!(camera.eye().x > 99.0 && seen(camera, Vec3::Y).x > 0.0);
     }
 
@@ -122,8 +126,11 @@ mod tests {
     fn never_goes_below_the_bed_or_over_the_top() {
         let mut camera = Camera::home(Vec3::ZERO, 50.0);
         camera.orbit(Vec2::new(0.0, 1e6));
+
         assert_eq!(camera.tilt, FRAC_PI_2);
+
         camera.orbit(Vec2::new(0.0, -1e6));
+
         assert_eq!(camera.tilt, 0.0);
     }
 }

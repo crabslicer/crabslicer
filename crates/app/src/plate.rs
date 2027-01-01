@@ -21,14 +21,19 @@ const MOST_STEPS: usize = 100;
 #[derive(Clone)]
 pub struct Item {
     pub id: u64,
+
     /// The same for all copies of a model from a file.
     file: u64,
+
     /// As in the file, on the middle of the bed.
     original: Model,
+
     /// As large and turned as it is wanted, but still on the middle of the bed.
     pub model: Model,
+
     /// The same only if `model` is.
     pub shape: u64,
+
     /// Around the model as seen from above, counter-clockwise.
     outline: Vec<Vec2>,
     pub placement: Placement,
@@ -114,6 +119,7 @@ impl Area {
 #[derive(Clone, Copy)]
 enum Start {
     Middle,
+
     /// The front left. More fits, as the middle stays free.
     Corner,
 }
@@ -122,6 +128,7 @@ enum Start {
 pub struct Hit {
     pub id: u64,
     pub triangle: usize,
+
     /// On the bed.
     pub place: Vec3,
 }
@@ -130,11 +137,14 @@ pub struct Hit {
 pub struct Plate {
     items: Vec<Item>,
     selected: BTreeSet<u64>,
+
     /// Given to items, files and shapes.
     last_number: u64,
+
     /// The models before each step that can be undone, and after each that was.
     past: Vec<Vec<Item>>,
     future: Vec<Vec<Item>>,
+
     /// The models after the last step.
     settled: Vec<Item>,
 }
@@ -199,6 +209,7 @@ impl Plate {
         let [id, file, shape] = [(); 3].map(|()| self.next_number());
         let (original, outline) = (model.clone(), outline(&model.mesh));
         self.insert(vec![Item { id, file, original, model, shape, outline, placement: Placement::default() }], bed);
+
         id
     }
 
@@ -250,6 +261,7 @@ impl Plate {
     pub fn arrange(&mut self, bed: [f32; 2]) -> bool {
         let (places, all_fit) = arranged(&self.items, bed.into());
         self.put(0, &places);
+
         all_fit
     }
 
@@ -327,6 +339,7 @@ impl Plate {
         self.selected = items.iter().filter(|item| !self.items.contains(item)).map(|item| item.id).collect();
         self.items = items.clone();
         self.tidy_selection();
+
         std::mem::replace(&mut self.settled, items)
     }
 
@@ -335,6 +348,7 @@ impl Plate {
         let hits = self.items.iter().filter(|item| item.is_in_way(origin, direction)).filter_map(|item| {
             let at = item.at().extend(0.0);
             let (triangle, place) = place::pick(&item.model.mesh, origin - at, direction)?;
+
             Some(Hit { id: item.id, triangle, place: place + at })
         });
 
@@ -363,6 +377,7 @@ impl Plate {
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         let area = self.items.iter().map(Item::area).reduce(Area::with)?;
         let height = self.items.iter().map(|item| item.model.size[2]).fold(0.0, f32::max);
+
         Some((((area.low + area.high) / 2.0).extend(height / 2.0), (area.high - area.low).extend(height)))
     }
 
@@ -377,6 +392,7 @@ impl Plate {
 
         for item in &self.items {
             let at = item.placement.at;
+
             let is_same =
                 |other: &Item| other.file == item.file && Placement { at, ..other.placement } == item.placement;
 
@@ -412,11 +428,13 @@ fn outline(mesh: &TriangleMesh) -> Vec<Vec2> {
 
         // The other half starts with it.
         line.pop();
+
         line
     };
 
     let mut outline = half(&mut points.iter());
     outline.extend(half(&mut points.iter().rev()));
+
     outline
 }
 
@@ -448,6 +466,7 @@ fn arranged(items: &[Item], bed: Vec2) -> (Vec<Vec2>, bool) {
 
         (places, outside)
     });
+
     let [middle, corner] = tries;
     let (places, outside) = if corner.1 < middle.1 { corner } else { middle };
 
@@ -469,8 +488,10 @@ fn free_place(taken: &[Area], size: Vec2, bed: Vec2, from: Start) -> Vec2 {
 
         places.sort_by(f32::total_cmp);
         places.dedup_by(|one, other| (*one - *other).abs() < PRECISION);
+
         places
     };
+
     let (across, deep) = (along(0), along(1));
 
     for (bed, from) in [(bed - 2.0 * GAP, from), (bed, from), (Vec2::INFINITY, Start::Middle)] {
@@ -517,6 +538,7 @@ mod tests {
         let cube = cube();
         let vertices = cube.mesh.vertices.iter().map(|vertex| [vertex[0] * x / 20.0, vertex[1] * y / 20.0, vertex[2]]);
         let mesh = TriangleMesh::new(vertices.collect(), cube.mesh.triangles.clone());
+
         Model { name: "Block".into(), mesh: mesh.into(), size: [x, y, 20.0] }
     }
 
@@ -537,7 +559,9 @@ mod tests {
     fn a_new_model_stands_beside_the_others() {
         let mut plate = Plate::default();
         plate.add(cube(), BED);
+
         assert_eq!(places(&plate), [[0.0; 2]]);
+
         move_to(&mut plate, 0, [3.0, 4.0]);
         plate.add(cube(), BED);
 
@@ -568,11 +592,13 @@ mod tests {
         let mut plate = Plate::default();
         plate.add(block(150.0, 80.0), BED);
         plate.add(block(150.0, 80.0), BED);
+
         assert!(is_fine(&plate) && places(&plate)[0] != [0.0; 2]);
 
         // A third one does not fit at all, and moves no other.
         let before = places(&plate);
         plate.add(block(150.0, 80.0), BED);
+
         assert_eq!(places(&plate)[..2], before);
         assert_eq!(plate.outside(BED), [false, false, true]);
         assert!(!plate.overlapping().contains(&true));
@@ -584,6 +610,7 @@ mod tests {
         let mut plate = Plate::default();
         plate.add(cube(), BED);
         plate.copy_selected(55, BED);
+
         assert!(plate.arrange(BED) && is_fine(&plate));
 
         for (index, item) in plate.items().iter().enumerate() {
@@ -607,9 +634,13 @@ mod tests {
         }
 
         assert_eq!(plate.overlapping(), [false, false]);
+
         move_to(&mut plate, 1, [2.0, 0.0]);
+
         assert_eq!(plate.overlapping(), [true, true]);
+
         move_to(&mut plate, 1, [100.0, 0.0]);
+
         assert_eq!((plate.overlapping(), plate.outside(BED)), (vec![false; 2], vec![false, true]));
     }
 
@@ -618,6 +649,7 @@ mod tests {
         let mut plate = Plate::default();
         let id = plate.add(cube(), BED);
         plate.forget_steps();
+
         assert!(!plate.can_undo());
 
         // Much of one drag is one step.
@@ -630,22 +662,33 @@ mod tests {
         plate.settle();
         plate.select_all();
         plate.delete_selected();
+
         assert!(plate.is_empty());
 
         plate.undo();
+
         assert_eq!((plate.items().len(), plate.selected().count()), (2, 2));
+
         plate.undo();
+
         assert_eq!((plate.items().len(), plate.items()[0].model.size), (1, [10.0; 3]));
+
         plate.undo();
+
         assert_eq!((plate.items()[0].model.size, places(&plate)), ([20.0; 3], vec![[9.0, 0.0]]));
+
         plate.undo();
+
         assert_eq!((places(&plate), plate.can_undo()), (vec![[0.0; 2]], false));
 
         plate.redo();
+
         assert_eq!(places(&plate), [[9.0, 0.0]]);
+
         // Another step instead of the ones that were undone.
         move_to(&mut plate, 0, [5.0, 5.0]);
         plate.settle();
+
         assert!(!plate.can_redo());
     }
 
@@ -654,15 +697,21 @@ mod tests {
         let mut plate = Plate::default();
         let first = plate.add(cube(), BED);
         plate.select(None, false);
+
         // On its own it is always selected.
         assert!(plate.is_selected(first));
 
         let second = plate.add(cube(), BED);
         plate.select(Some(first), true);
+
         assert_eq!(plate.selected().count(), 2);
+
         plate.select(Some(second), true);
+
         assert_eq!(plate.only_selected().unwrap().id, first);
+
         plate.select(None, false);
+
         assert_eq!(plate.selected().count(), 0);
     }
 
@@ -676,8 +725,11 @@ mod tests {
         let from = |x: f32, direction| plate.pick(Vec3::new(x, 1.0, 5.0), direction);
 
         let hit = from(-100.0, Vec3::X).unwrap();
+
         assert!(hit.id == plate.items()[0].id && hit.place.abs_diff_eq(Vec3::new(-40.0, 1.0, 5.0), 1e-3));
+
         let hit = from(100.0, Vec3::NEG_X).unwrap();
+
         assert!(hit.id == plate.items()[1].id && hit.place.abs_diff_eq(Vec3::new(40.0, 1.0, 5.0), 1e-3));
         assert!(from(0.0, Vec3::NEG_Z).is_none());
     }

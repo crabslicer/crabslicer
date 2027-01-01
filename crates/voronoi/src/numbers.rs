@@ -13,8 +13,10 @@ pub fn compare(a: f64, b: f64, steps: u64) -> Ordering {
 
     let place = |number: f64| {
         let bits = number.to_bits();
+
         if bits < HALF { HALF - bits } else { bits }
     };
+
     let (a, b) = (place(a), place(b));
 
     if a.abs_diff(b) <= steps { Ordering::Equal } else { b.cmp(&a) }
@@ -72,6 +74,7 @@ impl Add for Robust {
 
     fn add(self, other: Self) -> Self {
         let value = self.value + other.value;
+
         let error = if have_one_sign(self.value, other.value) {
             larger(self.error, other.error)
         } else {
@@ -87,6 +90,7 @@ impl Sub for Robust {
 
     fn sub(self, other: Self) -> Self {
         let value = self.value - other.value;
+
         let error = if have_one_sign(self.value, -other.value) {
             larger(self.error, other.error)
         } else {
@@ -231,6 +235,7 @@ impl Wide {
 
     pub fn sqrt(self) -> Self {
         let is_odd = self.exponent & 1 != 0;
+
         let (value, exponent) =
             if is_odd { (self.fraction * 2.0, self.exponent - 1) } else { (self.fraction, self.exponent) };
 
@@ -298,6 +303,7 @@ fn split(value: f64) -> (f64, i32) {
 
     if exponent == 0 {
         let (fraction, exponent) = split(value * 2f64.powi(64));
+
         return (fraction, exponent - 64);
     }
 
@@ -312,6 +318,7 @@ fn scaled(mut value: f64, mut exponent: i32) -> f64 {
         value *= power(1000);
         exponent -= 1000;
     }
+
     while exponent < -1000 && value != 0.0 {
         value *= power(-1000);
         exponent += 1000;
@@ -357,6 +364,7 @@ impl Big {
 
         if shift <= 0 {
             let whole = fraction.checked_shr(shift.unsigned_abs()).unwrap_or(0);
+
             return Self { is_negative: number < 0.0, ..Self::from(whole as i64) };
         }
 
@@ -379,10 +387,13 @@ impl Big {
         const HALF: f64 = 4_294_967_296.0;
 
         let half = |index: usize| (self.limbs[index / 2] >> (index % 2 * 32)) as u32;
+
         let Some(top) = self.count.checked_sub(1) else {
             return (0.0, 0);
         };
+
         let count = 2 * top + if half(2 * top + 1) != 0 { 2 } else { 1 };
+
         let value =
             (count.saturating_sub(3)..count).rev().fold(0.0, |value, index| value * HALF + f64::from(half(index)));
 
@@ -424,11 +435,13 @@ impl Big {
     fn difference(&self, other: &Self) -> Self {
         let order =
             self.count.cmp(&other.count).then_with(|| self.limbs().iter().rev().cmp(other.limbs().iter().rev()));
+
         let (large, small) = match order {
             Ordering::Equal => return Self::ZERO,
             Ordering::Less => (other, self),
             Ordering::Greater => (self, other),
         };
+
         let mut result = Self { is_negative: order == Ordering::Less, ..Self::ZERO };
         let mut has_borrowed = false;
 
@@ -453,6 +466,7 @@ impl From<i64> for Big {
         let mut result = Self { is_negative: number < 0, ..Self::ZERO };
         result.limbs[0] = size;
         result.count = usize::from(size != 0);
+
         result
     }
 }
@@ -473,6 +487,7 @@ impl Add for Big {
             Self { is_negative: self.is_negative, ..self.sum(&other) }
         } else {
             let result = self.difference(&other);
+
             Self { is_negative: result.is_negative != self.is_negative, ..result }
         }
     }
@@ -508,6 +523,7 @@ impl Mul for Big {
 
         let most = (self.count + other.count).min(LIMBS);
         result.count = if result.limbs[most - 1] == 0 { most - 1 } else { most };
+
         result
     }
 }
@@ -545,6 +561,7 @@ pub fn sum_of_roots(a: &[Big], b: &[Big]) -> Wide {
             }
 
             let numbers = [square(0) + square(1) - square(2), a[0] * a[1] * 2];
+
             sum_of_roots(&numbers, &[one, b[0] * b[1]]) / (first - second)
         }
         _ => {
@@ -555,6 +572,7 @@ pub fn sum_of_roots(a: &[Big], b: &[Big]) -> Wide {
             }
 
             let numbers = [square(0) + square(1) - square(2) - square(3), a[0] * a[1] * 2, a[2] * a[3] * -2];
+
             sum_of_roots(&numbers, &[one, b[0] * b[1], b[2] * b[3]]) / (first - second)
         }
     }
@@ -589,6 +607,7 @@ mod tests {
     fn splitting_a_number_and_scaling_it_gives_it_back() {
         for value in [1.0, -0.75, 1e300, -3e-310, 0.1] {
             let (fraction, exponent) = split(value);
+
             assert!((0.5..1.0).contains(&fraction.abs()));
             assert_eq!(scaled(fraction, exponent), value);
         }
@@ -598,12 +617,14 @@ mod tests {
     fn a_sum_of_roots_that_cancel_keeps_its_digits() {
         // sqrt(10^12 + 1) - 10^6
         let sum = sum_of_roots(&[Big::from(1), Big::from(-1_000_000)], &[Big::from(1_000_000_000_001), Big::from(1)]);
+
         assert!((sum.to_f64() / 4.999_999_999_998_75e-7 - 1.0).abs() < 1e-15);
     }
 
     #[test]
     fn numbers_a_few_steps_apart_are_equal() {
         let next = |value: f64, steps: u64| f64::from_bits(value.to_bits() + steps);
+
         assert_eq!(compare(1.0, next(1.0, 4), 4), Ordering::Equal);
         assert_eq!(compare(1.0, next(1.0, 5), 4), Ordering::Less);
         assert_eq!(compare(-1.0, 1.0, 4), Ordering::Less);

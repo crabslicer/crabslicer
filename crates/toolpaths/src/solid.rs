@@ -29,14 +29,19 @@ const MOST_STEPS: usize = 5;
 pub enum FillKind {
     /// Seen from above.
     Top,
+
     /// Seen from below, on the bed or on a support.
     Bottom,
+
     /// Printed in the air.
     Bridge,
+
     /// Inside, and not filled up.
     Sparse,
+
     /// Inside, but near enough to a top or a bottom to be filled up.
     Solid,
+
     /// Inside, and printed over the gaps of the sparse infill below.
     InternalBridge,
 }
@@ -46,6 +51,7 @@ pub enum FillKind {
 pub struct FillArea {
     pub kind: FillKind,
     pub region: Region,
+
     /// Which way a bridge runs, in radians counter-clockwise from the x axis. Only bridges have one.
     pub bridge_angle: Option<f64>,
 }
@@ -83,6 +89,7 @@ pub(crate) fn inside_walls(
     for kind in [SurfaceKind::Top, SurfaceKind::Bottom, SurfaceKind::Bridge, SurfaceKind::Internal] {
         let parts: Vec<Region> =
             surfaces.iter().filter(|surface| surface.kind == kind).map(|surface| surface.region.clone()).collect();
+
         let inside = clip_by_piece(Operation::Intersection, &parts, &infill, 0.0, near)?;
 
         let kind = match kind {
@@ -115,8 +122,10 @@ impl Exposed {
         params: &InfillParams,
     ) -> Result<Self, ClipError> {
         let growth = params.spacing(LineKind::Solid, layer) as f32 * 0.05;
+
         let grown = |is_wanted: fn(SurfaceKind) -> bool| {
             let regions = surfaces.iter().filter(|surface| is_wanted(surface.kind)).map(|surface| &surface.region);
+
             united(&offset(&regions.cloned().collect::<Vec<Region>>(), growth, Corner::default())?)
         };
 
@@ -148,6 +157,7 @@ pub(crate) fn closed(polygons: &[Polygon], by: f32) -> Result<Vec<Polygon>, Clip
 /// The shells as they are gathered from the layers above and below one.
 struct Shells {
     solid: Vec<Polygon>,
+
     /// Where all the layers so far are inside. What is outside one of them is solid too.
     inside: Vec<Polygon>,
 }
@@ -190,6 +200,7 @@ pub(crate) fn add_shells(
     let hold = |shells: &mut Shells, own: &[Polygon], other: usize| {
         let near = offset_polygons(own, wall_spacing, corner)?;
         let other: Vec<Polygon> = polygons(&layers[other]).cloned().collect();
+
         shells.add(&intersection(&near, &other)?)
     };
 
@@ -198,6 +209,7 @@ pub(crate) fn add_shells(
             other < layer + params.top_layers as usize
                 || heights.top(other) - heights.top(layer) < params.top_thickness - EPSILON
         };
+
         let near = (layer + 1..exposed.len()).take_while(|&other| is_near(other)).count();
 
         for other in &exposed[layer + 1..][..near] {
@@ -215,6 +227,7 @@ pub(crate) fn add_shells(
             other + params.bottom_layers as usize > layer
                 || heights.range(layer)[0] - heights.range(other)[0] < params.bottom_thickness - EPSILON
         };
+
         let near = (0..layer).rev().take_while(|&other| is_near(other)).count();
 
         for other in exposed[layer - near..layer].iter().rev() {
@@ -270,26 +283,31 @@ fn without_narrow_parts(
 
     let grown =
         offset_twice(&unite(solid, FillRule::NonZero)?, -narrow_solid, narrow_solid + narrow_sparse, Corner::Square)?;
+
     let mut regions = offset_to_regions(&grown, -(narrow_sparse - overlap), Corner::Square)?;
 
     let beside = |other: Option<usize>| -> Vec<Polygon> {
         other.and_then(|other| layers.get(other)).map_or_else(Vec::new, |layer| polygons(layer).cloned().collect())
     };
+
     let covered = intersection(&beside(layer.checked_sub(1)), &beside(Some(layer + 1)))?;
     let gap = params.scale.scaled(EPSILON);
     let inside = closed(inside, gap as f32)?;
     let bounds_of = |polygons: &[Polygon]| Bounds::of_polygons(polygons).unwrap_or_default();
+
     let inside: Vec<(Bounds, Polygon)> =
         inside.into_iter().map(|part| (bounds_of(std::slice::from_ref(&part)), part)).collect();
 
     // A tiny part may go, unless it touches the walls: whatever is not solid there would be left empty.
     let least = |length: f64| f64::from(spacing * (params.scale.scaled(length) as i64) as f32);
+
     let is_tiny = |region: &Region| -> Result<bool, ClipError> {
         let own: Vec<Polygon> = region.polygons().cloned().collect();
         let area = region.area();
 
         let is_covered = || -> Result<bool, ClipError> {
             let near = trim_to_bounds(&covered, bounds_of(&own).grown(gap as i64));
+
             Ok(difference(&own, &near)?.is_empty())
         };
 
@@ -299,6 +317,7 @@ fn without_narrow_parts(
 
         let grown = offset_polygons(&own, spacing, Corner::default())?;
         let bounds = bounds_of(&grown);
+
         let near: Vec<Polygon> =
             inside.iter().filter(|(own, _)| own.overlaps(bounds)).map(|(_, part)| part.clone()).collect();
 
@@ -349,6 +368,7 @@ pub(crate) fn grow_exposed(
     let zone = |kind, growth| -> Result<Zone, ClipError> {
         Ok(Zone { regions: unite(&polygons_of(areas, |other| other == kind), FillRule::NonZero)?, growth })
     };
+
     let mut zones = vec![zone(FillKind::Solid, far)?, zone(FillKind::Sparse, near)?, zone(FillKind::Top, far)?];
 
     let bridges = grow_bridges(regions_of(areas, |kind| kind == FillKind::Bridge), &mut zones, closing, params)?;
@@ -460,6 +480,7 @@ fn grow_bridges(
 
         let mut anchors: Vec<usize> =
             seeds.iter().filter(|seed| seed.source == index).map(|seed| seed.target).collect();
+
         anchors.dedup();
         let anchors: Vec<&Region> = anchors.into_iter().map(|target| &targets[target]).collect();
         let angle = bridge_angle(bridge, &anchors, params)?;
@@ -485,6 +506,7 @@ fn group_bridges(count: usize, grown: &[Grown<Region>]) -> Result<Vec<usize>, Cl
 
     for parts in grown.chunk_by(|a, b| a.target == b.target) {
         let outlines: Vec<&[Polygon]> = parts.iter().map(|part| std::slice::from_ref(&part.area.outline)).collect();
+
         let bounds: Vec<Bounds> =
             outlines.iter().map(|outline| Bounds::of_polygons(*outline).unwrap_or_default()).collect();
 
@@ -520,8 +542,10 @@ fn bridge_angle(bridge: &Region, anchors: &[&Region], params: &InfillParams) -> 
         params.scale.scaled(EPSILON) as f32,
         Corner::default(),
     )?;
+
     let outlines: Vec<Vec<Point>> = bridge.polygons().map(open).collect();
     let floating = cut_paths(Operation::Difference, outlines.iter().map(Vec::as_slice), &held)?;
+
     let sides: Vec<(Point, Point)> =
         floating.iter().flat_map(|path| path.windows(2).map(|pair| (pair[0], pair[1]))).collect();
 

@@ -59,6 +59,7 @@ fn with_one_wall(params: WallParams) -> WallParams {
 
 struct Printed {
     walls: LayerWalls,
+
     /// What the infill of tops covers.
     top: Vec<Region>,
 }
@@ -93,8 +94,10 @@ impl Printed {
 fn ledge(layers: &[Vec<Region>], walls: WallParams, distance: f64, direction: ExpansionDirection) -> Printed {
     let usual = InfillParams::usual(0.4, 0.2);
     let infill = InfillParams { walls: walls.walls, sparse_density: 15.0, top_layers: 3, bottom_layers: 3, ..usual };
+
     let lines =
         ExpansionLines { wall_spacing: walls.flows.inner.spacing(), top_width: walls.flows.solid_infill.width() };
+
     let expansion = TopExpansion {
         distance,
         margin: 0.0,
@@ -103,6 +106,7 @@ fn ledge(layers: &[Vec<Region>], walls: WallParams, distance: f64, direction: Ex
         lines,
         first_layer_lines: lines,
     };
+
     let surfaces = SurfaceParams { walls: walls.walls, top_expansion: Some(expansion), ..SurfaceParams::default() };
     let walls = WallParams { has_expanded_top: distance > 0.0, ..walls };
 
@@ -179,8 +183,10 @@ fn narrow_walls_away_from_a_top_keep_their_inner_wall() {
     // A tube whose walls have room for three lines, or for two wide ones, and a tab beside its lower half.
     let narrow = 1.186;
     let bore = rectangle(narrow, narrow, 20.0 - 2.0 * narrow, 30.0 - 2.0 * narrow);
+
     let cut =
         |outline: Polygon| clip_to_regions(Operation::Difference, [&outline], [&bore], FillRule::NonZero).unwrap();
+
     let layers = layers(cut(rectangle(0.0, -8.0, 20.0, 38.0)), cut(rectangle(0.0, 0.0, 20.0, 30.0)));
 
     let mut params = WallParams { walls: 2, ..walls(Some(VariableWidth { least_width: 85.0, ..Default::default() })) };

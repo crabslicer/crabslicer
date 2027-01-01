@@ -15,6 +15,7 @@ pub enum LineKind {
     Top,
     Bottom,
     Bridge,
+
     /// The skirt, and what the printer does of its own before and after the print.
     Other,
 }
@@ -40,6 +41,7 @@ pub(crate) struct Line {
     /// x and y of the start, then of the end.
     ends: [f32; 4],
     top: f32,
+
     /// From the lowest bit up: 11 bits of width and 11 of height, both in steps of 2 micrometres, 4 for the kind, and 6
     /// for the value.
     shape: u32,
@@ -50,11 +52,13 @@ pub(crate) struct Line {
 pub struct Stroke {
     pub from: [f32; 2],
     pub to: [f32; 2],
+
     /// The height of its upper side.
     pub top: f32,
     pub width: f32,
     pub height: f32,
     pub kind: LineKind,
+
     /// Where it is between the first color of the scale, 0, and the last, 1.
     pub value: f32,
 }
@@ -77,6 +81,7 @@ impl From<Stroke> for Line {
 #[derive(Default)]
 pub struct Lines {
     pub(crate) lines: Vec<Line>,
+
     /// For each layer, the number of the first line after it.
     layer_ends: Vec<u32>,
 }
@@ -139,6 +144,7 @@ impl Lines {
     pub fn read(size: usize, layer_ends: Vec<u32>, copy: impl FnOnce(&mut [u8])) -> Self {
         let mut lines = vec![Line::zeroed(); size / size_of::<Line>()];
         copy(bytemuck::cast_slice_mut(&mut lines));
+
         Self { lines, layer_ends }
     }
 
@@ -187,6 +193,7 @@ mod tests {
         let mut lines = Lines::default();
         lines.add_path([], 0.2, 0.4, 0.2, LineKind::Top);
         lines.add_path([[1.0, 1.0]], 0.2, 0.4, 0.2, LineKind::Top);
+
         assert!(lines.is_empty());
     }
 

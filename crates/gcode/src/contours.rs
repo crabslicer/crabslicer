@@ -30,6 +30,7 @@ const SHORTEST: f64 = 1e-18;
 pub struct Contour {
     pub points: Vec<Vector>,
     pub is_hole: bool,
+
     /// Whether it is known if it is a hole.
     pub is_reliable: bool,
     pub width: f64,
@@ -120,6 +121,7 @@ impl Contour {
             (length(minus(foot, place)) <= ON_LINE).then(|| {
                 let side = if self.is_hole { -1.0 } else { 1.0 };
                 let [x, y] = divided([along[1], -along[0]], squared.sqrt());
+
                 [side * x, side * y]
             })
         };
@@ -149,6 +151,7 @@ enum Next {
 
 pub struct Contours {
     layers: Vec<Vec<Contour>>,
+
     /// The same questions come again and again.
     known: HashMap<(Place, usize, bool, u64), Vec<usize>>,
 }
@@ -218,11 +221,14 @@ fn find_next(
     let ways = source.ways(place);
     // A hole that closes may go on as a wall. Then only the closest place counts.
     let foot_on = |contour: &Contour| contour.closest(place, (contour.is_hole == source.is_hole).then_some(&ways[..]));
+
     let agreement = |contour: &Contour, foot: Vector| {
         let others = contour.ways(foot);
         let all = ways.iter().flat_map(|&way| others.iter().map(move |&other| dot(way, other)));
+
         all.fold(-1.0, f64::max)
     };
+
     let leads_back = |index: usize, foot: Vector| match find_next(layers, (target, index), foot, wall.0, radius, false)
     {
         Next::Known(walls) => Some(walls.contains(&wall.1)),
@@ -231,6 +237,7 @@ fn find_next(
 
     let candidates: Vec<(usize, &Contour)> =
         near(next, place, reach).filter(|(_, contour)| contour.points.len() >= 3).collect();
+
     let nearby: Vec<_> =
         candidates.iter().copied().filter(|(_, contour)| contour.distance_to_bounds(place) <= radius).collect();
 
@@ -242,11 +249,13 @@ fn find_next(
                     && (contour.max[axis] - source.max[axis]).abs() <= bounds
             })
     };
+
     let mut same = candidates.iter().filter(has_same_bounds);
 
     if let (Some(&(index, contour)), None) = (same.next(), same.next()) {
         let goes_on = |contour: &Contour| {
             let (foot, distance) = foot_on(contour);
+
             (distance <= noise && agreement(contour, foot) >= FACING).then_some(foot)
         };
 
@@ -309,6 +318,7 @@ fn find_next(
     }
 
     let margin = (source.width * CLOSER).max(1e-6);
+
     let is_best = |&&(_, distance, degrees): &&(usize, f64, f64)| {
         !found.iter().any(|other| other.1 + margin <= distance && other.2 + BETTER <= degrees)
     };
@@ -367,6 +377,7 @@ mod tests {
     fn circle(radius: f64, [x, y]: Vector, is_hole: bool, count: usize) -> Contour {
         let point = |index: usize| {
             let angle = std::f64::consts::TAU * index as f64 / count as f64;
+
             [x + radius * angle.cos(), y + radius * angle.sin()]
         };
 
@@ -381,14 +392,19 @@ mod tests {
     fn each_of_many_holes_goes_on_as_itself() {
         for (side, shrinks_by) in [(1, 0.0), (10, 0.1), (20, 0.1)] {
             let size = 3.0 * side as f64;
+
             let layer = |number: f64| {
                 let hole = |index: usize| {
                     let place = [index % side, index / side].map(|value| 3.0 * value as f64);
+
                     circle(0.8 - number * shrinks_by, place, true, 16)
                 };
+
                 let holes = (0..side * side).map(hole);
+
                 std::iter::once(rectangle(-2.0, size, -2.0, size)).chain(holes).collect()
             };
+
             let mut contours = Contours::new(vec![layer(0.0), layer(1.0)]);
 
             for index in [1, side * side / 2 + 1, side * side] {
@@ -401,6 +417,7 @@ mod tests {
     fn a_tube_that_moves_keeps_its_walls_apart() {
         let layer =
             |x: f64, count: usize| vec![circle(3.0, [x, 0.0], true, count), circle(4.0, [x, 0.0], false, count)];
+
         let mut contours = Contours::new(vec![layer(0.0, 64), layer(0.3, 97)]);
 
         assert_eq!(contours.next((0, 0), 0, true, 1.6), [0]);
@@ -419,6 +436,7 @@ mod tests {
 
         // Too far away for the question itself, but not for the one back from the second half.
         let line = || unknown(vec![[7.2, -0.2], [7.2, 0.2]]);
+
         assert!(Contours::new(vec![vec![source(), line()], halves()]).next((0, 0), 1, true, 1.6).is_empty());
     }
 

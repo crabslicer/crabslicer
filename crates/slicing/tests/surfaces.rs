@@ -23,6 +23,7 @@ fn find(layers: &[Vec<Region>], params: &SurfaceParams) -> Vec<Vec<Surface>> {
 fn areas(surfaces: &[Surface]) -> Vec<(SurfaceKind, f64)> {
     let area = |kind| {
         let of_kind = surfaces.iter().filter(|surface| surface.kind == kind);
+
         (of_kind.map(|surface| surface.region.area()).sum::<f64>() / 1e10).round() / 100.0
     };
 
@@ -35,6 +36,7 @@ fn a_block_has_a_bottom_an_inside_and_a_top() {
     let surfaces = find(&layers, &SurfaceParams::default());
 
     let kinds: Vec<_> = surfaces.iter().map(|layer| areas(layer)).collect();
+
     assert_eq!(kinds, [[(Bottom, 100.0)], [(Internal, 100.0)], [(Internal, 100.0)], [(Top, 100.0)]]);
 }
 
@@ -48,6 +50,7 @@ fn a_step_is_a_top_and_an_overhang_a_bridge() {
     assert_eq!(areas(&surfaces[4]), [(Bridge, 200.0), (Internal, 100.0)]);
 
     let supported = SurfaceParams { is_fully_supported: true, ..SurfaceParams::default() };
+
     assert_eq!(areas(&find(&layers, &supported)[4]), [(Bottom, 200.0), (Internal, 100.0)]);
 }
 
@@ -81,6 +84,7 @@ fn a_second_bridge_layer_is_only_where_there_is_infill() {
     assert_eq!(areas(&find(&layers, &params)[3]), [(Internal, 300.0)]);
 
     let thick_walls = SurfaceParams { walls: 20, ..params };
+
     assert_eq!(areas(&find(&layers, &thick_walls)[2]), [(Internal, 300.0)]);
 }
 
@@ -88,6 +92,7 @@ fn a_second_bridge_layer_is_only_where_there_is_infill() {
 fn growing(distance: f64, margin: f64, direction: ExpansionDirection) -> SurfaceParams {
     let lines = ExpansionLines { wall_spacing: 0.4, top_width: 0.4 };
     let has_one_wall = false;
+
     let top_expansion =
         Some(TopExpansion { distance, margin, direction, has_one_wall, lines, first_layer_lines: lines });
 
@@ -102,6 +107,7 @@ fn a_top_grows_into_its_holes_and_past_its_edge() {
 
     // Under a column in the middle, by 1 mm on all sides.
     let column = || block(10.0, 10.0, 10.0, 10.0);
+
     assert_eq!(top(column(), growing(0.0, 0.0, Both)), (Top, 800.0));
     assert_eq!(top(column(), growing(1.0, 0.0, Both)), (Top, 836.0));
     assert_eq!(top(column(), growing(1.0, 0.0, Inward)), (Top, 836.0));
@@ -111,6 +117,7 @@ fn a_top_grows_into_its_holes_and_past_its_edge() {
 
     // Under half of it, which is no hole in the top. It stays off the two walls of 0.8 mm together, and the margin.
     let half = || block(0.0, 0.0, 15.0, 30.0);
+
     assert_eq!(top(half(), growing(1.0, 0.0, Inward)), (Top, 450.0));
     assert_eq!(top(half(), growing(1.0, 0.0, Outward)), (Top, 478.4));
     assert_eq!(top(half(), growing(1.0, 0.5, Both)), (Top, 477.4));
@@ -123,18 +130,22 @@ fn a_top_does_not_grow_into_another_region_nor_from_walls_alone() {
 
     // The first is seen from above. The second is not.
     let above = vec![block(20.5, 0.0, 20.0, 20.0)];
+
     assert_eq!(areas(&find(&[base(), base(), above], &params)[1]), [(Top, 400.0), (Internal, 400.0)]);
 
     // Only a ledge as wide as a wall.
     let above = vec![block(0.6, 0.0, 19.4, 20.0), block(20.5, 0.0, 20.0, 20.0)];
+
     assert_eq!(areas(&find(&[base(), base(), above], &params)[1]), [(Top, 12.0), (Internal, 788.0)]);
 }
 
 #[test]
 fn a_vase_is_only_filled_at_the_bottom() {
     let layers = vec![vec![block(0.0, 0.0, 10.0, 10.0)]; 5];
+
     let kinds = |count| {
         let params = SurfaceParams { vase_bottom_layers: Some(count), ..SurfaceParams::default() };
+
         find(&layers, &params).iter().map(|layer| layer[0].kind).collect::<Vec<_>>()
     };
 
@@ -152,6 +163,7 @@ fn layers_may_be_missing_or_empty() {
     assert_eq!(find(&[vec![], vec![]], &params), [vec![], vec![]]);
 
     let surfaces = find(&[vec![block(0.0, 0.0, 5.0, 5.0)], vec![], vec![block(0.0, 0.0, 5.0, 5.0)]], &params);
+
     assert_eq!(areas(&surfaces[0]), [(Bottom, 25.0)]);
     assert_eq!(areas(&surfaces[2]), [(Bridge, 25.0)]);
 }
@@ -162,12 +174,14 @@ fn refuses_widths_that_make_no_sense_and_can_be_stopped() {
 
     for width in [0.0, -0.4, f32::NAN, f32::INFINITY, 1e30] {
         let params = SurfaceParams { outer_wall_width: width, ..SurfaceParams::default() };
+
         assert_eq!(find_surfaces(&layers, &params, &|| false), Err(SliceError::OutOfRange), "{width}");
     }
 
     for length in [-1.0, f64::NAN, f64::INFINITY] {
         for (distance, margin) in [(length, 0.0), (1.0, length)] {
             let params = growing(distance, margin, ExpansionDirection::Both);
+
             assert_eq!(find_surfaces(&layers, &params, &|| false), Err(SliceError::OutOfRange), "{length}");
         }
     }

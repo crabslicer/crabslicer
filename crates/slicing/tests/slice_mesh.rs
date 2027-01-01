@@ -157,6 +157,7 @@ fn a_flat_side_gets_no_points_between_its_corners() {
     // With one corner moved by 0.01 mm, two sides are no longer flat.
     let mut bent = cube();
     bent.vertices[4] = [20.01, 20.01, 20.0];
+
     assert_eq!(slice_mesh(&bent, &[5.0], &SliceParams::default(), &|| false).unwrap()[0][0].points.len(), 6);
 }
 
@@ -183,6 +184,7 @@ fn a_hole_runs_clockwise_unless_the_mode_closes_it() {
     let with_mode = |mode| {
         let mut layers = areas(&mesh, &[10.0], SliceParams { mode, ..SliceParams::default() });
         layers[0].sort_by(f64::total_cmp);
+
         layers.remove(0)
     };
 
@@ -215,6 +217,7 @@ fn stops_when_cancelled() {
     let after_the_first = || calls.fetch_add(1, Ordering::Relaxed) > 0;
 
     let outcome = slice_mesh(&cube(), &[1.0, 2.0], &SliceParams::default(), &after_the_first);
+
     assert_eq!(outcome, Err(SliceError::Cancelled));
 }
 
@@ -229,6 +232,7 @@ fn refuses_input_it_cannot_slice() {
     for value in [1e30, f32::NAN] {
         let mut mesh = cube();
         mesh.vertices[0][0] = value;
+
         assert_eq!(slice(&mesh, &[1.0]), Err(SliceError::OutOfRange));
     }
 
@@ -244,6 +248,7 @@ mod regions {
         let mut mesh = cube();
         mesh.vertices.extend(cube().vertices.iter().map(|vertex| vertex.map(|value| value * 0.5 + 5.0)));
         mesh.triangles.extend(cube().triangles.iter().map(|&[a, b, c]| [a + 8, c + 8, b + 8]));
+
         mesh
     }
 

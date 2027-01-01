@@ -75,6 +75,7 @@ pub struct Variable {
     kind: Kind,
     is_list: bool,
     value: Value,
+
     /// Only there when all G-code is. What it is now stands in its place.
     is_known_later: bool,
 }
@@ -177,6 +178,7 @@ pub struct Memory {
     /// What a piece may change, such as `position`, and who prints has to look at.
     pub outputs: BTreeMap<String, Variable>,
     globals: BTreeMap<String, Variable>,
+
     /// Always counts the same way, so that the same print gives the same G-code.
     random: u64,
 }
@@ -197,6 +199,7 @@ impl Memory {
 #[derive(Clone, Debug, Default)]
 pub struct Placeholders {
     pub settings: Settings,
+
     /// Known for all of the print. They go before settings of the same name.
     pub values: BTreeMap<String, Variable>,
 }
@@ -246,6 +249,7 @@ enum Expr {
     Int(i32),
     Number(f64),
     Text(String),
+
     /// Text that is not known yet, or has such text in it.
     Later(String, Extent),
 }
@@ -296,6 +300,7 @@ enum Scope {
 /// A variable, or one value of a list.
 struct Reference {
     name: String,
+
     /// `None` in a branch that is not taken.
     scope: Option<Scope>,
     index: Option<usize>,
@@ -323,6 +328,7 @@ impl<'a> From<&'a Variable> for View<'a> {
 enum Assigned {
     One(Expr, usize),
     List(Vec<(Expr, usize)>),
+
     /// So many times the same.
     Repeated(usize, Expr, usize),
     Copy(Reference),
@@ -367,6 +373,7 @@ struct Reader<'a> {
     filament: usize,
     text: &'a str,
     position: usize,
+
     /// How many branches that are not taken this is in.
     skipped: usize,
     depth: usize,
@@ -454,6 +461,7 @@ impl<'a> Reader<'a> {
         }
 
         self.position += word.len();
+
         Some(word)
     }
 
@@ -472,6 +480,7 @@ impl<'a> Reader<'a> {
                 letters.next();
             } else if letter == mark {
                 self.position += index + mark.len_utf8();
+
                 return Ok(Some(&self.text[start + 1..start + index]));
             }
         }
@@ -522,6 +531,7 @@ impl<'a> Reader<'a> {
 
                 let Some(text) = this.statements(&["}"])? else {
                     this.position = start;
+
                     return Ok(filled);
                 };
 
@@ -544,6 +554,7 @@ impl<'a> Reader<'a> {
 
                 let is_end = |this: &mut Self, end: &&str| {
                     this.skip_space();
+
                     if *end == "}" { this.rest().starts_with('}') } else { this.peek_word() == *end }
                 };
 
@@ -577,14 +588,17 @@ impl<'a> Reader<'a> {
             } else {
                 self.skip_space();
                 let start = self.position;
+
                 self.condition(start)?
             };
+
             let is_taken = is_met && chosen.is_none() && !self.is_skipping();
             self.skipped += usize::from(!is_taken);
 
             let text = if self.take("}") {
                 let text = self.text_block()?;
                 self.expect("{")?;
+
                 text
             } else {
                 if !is_else && !self.take_word("then") {
@@ -592,6 +606,7 @@ impl<'a> Reader<'a> {
                 }
 
                 let ends = if is_else { &["endif"][..] } else { &["elsif", "else", "endif"] };
+
                 self.statements(ends)?.unwrap_or_default()
             };
 
@@ -623,6 +638,7 @@ impl<'a> Reader<'a> {
             let name = self.take_name().ok_or_else(|| self.error("a name was expected"))?;
             self.expect("=")?;
             self.declare(name, if is_global { Scope::Global } else { Scope::Local }, at)?;
+
             return Ok(Some(String::new()));
         }
 
@@ -631,6 +647,7 @@ impl<'a> Reader<'a> {
             if self.take("=") {
                 let value = self.assigned(self.is_list(&target))?;
                 self.assign(&target, value)?;
+
                 return Ok(Some(String::new()));
             }
 
@@ -683,6 +700,7 @@ impl<'a> Reader<'a> {
         }
 
         let has = |scope: &Scope| self.own(*scope).is_some_and(|variables| variables.contains_key(name));
+
         [Scope::Output, Scope::Global, Scope::Local].into_iter().find(has)
     }
 
@@ -702,9 +720,11 @@ impl<'a> Reader<'a> {
         self.skip_space();
         let at = self.position;
         let name = self.take_name().ok_or_else(|| self.error("a name was expected"))?;
+
         let chosen_by = if self.take("[") {
             let index = self.take_name().ok_or_else(|| self.error("a name was expected"))?;
             self.expect("]")?;
+
             Some(index)
         } else {
             None
@@ -715,6 +735,7 @@ impl<'a> Reader<'a> {
         }
 
         let unknown = || self.error_at(at, format!("there is no “{name}”"));
+
         let (view, index) = if let Some(chosen_by) = chosen_by {
             let view = self.given(name).or_else(|| self.given(name.strip_suffix('_')?)).ok_or_else(unknown)?;
             let index = self.given(chosen_by).ok_or_else(|| self.error_at(at, format!("there is no “{chosen_by}”")))?;
@@ -784,14 +805,17 @@ impl<'a> Reader<'a> {
     fn value_of(&self, reference: &Reference) -> Found<Expr> {
         let Some(view) = self.view(reference) else { return Ok(Expr::None) };
         let error = |problem: &str| self.error_at(reference.at, problem);
+
         // The filaments are numbered from one here.
         let extruder = match self.given("filament_map").and_then(|map| map.items.get(self.filament)) {
             Some(Item::Int(number @ 1..)) => *number as usize - 1,
             _ => self.filament,
         };
+
         // What filaments may replace has a value for each of them by now.
         let is_of_filament =
             definition(&format!("filament_{}", reference.name)).is_some_and(|own| own.overrides_printer());
+
         let usual = if is_of_filament { self.filament } else { extruder };
 
         let index = match reference.index {
@@ -802,6 +826,7 @@ impl<'a> Reader<'a> {
             None if view.items.len() == 1 => 0,
             None => usual,
         };
+
         let index = if index < view.items.len() { index } else { 0 };
         let item = view.items.get(index).ok_or_else(|| error("this list is empty"))?;
 
@@ -833,6 +858,7 @@ impl<'a> Reader<'a> {
 
         loop {
             let parent = of.and_then(|name| Some((name, self.given(name)?)));
+
             let (name, view) =
                 parent.ok_or_else(|| self.error_at(at, "it is not known what this is a percentage of"))?;
 
@@ -853,8 +879,10 @@ impl<'a> Reader<'a> {
     /// Zero stands for the usual width of all lines, and there for one that goes with the nozzle.
     fn line_width(&self, name: &str, at: usize) -> Found<f64> {
         let missing = |name: &str| self.error_at(at, format!("this needs “{name}”, which is not known"));
+
         let first =
             |name: &str| self.given(name).and_then(|view| view.items.first().cloned()).ok_or_else(|| missing(name));
+
         let nozzle = match self.given("nozzle_diameter").map(|view| view.items) {
             Some(nozzles) => match nozzles.get(self.filament).or(nozzles.first()) {
                 Some(Item::Number(nozzle)) => *nozzle as f32,
@@ -862,6 +890,7 @@ impl<'a> Reader<'a> {
             },
             None => return Err(missing("nozzle_diameter")),
         };
+
         let of_nozzle = |item: &Item| match item {
             Item::Percent(percent) => f64::from(nozzle) * percent / 100.0,
             Item::Number(number) => *number,
@@ -889,6 +918,7 @@ impl<'a> Reader<'a> {
         }
 
         let is_thin = matches!(name, "top_surface_line_width" | "support_line_width");
+
         Ok(if is_thin { nozzle } else { 1.125 * nozzle }.into())
     }
 
@@ -976,6 +1006,7 @@ impl<'a> Reader<'a> {
             Assigned::Repeated(count, value, _) => {
                 let one = self.variable(value, at)?;
                 let items = vec![one.value.items()[0].clone(); count];
+
                 Variable { is_list: true, value: items.into(), ..one }
             }
             Assigned::Copy(source) => self.copied(&source)?,
@@ -983,6 +1014,7 @@ impl<'a> Reader<'a> {
                 let is_text = list.iter().any(|(value, _)| matches!(value, Expr::Text(_) | Expr::Later(..)));
                 let is_bool = list.iter().any(|(value, _)| matches!(value, Expr::Bool(_)));
                 let is_number = list.iter().any(|(value, _)| matches!(value, Expr::Number(_)));
+
                 let kind = match list.is_empty() {
                     true => return Err(self.error_at(at, "an empty list does not say what it is a list of")),
                     _ if is_text => Kind::Text,
@@ -1031,6 +1063,7 @@ impl<'a> Reader<'a> {
             Kind::Percent => {
                 let number =
                     |item: &Item| if let Item::Percent(value) = item { Item::Number(*value) } else { Item::Nil };
+
                 (Kind::Float, view.items.iter().map(number).collect())
             }
             _ => return Err(error("a list of this kind cannot be copied")),
@@ -1069,6 +1102,7 @@ impl<'a> Reader<'a> {
         let (kind, is_list, count) = (view.kind, view.is_list, view.items.len());
 
         let is_later = |value: &Expr| matches!(value, Expr::Later(..));
+
         let is_known_later = match &value {
             Assigned::One(value, _) | Assigned::Repeated(_, value, _) => is_later(value),
             Assigned::List(list) => list.iter().any(|(value, _)| is_later(value)),
@@ -1096,6 +1130,7 @@ impl<'a> Reader<'a> {
             Assigned::List(list) if is_list || list.len() == 1 => self.items(kind, &list)?,
             Assigned::Repeated(times, value, at) if is_list => {
                 let item = self.items(kind, &[(value, at)])?.remove(0);
+
                 vec![item; times]
             }
             Assigned::Copy(source) if is_list => {
@@ -1150,6 +1185,7 @@ impl<'a> Reader<'a> {
                 Expr::Later(..) => return Err(this.error_at(at, TOO_EARLY)),
                 _ => return Err(this.error_at(at, "this is neither true nor false")),
             };
+
             let yes = this.branch(is_met)?;
             this.expect(":")?;
             let no = this.branch(!is_met)?;
@@ -1376,6 +1412,7 @@ impl<'a> Reader<'a> {
         if self.take("(") {
             let value = self.required_expression()?;
             self.expect(")")?;
+
             return Ok(Some(value));
         }
 
@@ -1425,10 +1462,12 @@ impl<'a> Reader<'a> {
             Expr::Number(number)
         } else {
             let whole = self.rest()[..digits].parse().map_err(|_| self.error("this number is too large"))?;
+
             Expr::Int(whole)
         };
 
         self.position += length;
+
         Ok(Some(if self.is_skipping() { Expr::None } else { value }))
     }
 
@@ -1487,12 +1526,14 @@ impl<'a> Reader<'a> {
                 self.expect("(")?;
                 let reference = self.required_reference()?;
                 self.expect(")")?;
+
                 self.asked(name, &reference)?
             }
             "one_of" => {
                 self.expect("(")?;
                 let value = self.one_of()?;
                 self.expect(")")?;
+
                 value
             }
             "regex_replace" => {
@@ -1517,6 +1558,7 @@ impl<'a> Reader<'a> {
                 self.expect("(")?;
                 let value = self.interpolated()?;
                 self.expect(")")?;
+
                 value
             }
             _ => return Ok(None),
@@ -1537,6 +1579,7 @@ impl<'a> Reader<'a> {
         let whole = match name {
             "filament_change" => {
                 self.filament = values[0].integer().ok_or(wrong)?.max(0) as usize;
+
                 return Ok(Expr::None);
             }
             "int" => Some(first),
@@ -1553,7 +1596,9 @@ impl<'a> Reader<'a> {
         if name.ends_with("digits") {
             let count =
                 |value: &Expr| if let Expr::Int(count) = value { Some((*count).clamp(0, 64) as usize) } else { None };
+
             let width = count(&values[1]).ok_or_else(|| wrong.clone())?;
+
             let (number, decimals) = match values.get(2) {
                 Some(decimals) => (first, count(decimals).ok_or(wrong)?),
                 None => (first.round(), 0),
@@ -1568,6 +1613,7 @@ impl<'a> Reader<'a> {
 
         let second = values[1].number().ok_or(wrong)?;
         let is_whole = matches!(values, [Expr::Int(_), Expr::Int(_)]);
+
         let value = match name {
             "min" => first.min(second),
             "max" => first.max(second),
@@ -1575,6 +1621,7 @@ impl<'a> Reader<'a> {
             _ => {
                 let Some(memory) = &mut self.memory else { return Err(self.error_at(at, "chance has no place here")) };
                 let share = memory.random();
+
                 if is_whole {
                     first + (share * (second - first + 1.0)).floor()
                 } else {
@@ -1692,6 +1739,7 @@ impl<'a> Reader<'a> {
                     0.5 * (y0 + y1)
                 } else {
                     let share = (x - x0) / (x1 - x0);
+
                     (1.0 - share) * y0 + share * y1
                 }));
             }
@@ -1734,6 +1782,7 @@ mod tests {
             ("filament_notes", "testnotes"),
             ("enable_pressure_advance", "1"),
         ]));
+
         placeholders.set("foo", 0);
         placeholders.set("bar", 2);
         placeholders.set("num_extruders", 4);
@@ -1812,6 +1861,7 @@ mod tests {
             ("{small_perimeter_speed[bar]}", "30"),
             ("{retraction_length[99]}", "0.8"),
         ]);
+
         assert!(try_to_fill(&placeholders(), "{scarf_joint_speed}").is_err());
     }
 
@@ -1941,10 +1991,12 @@ mod tests {
             ("[nothing]", 1, 2),
         ] {
             let error = try_to_fill(&placeholders(), template).unwrap_err();
+
             assert_eq!((error.line, error.column), (line, column), "{template}: {error}");
         }
 
         let deep = format!("{{{}1{}}}", "(".repeat(100_000), ")".repeat(100_000));
+
         assert!(try_to_fill(&placeholders(), &deep).is_err());
         assert!(try_to_fill(&placeholders(), &format!("{{{}1}}", "-".repeat(100_000))).is_err());
     }
@@ -2023,6 +2075,7 @@ mod tests {
             ("outer_wall_speed", "60,70,80,90"),
             ("small_perimeter_speed", "50%,80%,0,50%"),
         ]));
+
         placeholders.set("foo", 0);
         placeholders.set("bar", 1);
         placeholders.set("baz", 3);
@@ -2048,6 +2101,7 @@ mod tests {
     fn a_list_without_a_number_is_about_the_filament_or_its_nozzle() {
         let fill = |map: &str, template: &str, filament: usize| {
             let settings = settings(&[("z_hop", "0.4,3"), ("nozzle_diameter", "0.4,0.6"), ("filament_map", map)]);
+
             Placeholders::new(settings).fill(template, filament, &BTreeMap::new(), &mut Memory::default()).unwrap()
         };
 
@@ -2134,11 +2188,13 @@ mod tests {
             r#"{global g = "W" + total_weight}{if g == "W1"}one{endif}"#,
         ] {
             let error = try_to_fill(&with_later(), template).unwrap_err();
+
             assert!(error.to_string().contains(TOO_EARLY), "{template}: {error}");
         }
 
         // Another mistake is still that.
         let error = try_to_fill(&with_later(), r#"{global v = (1, 2)}{global v = "W" + total_weight}"#).unwrap_err();
+
         assert!(!error.to_string().contains(TOO_EARLY), "{error}");
     }
 
@@ -2152,6 +2208,7 @@ mod tests {
         ));
 
         let other = "printer_notes=~/.*PRINTER_VEwerfNDOR_PRUSA3D.*/ or printer_notes=~/.*PRINTertER_MODEL_MK2.*/ or ";
+
         assert!(is_true(&format!("{other}(nozzle_diameter[0]==0.6 and num_extruders>1)")));
         assert!(!is_true(&format!("{other}(nozzle_diameter[0]==0.3 and num_extruders>1)")));
     }

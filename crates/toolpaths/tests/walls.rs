@@ -60,9 +60,11 @@ fn width(polygon: &Polygon) -> i64 {
 #[test]
 fn a_block_has_its_walls_inside_each_other() {
     let layers = walls_of(&[vec![block(0, 0, 20, 20)]], &usual());
+
     let [island] = &layers[0].islands[..] else {
         panic!("one island");
     };
+
     let line = usual().flows.outer;
 
     assert_eq!(depths(island), [1, 0]);
@@ -71,11 +73,13 @@ fn a_block_has_its_walls_inside_each_other() {
 
     // The outer edge of the outer line is the edge of the block. A precise outer wall only touches the next.
     let half_width = (f64::from(line.width()) / 2.0 * MM as f64) as i64;
+
     assert!((width(&island[1].polygon()) - (20 * MM - 2 * half_width)).abs() <= 2);
     assert!((width(&island[0].polygon()) - (20 * MM - 6 * half_width)).abs() <= 4);
 
     for wall in island {
         let points = &wall.paths[0].points;
+
         assert_eq!(points.first(), points.last());
         assert!(wall.polygon().is_counter_clockwise());
     }
@@ -94,6 +98,7 @@ fn holes_have_walls_that_run_the_other_way() {
 
         for wall in island {
             let is_left = wall.polygon().is_counter_clockwise();
+
             assert_eq!(is_left, is_outline_left == (wall.kind != LoopKind::Hole));
         }
     }
@@ -102,6 +107,7 @@ fn holes_have_walls_that_run_the_other_way() {
 #[test]
 fn walls_are_printed_in_the_order_asked_for() {
     let layers = vec![vec![block(0, 0, 20, 20)]; 2];
+
     let order = |sequence, layer: usize| {
         depths(&walls_of(&layers, &WallParams { sequence, walls: 4, ..usual() })[layer].islands[0])
     };
@@ -114,15 +120,18 @@ fn walls_are_printed_in_the_order_asked_for() {
 
     let beside_brim = WallParams { starts_outside_on_first_layer: true, ..usual() };
     let layers = walls_of(&layers, &beside_brim);
+
     assert_eq!([depths(&layers[0].islands[0]), depths(&layers[1].islands[0])], [[0, 1], [1, 0]]);
 }
 
 #[test]
 fn a_wall_beyond_the_layer_below_is_an_overhang() {
     let layers = [vec![block(0, 0, 20, 20)], vec![block(0, 0, 25, 20)]];
+
     let over = |params: &WallParams, layer: usize| {
         let layers = walls_of(&layers, params);
         let paths = layers[layer].islands[0].iter().flat_map(|wall| &wall.paths);
+
         paths.filter(|path| path.kind == WallKind::Overhang).cloned().collect::<Vec<_>>()
     };
 
@@ -130,6 +139,7 @@ fn a_wall_beyond_the_layer_below_is_an_overhang() {
     assert!(over(&WallParams { finds_overhangs: false, ..usual() }, 1).is_empty());
 
     let over = over(&usual(), 1);
+
     assert_eq!(over.len(), 2);
 
     for path in over {
@@ -153,11 +163,13 @@ fn what_is_too_thin_to_print_holds_nothing() {
     let rectangle = |[left, front, right, back]: [f64; 4]| {
         let corners = [(left, front), (right, front), (right, back), (left, back)];
         let points = corners.map(|(x, y): (f64, f64)| Point::new((x * 1e6) as i64, (y * 1e6) as i64));
+
         Region::new(Polygon::new(points.to_vec()), Vec::new())
     };
 
     for variable_width in [None, Some(VariableWidth::default())] {
         let params = WallParams { variable_width, ..usual() };
+
         let overhang = |rib: f64| -> f64 {
             let mut below = vec![rectangle([0.0, 0.0, 10.0, 20.0])];
             // Below the middle of the outer wall.
@@ -166,8 +178,10 @@ fn what_is_too_thin_to_print_holds_nothing() {
             let walls = walls_of(&layers, &params);
             let paths = walls[2].islands.iter().flatten().flat_map(|wall| &wall.paths);
             let hanging = paths.filter(|path| path.kind == WallKind::Overhang);
+
             hanging.map(|path| path_length(&path.points) / 1e6).sum()
         };
+
         let (nothing, sliver, rib) = (overhang(0.0), overhang(0.08), overhang(0.3));
 
         assert!(nothing > 30.0, "{nothing}");
@@ -180,11 +194,14 @@ fn what_is_too_thin_to_print_holds_nothing() {
 fn overhangs_turn_the_walls_of_every_other_layer() {
     let wide = block(0, 0, 25, 20);
     let layers = [vec![block(0, 0, 20, 20)], vec![wide.clone()], vec![block(0, 0, 30, 20)], vec![wide]];
+
     let is_left = |is_only_inside| {
         let reversal = OverhangReversal { threshold: Length::Percent(50.0), is_only_inside };
         let layers = walls_of(&layers, &WallParams { overhang_reversal: Some(reversal), ..usual() });
+
         let of_layer =
             |layer: &LayerWalls| [0, 1].map(|index| layer.islands[0][index].polygon().is_counter_clockwise());
+
         layers.iter().map(of_layer).collect::<Vec<_>>()
     };
 
@@ -197,6 +214,7 @@ fn overhangs_turn_the_walls_of_every_other_layer() {
 fn a_narrow_part_gets_one_narrower_wall() {
     let rib = Region::new(rectangle(0, 0, 5 * MM, 7 * MM / 10), Vec::new());
     let layers = walls_of(&[vec![rib]], &usual());
+
     let [wall] = &layers[0].islands[0][..] else {
         panic!("one wall");
     };
@@ -214,6 +232,7 @@ fn what_is_too_narrow_for_a_wall_is_a_gap() {
     let [gap] = &gaps(true)[..] else {
         panic!("one gap");
     };
+
     assert!(gap.outline.points.iter().all(|point| (400_000..700_000).contains(&point.y)));
     assert!(gaps(false).is_empty());
 }
@@ -227,6 +246,7 @@ fn one_wall_is_enough_around_a_top() {
 
     let inner = |layer: usize| {
         let mut inner = layers[layer].islands[0].iter().filter(|wall| wall.depth == 1);
+
         inner.next().map(|wall| width(&wall.polygon()))
     };
 
@@ -235,6 +255,7 @@ fn one_wall_is_enough_around_a_top() {
 
     let first = [vec![block(0, 0, 20, 20)], vec![block(0, 0, 20, 20)]];
     let layers = walls_of(&first, &WallParams { has_one_wall_on_first_layer: true, ..usual() });
+
     assert_eq!([layers[0].islands[0].len(), layers[1].islands[0].len()], [1, 2]);
 }
 
@@ -252,10 +273,13 @@ fn a_vase_has_one_outline_above_its_bottom() {
     // Two blocks joined by a neck too thin for a wall come apart.
     let points =
         [(0, 0), (10, 0), (10, 5), (20, 5), (20, 0), (32, 0), (32, 12), (20, 12), (20, 6), (10, 6), (10, 10), (0, 10)];
+
     let neck = |(x, y): (i64, i64)| {
         let y = if y == 6 && (10..=20).contains(&x) { 5 * MM + MM / 5 } else { y * MM };
+
         Point::new(x * MM, y)
     };
+
     let dumbbell = Region::new(Polygon::new(points.map(neck).to_vec()), Vec::new());
 
     let params = WallParams { walls: 1, vase_bottom_layers: Some(1), ..usual() };
@@ -297,11 +321,13 @@ fn settings_that_make_no_sense_are_errors() {
     }
 
     let one_wall_on_top = Some(Length::Millimetres(-1.0));
+
     assert_eq!(error(WallParams { one_wall_on_top, ..usual() }), ToolpathError::OutOfRange);
 
     // Lines this thin would give walls without end.
     let mut params = usual();
     params.flows.inner = Flow::new(1e-5, 1e-6).unwrap();
+
     assert_eq!(error(params), ToolpathError::LineTooNarrow);
 }
 
@@ -318,8 +344,10 @@ fn lines_get_wider_to_fill_what_is_too_narrow_for_another() {
     for width in [700_000, 900_000, 1_000_000, 1_200_000] {
         let rib = Region::new(rectangle(0, 0, 20 * MM, width), Vec::new());
         let area = rib.area() / (MM * MM) as f64;
+
         let [classic, fitted] = [usual(), variable()].map(|params| {
             let layers = walls_of(&[vec![rib.clone()]], &params);
+
             covered(&layers[0].islands[0]) / area
         });
 
@@ -331,12 +359,15 @@ fn lines_get_wider_to_fill_what_is_too_narrow_for_another() {
 #[test]
 fn a_part_as_thin_as_a_line_is_one_open_line() {
     let rib = Region::new(rectangle(0, 0, 20 * MM, 350_000), Vec::new());
+
     assert!(walls_of(&[vec![rib.clone()]], &usual())[0].islands.iter().all(Vec::is_empty));
 
     let layers = walls_of(&[vec![rib]], &variable());
+
     let [wall] = &layers[0].islands[0][..] else {
         panic!("one line");
     };
+
     let length: f64 = wall.paths.iter().map(|path| path_length(&path.points)).sum();
 
     assert_eq!(wall.kind, LoopKind::Open);
@@ -352,6 +383,7 @@ fn a_wedge_has_lines_that_change_width() {
     let widths = || paths().map(|path| path.flow.width());
 
     let (least, most) = (widths().fold(f32::MAX, f32::min), widths().fold(0.0, f32::max));
+
     assert!(most - least > 0.1, "{least} to {most}");
 }
 
@@ -363,6 +395,7 @@ fn refuses_widths_that_no_lines_fit() {
         VariableWidth { spread: 0, ..VariableWidth::default() },
     ] {
         let params = WallParams { variable_width: Some(broken), ..variable() };
+
         assert_eq!(make_walls(&[], &params, &|| false), Err(ToolpathError::OutOfRange));
     }
 }

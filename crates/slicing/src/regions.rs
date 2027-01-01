@@ -12,10 +12,13 @@ use crate::{MAX_COORDINATE, SliceError, SliceParams, SlicingMode, map_layers, sl
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RegionParams {
     pub slice: SliceParams,
+
     /// Closes gaps narrower than twice this.
     pub closing_radius: f32,
+
     /// Grows every region by this, or shrinks it when negative.
     pub extra_offset: f32,
+
     /// Leaves out points that move the contours by no more than this; 0 for none.
     pub resolution: f64,
 }
@@ -45,11 +48,13 @@ pub fn slice_regions(
         SlicingMode::PositiveLargestContour => SlicingMode::Positive,
         mode => mode,
     };
+
     let contour_params = SliceParams {
         mode: with_holes_closed(params.slice.mode),
         mode_below: with_holes_closed(params.slice.mode_below),
         ..params.slice
     };
+
     let layers = slice_mesh(mesh, heights, &contour_params, is_cancelled)?;
 
     map_layers(layers, |layer, contours| {
@@ -67,6 +72,7 @@ fn make_regions(contours: &[Polygon], params: &RegionParams, mode: SlicingMode) 
         SlicingMode::PositiveLargestContour => FillRule::Positive,
         SlicingMode::Regular | SlicingMode::Positive => FillRule::NonZero,
     };
+
     let (outwards, inwards) = offsets(params);
     let corner = Corner::default();
 

@@ -14,14 +14,17 @@ std::vector<float> fit_in_order(const float (*places)[2], const std::vector<floa
                                 const std::vector<float> &weights, size_t segments)
 {
     std::vector<Slic3r::Vec2f> observations;
+
     for (size_t i = 0; i < heights.size(); ++ i)
         observations.emplace_back(places[i][0], places[i][1]);
 
     auto               curve = Slic3r::Geometry::fit_cubic_bspline(observations, heights, weights, segments);
     std::vector<float> result;
+
     for (Eigen::Index column = 0; column < curve.coefficients.cols(); ++ column) {
         result.push_back(curve.coefficients(0, column));
         result.push_back(curve.coefficients(1, column));
     }
+
     return result;
 }

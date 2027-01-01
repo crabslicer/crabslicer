@@ -32,6 +32,7 @@ pub struct Gcode {
     /// Heats up, gets the printer ready, and says which units are used.
     pub start: String,
     pub layers: Vec<String>,
+
     /// Pulls the filament back, stops the fans, and leaves the printer as [`CustomGcode::end`] says.
     pub end: String,
 }
@@ -43,12 +44,15 @@ pub struct CustomGcode {
     /// does.
     pub start: String,
     pub filament_start: String,
+
     /// For each layer, before the head goes up to it. Layers that are not in a list have none.
     pub before_layer: Vec<String>,
+
     /// For each layer, once the head is there: to take a picture, and then all else.
     pub timelapse: Vec<String>,
     pub after_layer: Vec<String>,
     pub filament_end: String,
+
     /// After the last layer, such as `M104 S0` to turn off the heater.
     pub end: String,
 }
@@ -59,6 +63,7 @@ pub struct Solid<'a> {
     /// The solid regions of each layer, from the lowest up.
     pub layers: &'a [Vec<Region>],
     pub heights: &'a LayerHeights,
+
     /// Where the origin of each copy is, counted from [`GcodeParams::position`].
     pub copies: &'a [Point],
 }
@@ -71,6 +76,7 @@ impl Solid<'_> {
         self.copies.iter().flat_map(move |copy| {
             let (x, y) = (position.x + copy.x, position.y + copy.y);
             let points = layers.iter().flatten().flat_map(|region| &region.outline.points);
+
             points.map(move |point| Point::new(point.x + x, point.y + y))
         })
     }
@@ -124,6 +130,7 @@ pub fn make_gcode(
 
     let objects: Vec<Ready> =
         objects.iter().map(|object| Ready::new(object, print, params, is_cancelled)).collect::<Result<_, _>>()?;
+
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
     let tops = layer_tops(&solids);
     let count = tops.len();
@@ -202,6 +209,7 @@ impl<'a> Ready<'a> {
 
         let layer = |layer: usize| Ok(Layer::new(&walls[layer], &infill[layer], print.scale, params.resolution));
         let layers = for_each_layer(count, layer)?;
+
         let input: Vec<LayerInput> = (0..count)
             .map(|layer| LayerInput {
                 islands: &layers[layer].islands,
@@ -209,12 +217,14 @@ impl<'a> Ready<'a> {
                 middle: solid.heights.middle(layer),
                 height: {
                     let [bottom, top] = solid.heights.range(layer);
+
                     top - bottom
                 },
                 width: print.outer_wall_width(layer) as f32,
                 nozzle_diameter: print.nozzle_diameter,
             })
             .collect();
+
         let seams = Seams::new(&input, print.scale, is_cancelled)?;
 
         Ok(Self { solid, layers, seams })
@@ -230,6 +240,7 @@ impl<'a> Ready<'a> {
 /// A copy of an object, and which of its islands are printed before the head goes on to the next copy.
 struct Visit {
     copy: usize,
+
     /// Without any, it is all of them.
     islands: Vec<usize>,
 }
@@ -316,17 +327,23 @@ fn center_of_mass(points: &[Point]) -> Point {
 impl Layer {
     fn new(walls: &LayerWalls, infill: &[Infill], scale: Scale, tolerance: f64) -> Self {
         let tolerance = scale.scaled(tolerance);
+
         let simplified = |mut line: Line| {
             line.points = simplify_path(&line.points, tolerance);
+
             line
         };
+
         let islands = walls.islands.iter().map(|island| {
             let simplified = |mut ring: Loop| {
                 ring.lines = ring.lines.into_iter().map(simplified).collect();
+
                 ring
             };
+
             island.iter().map(|wall| simplified(Loop::new(wall))).collect()
         });
+
         let fills = infill.iter().map(|fill| Fill {
             lines: fill
                 .paths
@@ -347,11 +364,14 @@ struct Printer<'a> {
     scale: Scale,
     writer: Writer,
     cooler: Cooler,
+
     /// Where zero is on the bed.
     origin: Point,
+
     /// The end of the line printed or travelled last.
     last: Option<Point>,
     layer: usize,
+
     /// How high the nozzle is while it prints this layer, in millimetres.
     height: f64,
     is_height_new: bool,
@@ -359,14 +379,19 @@ struct Printer<'a> {
     width: f32,
     line_height: f32,
     last_top: f32,
+
     /// After the last layer, when no cooling takes the markers out.
     is_done: bool,
+
     /// The line that was printed last, from its end back.
     wipe: Vec<Point>,
+
     /// Of the filament's cross-section, in mm².
     filament_area: f64,
+
     /// The outlines of the layer below, for each object that needs them in this layer.
     below: Vec<Option<(usize, OutlineTree)>>,
+
     /// In which layer the fan was last told that something hangs over nothing, or over sparse lines, if it still does.
     overhang_fan: Option<usize>,
     internal_bridge_fan: Option<usize>,
@@ -505,6 +530,7 @@ impl<'a> Printer<'a> {
         self.print_skirt(skirt, skirt_width, top - bottom)?;
 
         let position = self.params.position;
+
         let here: Vec<_> = objects
             .iter()
             .enumerate()
@@ -801,6 +827,7 @@ impl<'a> Printer<'a> {
         // Bridges and overhangs are cooled all along.
         let may_hang_over = matches!(line.role, Role::InnerWall | Role::OuterWall | Role::InternalBridge);
         let below = below.filter(|_| may_hang_over);
+
         let steps =
             below.map_or_else(Vec::new, |below| cut_at_overhangs(line, below, self.params, speed, volume, self.scale));
 
@@ -812,6 +839,7 @@ impl<'a> Printer<'a> {
             let is_over_nothing = matches!(line.role, Role::Bridge | Role::OverhangWall)
                 || self.params.cooling.overhang_overlap.is_none() && line.role == Role::OuterWall
                 || steps.first().is_some_and(|step| step.needs_fan);
+
             self.mark_fans(line.role, is_over_nothing);
 
             let mm = self.scale.mm_per_unit();
@@ -837,6 +865,7 @@ impl<'a> Printer<'a> {
 
         let as_written =
             |printer: &Self, point: Point| printer.on_bed(point).map(|value| printer.writer.as_written(value));
+
         let mut here = as_written(self, steps[0].point);
 
         for pair in steps.windows(2) {
@@ -919,6 +948,7 @@ impl<'a> Printer<'a> {
         ] {
             let marker = if is_needed && *fan != Some(self.layer) {
                 *fan = Some(self.layer);
+
                 start
             } else if !is_needed && fan.take().is_some() {
                 end
@@ -1135,24 +1165,29 @@ fn is_empty((walls, fills): &Island) -> bool {
 /// Which walls and infill are inside which region. What is in none comes last.
 fn sort_into_islands<'a>(layer: &'a Layer, regions: &[Region]) -> Vec<Island<'a>> {
     let mut islands: Vec<Island> = (0..=regions.len()).map(|_| (Vec::new(), Vec::new())).collect();
+
     let bounds: Vec<Bounds> =
         regions.iter().map(|region| Bounds::of(region.outline.points.iter().copied()).unwrap_or_default()).collect();
 
     // The smallest first, since a small one may be in a hole of a large one.
     let size = |index: usize| {
         let Bounds { min, max } = bounds[index];
+
         (max.x - min.x) as f64 * (max.y - min.y) as f64
     };
+
     let mut order: Vec<usize> = (0..regions.len()).collect();
     order.sort_by(|&a, &b| size(a).total_cmp(&size(b)));
 
     let island_of = |point: Point| {
         let is_inside = |&&index: &&usize| {
             let Bounds { min, max } = bounds[index];
+
             (min.x..max.x).contains(&point.x)
                 && (min.y..max.y).contains(&point.y)
                 && regions[index].outline.contains(point)
         };
+
         order.iter().find(is_inside).copied().unwrap_or(regions.len())
     };
 
@@ -1184,8 +1219,10 @@ fn whole_lines(text: &str) -> String {
 fn sets_temperature(text: &str, codes: [u32; 2], may_be_g10: bool) -> bool {
     text.split(['\n', '\r']).any(|line| {
         let line = line.trim_start_matches([' ', '\t']);
+
         let number = |text: &str| {
             let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+
             text[..digits].parse::<u32>().ok()
         };
 

@@ -55,7 +55,9 @@ fn chain_segments(segments: &[Segment], is_flat: &[bool], loops: &mut Vec<Polygo
     let sorted_by = |key: fn(&Segment) -> Option<i32>| {
         let mut entries: Vec<(i32, usize)> =
             segments.iter().enumerate().filter_map(|(index, segment)| Some((key(segment)?, index))).collect();
+
         entries.sort_by_key(|&(id, _)| id);
+
         entries
     };
 
@@ -156,6 +158,7 @@ fn chain_exact(open: &mut [OpenPath], loops: &mut Vec<Polygon>, allow_reversed: 
             // 1. Find a path that starts where this one ends.
             let id = end_id(open, end);
             let first = by_id.partition_point(|&other| end_id(open, other) < id);
+
             let next = by_id[first..]
                 .iter()
                 .copied()

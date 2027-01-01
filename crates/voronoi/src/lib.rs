@@ -35,6 +35,7 @@ pub struct Cell {
     /// The number of a segment. A point where several meet has the cell of one of them.
     pub segment: usize,
     pub source: Source,
+
     /// One of the edges round it.
     pub edge: usize,
 }
@@ -49,6 +50,7 @@ impl Cell {
 pub struct Vertex {
     pub x: f64,
     pub y: f64,
+
     /// One of the edges that start here.
     pub edge: usize,
 }
@@ -57,14 +59,18 @@ pub struct Vertex {
 #[derive(Clone, Copy, Debug)]
 pub struct Edge {
     pub cell: usize,
+
     /// Where it starts, or [`NONE`] if it comes from infinitely far.
     pub start: usize,
+
     /// The other side.
     pub twin: usize,
     pub next: usize,
     pub previous: usize,
+
     /// Else it is part of a parabola.
     pub is_straight: bool,
+
     /// Else it is between a segment and its own end.
     pub is_primary: bool,
 }
@@ -108,6 +114,7 @@ impl Diagram {
         let is_primary = !is_mixed || !(if a.is_segment() { has_end(a, b) } else { has_end(b, a) });
 
         let first = self.edges.len();
+
         let edge = |site: &Site, twin| Edge {
             cell: site.order as usize,
             start: NONE,
@@ -117,6 +124,7 @@ impl Diagram {
             is_straight: !is_primary || !is_mixed,
             is_primary,
         };
+
         self.edges.extend([edge(a, first + 1), edge(b, first)]);
 
         (first, first + 1)
@@ -127,7 +135,9 @@ impl Diagram {
         if self.cells.is_empty() {
             self.add_cell(a);
         }
+
         self.add_cell(b);
+
         self.add_edges(a, b)
     }
 
@@ -176,6 +186,7 @@ impl Diagram {
                     self.edges[previous].next = first;
                     self.edges[next].previous = second;
                 }
+
                 if self.edges[second].previous != NONE {
                     let (next, previous) = (self.edges[first].next, self.edges[second].previous);
                     self.edges[next].previous = first;
@@ -315,6 +326,7 @@ fn sites(segments: impl IntoIterator<Item = (Spot, Spot)>) -> Vec<Site> {
     for (segment, (start, end)) in segments.into_iter().enumerate() {
         let site =
             |start, end, source, is_swapped| Site { start, end, order: 0, segment: segment as u32, source, is_swapped };
+
         sites.push(site(start, start, Source::Start, false));
         sites.push(site(end, end, Source::End, false));
         sites.push(site(start.min(end), start.max(end), Source::Segment, false));
@@ -329,6 +341,7 @@ fn sites(segments: impl IntoIterator<Item = (Spot, Spot)>) -> Vec<Site> {
             Ordering::Equal
         }
     });
+
     sites.dedup_by(|a, b| a.start == b.start && a.end == b.end);
 
     for (order, site) in sites.iter_mut().enumerate() {
@@ -341,8 +354,10 @@ fn sites(segments: impl IntoIterator<Item = (Spot, Spot)>) -> Vec<Site> {
 /// What the beach line knows of the place between two arcs.
 struct Place {
     border: Border,
+
     /// The edge that it draws. The place between the two sides of a segment draws none.
     edge: usize,
+
     /// The circle at which the arc above ends, in `Sweep::circles`.
     circle: usize,
 }
@@ -367,6 +382,7 @@ struct Sweep {
     next_site: usize,
     circles: Vec<CircleEvent>,
     circle_queue: Queue<CircleKey, Before<CircleKey>>,
+
     /// The far ends of segments, and the places between their two sides.
     ends: Queue<(Spot, usize), Before<(Spot, usize)>>,
     beach: Tree<Place>,
@@ -424,6 +440,7 @@ impl Sweep {
         if self.sites.len() == 1 {
             self.diagram.add_cell(&first);
             self.next_site = 1;
+
             return;
         }
 
@@ -433,6 +450,7 @@ impl Sweep {
         if count == 1 {
             self.add_arc(first, first, self.sites[1], END);
             self.next_site = 2;
+
             return;
         }
 

@@ -50,6 +50,7 @@ pub enum Role {
 pub enum ClipError {
     /// The sweep met polygons it could not resolve.
     Failed,
+
     /// A coordinate is beyond ±2^61.
     OutOfRange,
 }
@@ -71,8 +72,10 @@ impl std::error::Error for ClipError {}
 #[derive(Clone, Debug, Default)]
 pub struct Tree<P = Point> {
     pub nodes: Vec<Node<P>>,
+
     /// The outermost rings, as numbers into `nodes`.
     pub roots: Vec<usize>,
+
     /// What is left of open paths, which lie in nothing.
     pub open: Vec<Vec<P>>,
 }
@@ -137,6 +140,7 @@ impl Mark for i64 {
         };
 
         crossings.push((first, second));
+
         -(crossings.len() as i64)
     }
 }
@@ -164,6 +168,7 @@ impl Mark for Width {
                 .iter()
                 .fold(0.0, |sum, square| sum + square)
         };
+
         let share = (squared_distance(point) / squared_distance(end)).sqrt();
 
         Self(start.mark.0 + ((end.mark.0 - start.mark.0) as f64 * share) as i64)
@@ -245,23 +250,30 @@ enum Joined {
 struct Edge<M> {
     bottom: Spot<M>,
     top: Spot<M>,
+
     /// Where it crosses the sweep line.
     x: i64,
+
     /// Change of x for each y. A horizontal edge has the smallest number when it heads right, else the largest.
     slope: f64,
+
     /// 1 or -1, by whether it runs upwards in the input.
     direction: i32,
     wind: i32,
+
     /// The winding count of the other role's polygons.
     other_wind: i32,
+
     /// The output ring this edge bounds.
     ring: Id,
     prev: Id,
     next: Id,
     sorted_prev: Id,
     sorted_next: Id,
+
     /// Where the next run of sorted edges starts.
     jump: Id,
+
     /// The input point at its top.
     vertex: Id,
     minimum: Id,
@@ -317,6 +329,7 @@ struct OutPoint<M> {
     next: Id,
     prev: Id,
     ring: Id,
+
     /// Whether a horizontal run starts here.
     starts_run: bool,
 }
@@ -328,8 +341,10 @@ struct Ring<M> {
     back: Id,
     points: Id,
     node: Option<usize>,
+
     /// Rings that were once one with this.
     splits: Option<Vec<Id>>,
+
     /// The ring whose owner was last looked for among the splits, so that none is visited twice.
     searched_for: Id,
     bounds: Rectangle,
@@ -358,8 +373,10 @@ pub struct Sweep<M> {
     edges: Arena<Edge<M>>,
     points: Arena<OutPoint<M>>,
     rings: Arena<Ring<M>>,
+
     /// The leftmost active edge.
     first: Id,
+
     /// The first sorted edge, or the first horizontal one that waits.
     first_sorted: Id,
     next_minimum: Id,
@@ -471,6 +488,7 @@ impl<M: Mark> Sweep<M> {
     pub fn add_marked(&mut self, points: &[Point], mark: impl Fn(usize) -> M, role: Role, is_closed: bool) {
         if !is_in_range(points) {
             self.error = Some(ClipError::OutOfRange);
+
             return;
         }
 
@@ -486,6 +504,7 @@ impl<M: Mark> Sweep<M> {
             }
 
             let id = self.vertices.0.len() as Id;
+
             self.vertices.push(Vertex {
                 point,
                 next: id + 1,
@@ -501,6 +520,7 @@ impl<M: Mark> Sweep<M> {
 
         if count < 2 || count == 2 && is_closed {
             self.vertices.0.truncate(first as usize);
+
             return;
         }
 
@@ -644,6 +664,7 @@ impl<M: Mark> Sweep<M> {
             Some(error) => Err(error),
             None => {
                 self.join_runs();
+
                 Ok(())
             }
         }
@@ -668,6 +689,7 @@ impl<M: Mark> Sweep<M> {
     fn next_vertex(&self, edge: Id) -> Id {
         let edge = &self.edges[edge];
         let vertex = &self.vertices[edge.vertex];
+
         if edge.direction > 0 { vertex.next } else { vertex.prev }
     }
 
@@ -680,6 +702,7 @@ impl<M: Mark> Sweep<M> {
         let edge = &self.edges[edge];
         let vertex = &self.vertices[edge.vertex];
         let vertex = if edge.direction > 0 { self.vertices[vertex.prev].prev } else { self.vertices[vertex.next].next };
+
         self.vertices[vertex].point
     }
 
@@ -796,6 +819,7 @@ impl<M: Mark> Sweep<M> {
             }
 
             other_wind = neighbour.other_wind;
+
             neighbour.next
         };
 
@@ -894,6 +918,7 @@ impl<M: Mark> Sweep<M> {
             }
 
             self.first = id;
+
             return;
         }
 
@@ -954,6 +979,7 @@ impl<M: Mark> Sweep<M> {
             is_left: false,
             joined: Joined::No,
         };
+
         edge.set_slope();
 
         self.edges.push(edge)
@@ -997,9 +1023,11 @@ impl<M: Mark> Sweep<M> {
 
             let contributes = if self.edges[left].is_open {
                 self.count_open(left);
+
                 self.contributes_open(left)
             } else {
                 self.count_closed(left);
+
                 self.contributes_closed(left)
             };
 
@@ -1252,6 +1280,7 @@ impl<M: Mark> Sweep<M> {
 
         let is_left_front = if self.edges[left].is_open {
             self.rings[ring].is_open = true;
+
             self.edges[left].direction > 0
         } else {
             let before = self.bounding_before(left);
@@ -1275,6 +1304,7 @@ impl<M: Mark> Sweep<M> {
 
         let point = self.new_point(point, ring);
         self.rings[ring].points = point;
+
         point
     }
 
@@ -1292,6 +1322,7 @@ impl<M: Mark> Sweep<M> {
 
         let point = self.new_point(point, ring);
         self.rings[ring].points = point;
+
         point
     }
 
@@ -1310,6 +1341,7 @@ impl<M: Mark> Sweep<M> {
                 self.swap_sides(self.edges[right].ring);
             } else {
                 self.fail();
+
                 return None;
             }
         }
@@ -1428,6 +1460,7 @@ impl<M: Mark> Sweep<M> {
         if ring == other {
             let ring = &mut self.rings[ring];
             std::mem::swap(&mut ring.front, &mut ring.back);
+
             return;
         }
 
@@ -1489,6 +1522,7 @@ impl<M: Mark> Sweep<M> {
         let result = if self.edges[open].bounds_result() {
             let result = self.add_point(open, point);
             self.leave_ring(open);
+
             result
         } else {
             let start = self.vertices[self.minima[self.edges[open].minimum].vertex];
@@ -1568,6 +1602,7 @@ impl<M: Mark> Sweep<M> {
             FillRule::Negative => -wind,
             _ => wind.abs(),
         };
+
         let (wind, other_wind) = (depth(first.wind), depth(second.wind));
         let is_shallow = |wind: i32| wind == 0 || wind == 1;
 
@@ -1643,6 +1678,7 @@ impl<M: Mark> Sweep<M> {
             } else {
                 (first.other_wind + second.direction, second.other_wind - first.direction)
             };
+
             (self.edges[a].other_wind, self.edges[b].other_wind) = (wind, other_wind);
         } else {
             let (wind, other_wind) = if is_even_odd {
@@ -1650,6 +1686,7 @@ impl<M: Mark> Sweep<M> {
             } else {
                 (moved(first.wind, second.direction), moved(second.wind, -first.direction))
             };
+
             (self.edges[a].wind, self.edges[b].wind) = (wind, other_wind);
         }
     }
@@ -1736,6 +1773,7 @@ impl<M: Mark> Sweep<M> {
         }
 
         self.edges[sorted_prev].sorted_next = sorted_next;
+
         sorted_next
     }
 
@@ -1780,6 +1818,7 @@ impl<M: Mark> Sweep<M> {
             // Only neighbours can change places, so one that is not ready waits for a later one.
             let is_ready = |crossing: &Crossing<M>| {
                 let edge = &self.edges[crossing.first];
+
                 edge.next == crossing.second || edge.prev == crossing.second
             };
 
@@ -1860,6 +1899,7 @@ impl<M: Mark> Sweep<M> {
 
                 if self.edges[other].vertex == maximum {
                     self.end_horizontal(id, other, maximum, heads_right);
+
                     return;
                 }
 
@@ -1901,6 +1941,7 @@ impl<M: Mark> Sweep<M> {
                 }
 
                 self.remove(id);
+
                 return;
             }
 
@@ -2167,11 +2208,13 @@ impl<M: Mark> Sweep<M> {
 
             if !self.points[left].starts_run {
                 self.points[left].starts_run = true;
+
                 return true;
             }
         }
 
         run.right = NONE;
+
         false
     }
 
@@ -2228,6 +2271,7 @@ impl<M: Mark> Sweep<M> {
 
         self.link(before, copy);
         self.link(copy, after);
+
         copy
     }
 
@@ -2331,6 +2375,7 @@ impl<M: Mark> Sweep<M> {
 
         if !self.is_ring(start) {
             self.rings[ring].points = NONE;
+
             return;
         }
 
@@ -2356,6 +2401,7 @@ impl<M: Mark> Sweep<M> {
 
                 if !self.is_ring(point) {
                     self.rings[ring].points = NONE;
+
                     return;
                 }
 
@@ -2436,6 +2482,7 @@ impl<M: Mark> Sweep<M> {
 
         if area.abs() < 2.0 {
             self.rings[ring].points = NONE;
+
             return;
         }
 
@@ -2629,6 +2676,7 @@ impl<M: Mark> Sweep<M> {
 
         self.rings[ring].bounds = Rectangle::of(&path);
         self.rings[ring].path = path;
+
         true
     }
 
@@ -2679,6 +2727,7 @@ impl<M: Mark> Sweep<M> {
             }
 
             self.rings[ring].owner = split;
+
             return true;
         }
 

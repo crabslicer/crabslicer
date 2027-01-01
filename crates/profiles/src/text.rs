@@ -91,6 +91,7 @@ pub fn unescape(text: &str) -> Option<String> {
 /// Texts between semicolons, in quotes where they need them.
 pub fn escape_list<'a>(texts: impl ExactSizeIterator<Item = &'a str>) -> String {
     let is_single = texts.len() == 1;
+
     let quoted = texts.map(|text| {
         if text.contains([' ', '\t', ';', '\\', '"', '\r', '\n']) || is_single && text.is_empty() {
             format!("\"{}\"", escape(text))
@@ -151,6 +152,7 @@ pub fn unescape_list(text: &str) -> Option<Vec<String>> {
 
         if rest.is_empty() {
             texts.push(String::new());
+
             return Some(texts);
         }
     }

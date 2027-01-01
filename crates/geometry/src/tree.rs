@@ -95,10 +95,13 @@ impl<T: Coordinate, const D: usize> PointTree<T, D> {
         };
 
         let other = &self.places[index];
+
         let distance = (0..D).fold(T::ZERO, |sum, axis| {
             let offset = place[axis] - other[axis];
+
             sum + offset * offset
         });
+
         let limit = see(index, distance);
 
         let offset = place[axis] - other[axis];
@@ -138,11 +141,13 @@ fn partition<T: Coordinate, const D: usize>(places: &[[T; D]], part: &mut [usize
 
         loop {
             low += 1;
+
             while value(part[low]) < pivot {
                 low += 1;
             }
 
             high -= 1;
+
             while value(part[high]) > pivot && low < high {
                 high -= 1;
             }
@@ -183,10 +188,12 @@ mod tests {
             let is_even = |index: usize| index.is_multiple_of(2);
             let closest = tree.closest(place, is_even).unwrap();
             let least = (0..200).filter(|&index| is_even(index)).map(|index| distance(place, places[index]));
+
             assert_eq!(distance(place, places[closest]), least.fold(f32::MAX, f32::min));
 
             let mut within = tree.within(place, 9.0);
             within.sort_unstable();
+
             assert!(within.into_iter().eq((0..200).filter(|&index| distance(place, places[index]) < 81.0)));
         }
 

@@ -48,6 +48,7 @@ impl LayerHeights {
     pub fn even(first: f64, usual: f64, count: usize) -> Self {
         let tops = (0..count).scan(0.0, |top, layer| {
             *top += if layer == 0 { first } else { usual };
+
             Some(*top)
         });
 
@@ -105,6 +106,7 @@ mod tests {
 
             // Almost the same is the same.
             let allowed = if first == 0.20005 { 0.02 } else { 1e-9 };
+
             assert!(pairs.clone().all(|(a, b)| (a - b).abs() < allowed), "{first} {usual}");
         }
     }

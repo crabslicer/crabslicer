@@ -39,6 +39,7 @@ impl Profiles {
     pub fn open_library(&mut self, files: &[u8]) -> Result<(), String> {
         let library = Brand::read_packed(Brand::FILAMENT_LIBRARY, None, files).map_err(|error| error.to_string())?;
         self.library = Some(library);
+
         Ok(())
     }
 
@@ -72,6 +73,7 @@ impl Profiles {
         let printers: Vec<&Preset> = self.brand.printers.iter().filter(can_print).collect();
         let is_usual = |preset: &&&Preset| preset.settings.number("nozzle_diameter", 0) == USUAL_NOZZLE;
         let usual = printers.iter().find(is_usual).map_or("", |preset| &preset.name);
+
         let printer = pick(&printers, &[&wanted.printer, usual])
             .ok_or("this brand has no printers with profiles for how to print")?;
 
@@ -80,6 +82,7 @@ impl Profiles {
         let from_half = |preset: &&&Preset| (preset.settings.number("layer_height", 0) - half).abs();
         let middle = processes.iter().min_by(|a, b| from_half(a).total_cmp(&from_half(b)));
         let usual = printer.settings.text("default_print_profile");
+
         let process = pick(&processes, &[&wanted.process, usual, middle.map_or("", |preset| &preset.name)])
             .ok_or("this printer has no profiles for how to print")?;
 
@@ -87,6 +90,7 @@ impl Profiles {
         let filaments: Vec<&Preset> = filaments.filter(|filament| filament.is_for_process(process)).collect();
         let usual = printer.settings.texts("default_filament_profile").next().unwrap_or_default();
         let plain = filaments.iter().find(|preset| preset.short_name() == PLAIN_FILAMENT);
+
         let filament = pick(&filaments, &[&wanted.filament, usual, plain.map_or("", |preset| &preset.name)])
             .ok_or("this printer has no profiles of filaments")?;
 
@@ -121,6 +125,7 @@ pub struct Choices {
     pub processes: Vec<String>,
     pub filaments: Vec<String>,
     pub chosen: Choice,
+
     /// Not every printer can be printed with.
     pub plan: Result<Plan, String>,
 }
@@ -144,6 +149,7 @@ pub mod tests {
         let mut profiles = Profiles::generic();
         profiles.open_library(br#"{"OrcaFilamentLibrary.json": {"name": "Library"}}"#).unwrap();
         profiles.open("Example", include_bytes!("../../../tests/data/profiles.json")).unwrap();
+
         profiles.choose(&Choice { process: "0.20mm Standard @Example".into(), ..Choice::default() }).unwrap()
     }
 
@@ -151,8 +157,10 @@ pub mod tests {
     fn offers_what_goes_with_the_printer() {
         let mut profiles = Profiles::generic();
         profiles.open("Example", include_bytes!("../../../tests/data/profiles.json")).unwrap();
+
         let wanted =
             Choice { printer: "nothing like this".into(), process: "0.12mm Fine @Example".into(), ..example().chosen };
+
         let choices = profiles.choose(&wanted).unwrap();
         let plan = choices.plan.unwrap();
 
@@ -164,6 +172,7 @@ pub mod tests {
 
         // Unless told otherwise, what the printer says is usual, which asks for supports.
         let usual = profiles.choose(&Choice::default()).unwrap();
+
         assert_eq!(usual.chosen.process, "0.20mm Standard @Example");
         assert!(!usual.plan.unwrap().changes.is_empty());
     }
@@ -172,10 +181,12 @@ pub mod tests {
     fn the_generic_printers_need_no_changes() {
         let profiles = Profiles::generic();
         let choices = profiles.choose(&Choice::default()).unwrap();
+
         assert_eq!((choices.printers.len(), choices.processes.len(), choices.filaments.len()), (3, 3, 2));
 
         for printer in choices.printers {
             let plan = profiles.choose(&Choice { printer, ..Choice::default() }).unwrap().plan.unwrap();
+
             assert_eq!(plan.changes, <[&str; 0]>::default());
             assert_eq!((plan.infill.layer_height, plan.gcode.temperatures.nozzle), (0.2, 210));
         }
@@ -184,15 +195,19 @@ pub mod tests {
     #[test]
     fn says_what_is_wrong() {
         let mut profiles = Profiles::generic();
+
         assert!(profiles.open_library(b"hello").is_err());
         assert!(profiles.open("Other", b"{}").is_err());
+
         profiles.open("Empty", br#"{"Empty.json": {}}"#).unwrap();
+
         assert!(profiles.choose(&Choice::default()).is_err());
     }
 
     #[test]
     fn settings_survive_as_text() {
         let settings = example().plan.unwrap().settings;
+
         assert_eq!(crabslicer_profiles::Settings::from_texts(&settings.to_texts()), settings);
     }
 

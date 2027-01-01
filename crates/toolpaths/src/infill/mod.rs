@@ -30,20 +30,28 @@ pub use fills::{Infill, make_infill};
 pub enum Pattern {
     /// Lines there and back, square to those of the layer below.
     Rectilinear,
+
     /// Lines there and back, in the same direction in every layer.
     AlignedRectilinear,
+
     /// Lines that are all printed from the same side to the other, which gives an even shine.
     Monotonic,
+
     /// As [`Pattern::Monotonic`], but the lines are not joined at their ends.
     MonotonicLine,
+
     /// Two sets of lines that cross in every layer.
     Grid,
+
     /// Three sets of lines that meet in points.
     Triangles,
+
     /// Three sets of lines that form triangles and hexagons.
     Stars,
+
     /// Three sets of lines that move with the height, so that they form cubes on their corners.
     Cubic,
+
     /// Lines that turn by a right angle every few layers, with waves in between.
     CrossHatch,
 }
@@ -56,6 +64,7 @@ pub struct LineWidths {
     pub sparse: f64,
     pub solid: f64,
     pub top: f64,
+
     /// For all lines of the first layer, instead of the others.
     pub first_layer: Option<f64>,
 }
@@ -68,8 +77,10 @@ pub struct InfillParams {
     pub first_layer_height: f64,
     pub layer_height: f64,
     pub widths: LineWidths,
+
     /// How many walls a layer has, the outer one included.
     pub walls: u32,
+
     /// How many layers at the top are filled up, and how thick those are at least.
     pub top_layers: u32,
     pub top_thickness: f64,
@@ -78,27 +89,35 @@ pub struct InfillParams {
     pub sparse_pattern: Pattern,
     pub top_pattern: Pattern,
     pub bottom_pattern: Pattern,
+
     /// For solid areas that are not seen.
     pub solid_pattern: Pattern,
     pub sparse_density: f64,
     pub top_density: f64,
     pub bottom_density: f64,
+
     /// In degrees counter-clockwise from the x axis.
     pub sparse_direction: f64,
     pub solid_direction: f64,
+
     /// How far a sparse line runs along the wall to hold on to it. A percentage is of the width of a line.
     pub anchor: Length,
+
     /// Two sparse lines are joined along the wall when that takes no more than this.
     pub longest_anchor: Length,
+
     /// Prints bridges with round threads as thick as the nozzle, rather than with lines as high as the layer.
     pub has_thick_bridges: bool,
     pub has_thick_internal_bridges: bool,
     pub bridges: BridgeLines,
+
     /// In mm². Sparse areas up to this size are filled up.
     pub least_sparse_area: f64,
+
     /// In percent, up to 125, where the lines overlap.
     pub bridge_density: f64,
     pub internal_bridge_density: f64,
+
     /// Vase mode: there are no tops, and nothing above the bottom layers is filled up.
     pub is_vase: bool,
 }
@@ -176,6 +195,7 @@ impl InfillParams {
         let is_bridge_density = |percent: f64| (LEAST_DENSITY..=MOST_BRIDGE_DENSITY).contains(&percent);
         let is_density_or_none = |percent: f64| percent == 0.0 || is_density(percent);
         let is_direction = |degrees: f64| (-360.0..=360.0).contains(&degrees);
+
         let is_length = |length: Length| match length {
             Length::Millimetres(length) => is_usable(length),
             Length::Percent(percent) => (0.0..=1e6).contains(&percent),
@@ -230,6 +250,7 @@ impl InfillParams {
 
     fn try_flow(&self, kind: LineKind, layer: usize) -> Result<Flow, ToolpathError> {
         let widths = &self.widths;
+
         let usual = match kind {
             LineKind::OuterWall => widths.outer_wall,
             LineKind::InnerWall => widths.inner_wall,
@@ -237,6 +258,7 @@ impl InfillParams {
             LineKind::Solid => widths.solid,
             LineKind::Top => widths.top,
         };
+
         let width = widths.first_layer.filter(|_| layer == 0).unwrap_or(usual);
 
         Flow::new(width as f32, self.height_of(layer) as f32)
@@ -307,6 +329,7 @@ pub fn find_fill_areas(
 
     let exposed = for_each_layer(has_shells, |layer| {
         go_on()?;
+
         Ok(Exposed::new(layer, &surfaces[layer], &walls[layer], params)?)
     })?;
 
@@ -319,6 +342,7 @@ pub fn find_fill_areas(
         }
 
         go_on()?;
+
         Ok(grow_exposed(layer, &areas, params)?)
     })?;
 

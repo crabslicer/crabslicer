@@ -248,6 +248,7 @@ struct Bed {
 struct Grabbed {
     /// Where the first one was taken.
     from: Place,
+
     /// Where each stood then.
     stood: Vec<(u64, Flat)>,
 }
@@ -256,6 +257,7 @@ struct Grabbed {
 pub struct OpenList {
     kind: &'static str,
     search: String,
+
     /// Whether what is chosen has been brought into view.
     is_placed: bool,
 }
@@ -273,6 +275,7 @@ struct Wanted {
 struct Filament {
     /// In millimetres.
     diameter: f64,
+
     /// In grams a cubic centimetre, or zero where the profile does not say.
     density: f64,
 }
@@ -304,8 +307,10 @@ struct Finished {
     gcode: String,
     took: Duration,
     playback: Playback,
+
     /// Of the G-code, once it is shown.
     text: Option<Text>,
+
     /// The values that the lines of the playback have in the view, once it has them.
     drawn: Option<Scale>,
 }
@@ -317,19 +322,24 @@ pub struct App {
     camera: Camera,
     arrived: (Sender<Arrived>, Receiver<Arrived>),
     plate: Plate,
+
     /// The model that the page starts with, which makes room for the first one of your own.
     starter: Option<u64>,
     choice: Choice,
     changes: Changes,
+
     /// How many copies to make at once.
     copies: usize,
     profiles: Profiles,
+
     /// The names of the files, and of the brands.
     brands: Vec<(String, String)>,
     brand: String,
     choices: Choices,
+
     /// The file of profiles that is on its way.
     arriving: Option<String>,
+
     /// Until the first model is there, which in a browser is the one that the page starts with.
     awaits_starter: bool,
     running: Option<Running>,
@@ -344,11 +354,14 @@ pub struct App {
     search: String,
     list: Option<OpenList>,
     layer: usize,
+
     /// When the layer shown last changed.
     playing: Option<Instant>,
+
     /// Whether the G-code is shown move by move. Then the layer is that of the moment.
     simulates: bool,
     at: At,
+
     /// Up to when the moves have been played.
     simulating: Option<Instant>,
     rate: u32,
@@ -357,9 +370,11 @@ pub struct App {
     shows_shadow: bool,
     shows_about: bool,
     shows_help: bool,
+
     /// Whether the box over the 3D view shows only its title, and the same for the move below it.
     is_folded: bool,
     is_move_folded: bool,
+
     /// Whether the G-code is in place of the settings.
     reads: bool,
     reader: Reader,
@@ -517,6 +532,7 @@ impl App {
         let model = file.and_then(|(name, bytes)| {
             Model::read(&name, &bytes).map_err(|error| format!("{name} could not be opened: {error}"))
         });
+
         let model = match model {
             Ok(model) => model,
             Err(error) => {
@@ -649,6 +665,7 @@ impl App {
                     (Key::Delete | Key::Backspace, false, false) => self.delete_selected(),
                     _ => {}
                 }
+
                 // Each is a step of its own.
                 self.plate.settle();
             }
@@ -674,6 +691,7 @@ impl App {
         match settings::change(plan, &self.changes) {
             Ok(plan) => {
                 self.error = None;
+
                 self.running = Some(Running {
                     wanted: self.wanted(),
                     filament: Filament { diameter: plan.printer().filament_diameter, density: plan.filament_density() },
@@ -699,9 +717,11 @@ impl App {
         }
 
         self.arriving = None;
+
         let opened = bytes.and_then(|bytes| match name {
             files::BRANDS => {
                 self.brands = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+
                 Ok(Some(Brand::FILAMENT_LIBRARY.into()))
             }
             Brand::FILAMENT_LIBRARY => {
@@ -717,6 +737,7 @@ impl App {
             _ => {
                 self.profiles.open(name, &bytes)?;
                 self.choose(&self.choice.clone());
+
                 Ok(None)
             }
         });
@@ -781,6 +802,7 @@ impl App {
                 let showed_all = self.finished.as_ref().is_none_or(|finished| self.layer >= finished.layer_tops.len());
 
                 let layer = if showed_all { layers } else { self.layer.min(layers) };
+
                 self.finished = Some(Finished {
                     wanted: running.wanted,
                     filament: running.filament,
@@ -792,6 +814,7 @@ impl App {
                     text: None,
                     drawn: None,
                 });
+
                 self.view.set_print(&self.graphics.device, None);
                 self.show_layer(layer);
                 self.playing = None;
@@ -895,6 +918,7 @@ impl App {
 
     fn play(&mut self, context: &egui::Context) {
         const STEP: Duration = Duration::from_millis(50);
+
         /// A page that was hidden goes on from where it was.
         const LONGEST: f64 = 0.25;
 
@@ -931,6 +955,7 @@ impl App {
     fn shown(&mut self, pixels_per_point: f32) -> Shown {
         let (Mode::Preview, Some(finished)) = (self.mode, &mut self.finished) else { return Shown::Models };
         let top = |layer: usize| layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last]);
+
         // Of models that have been moved since, the rest does not go with the lines.
         let shadow_above = (self.shows_shadow
             && self.layer < finished.layer_tops.len()
@@ -944,11 +969,14 @@ impl App {
         }
 
         let drawn = finished.drawn.filter(|scale| scale.by == self.color_by);
+
         let scale = drawn.unwrap_or_else(|| {
             let scale = finished.playback.scale(self.color_by);
             self.view.set_print(&self.graphics.device, Some(&finished.playback.print(&scale)));
+
             scale
         });
+
         finished.drawn = Some(scale);
 
         let extras = if self.simulates { self.extras } else { Extras::default() };
@@ -979,6 +1007,7 @@ impl App {
                 let color = if is_preparing && (is_outside || overlaps) { look.error } else { look.model };
                 let is_dim = is_any_selected && !self.plate.is_selected(item.id);
                 let color = if is_dim { color.lerp_to_gamma(look.bed, 0.45) } else { color };
+
                 Standing { shape: item.shape, at: item.at(), color: theme::screen(color) }
             })
             .collect()
@@ -991,6 +1020,7 @@ impl App {
         let size = (rect.size() * ui.pixels_per_point()).round();
         let shift = (free.center() - rect.center()) / rect.size() * 2.0;
         let shown = self.shown(ui.pixels_per_point());
+
         let mut picture = Picture {
             size: [size.x.clamp(1.0, largest) as u32, size.y.clamp(1.0, largest) as u32],
             camera: self.camera,
@@ -999,6 +1029,7 @@ impl App {
             shown,
             models: self.standing(look),
         };
+
         self.use_rings(ui, &response, rect, &picture);
         let face = self.use_tool(ui, &response, rect, &picture);
 
@@ -1039,6 +1070,7 @@ impl App {
             for corner in corners {
                 let found = picture.find(corner + item.at().extend(0.0)).unwrap_or(Flat::ZERO);
                 mesh.indices.push(mesh.vertices.len() as u32);
+
                 mesh.colored_vertex(
                     rect.center() + vec2(found.x, -found.y) * rect.size() / 2.0,
                     look.accent.gamma_multiply(0.6),
@@ -1064,6 +1096,7 @@ impl App {
 
         let item = self.plate.only_selected()?;
         let turning = self.turning.as_ref().filter(|turning| turning.id == item.id);
+
         Some(turning.map_or_else(|| Rings::around(item.at(), item.model.size), |turning| turning.rings))
     }
 
@@ -1071,13 +1104,16 @@ impl App {
     fn use_rings(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture) {
         let (Some(rings), Some(item)) = (self.rings(), self.plate.only_selected()) else {
             self.turning = None;
+
             return;
         };
+
         let (id, placement) = (item.id, item.placement);
         let screen = screen(rect, picture);
 
         if response.drag_started_by(PointerButton::Primary) {
             let pressed = ui.input(|input| input.pointer.press_origin());
+
             self.turning =
                 pressed.and_then(|pointer| Turning::start(id, placement, rings, screen, from_middle(rect, pointer)));
         } else if !response.dragged_by(PointerButton::Primary) {
@@ -1099,6 +1135,7 @@ impl App {
     fn draw_rings(&self, ui: &Ui, look: &Look, response: &egui::Response, rect: Rect, picture: &Picture) {
         let Some(rings) = self.rings() else { return };
         let screen = screen(rect, picture);
+
         let chosen = match &self.turning {
             Some(turning) => Some(turning.axis),
             // Not while the camera turns.
@@ -1107,6 +1144,7 @@ impl App {
                 .filter(|_| !response.dragged())
                 .and_then(|pointer| rings.find(screen, from_middle(rect, pointer))),
         };
+
         let on_screen = |place: Flat| rect.center() + vec2(place.x, -place.y);
 
         for (axis, color) in theme::AXES.into_iter().enumerate() {
@@ -1144,15 +1182,19 @@ impl App {
     ) -> Option<(u64, place::Face)> {
         if self.mode != Mode::Prepare || self.plate.is_empty() {
             self.grabbed = None;
+
             return None;
         }
 
         let ray = |pointer: egui::Pos2| {
             let place = (pointer - rect.center()) / rect.size() * 2.0;
+
             picture.ray(Flat::new(place.x, -place.y))
         };
+
         let pick = |plate: &Plate, pointer| {
             let (eye, direction) = ray(pointer);
+
             plate.pick(eye, direction).map(|hit| (hit, direction))
         };
 
@@ -1188,8 +1230,10 @@ impl App {
 
         if response.clicked() {
             let pointer = response.interact_pointer_pos();
+
             let is_on_ring = pointer.is_some_and(|pointer| {
                 let rings = self.rings();
+
                 rings.is_some_and(|rings| rings.find(screen(rect, picture), from_middle(rect, pointer)).is_some())
             });
 
@@ -1202,17 +1246,20 @@ impl App {
 
         if self.tool != Some(Tool::Move) {
             self.grabbed = None;
+
             return None;
         }
 
         if response.drag_started_by(PointerButton::Primary) {
             let pressed = ui.input(|input| input.pointer.press_origin());
+
             self.grabbed = pressed.and_then(|pointer| pick(&self.plate, pointer)).map(|(hit, _)| {
                 if !self.plate.is_selected(hit.id) {
                     self.plate.select(Some(hit.id), is_more);
                 }
 
                 let stood = self.plate.selected().map(|item| (item.id, item.at())).collect();
+
                 Grabbed { from: hit.place, stood }
             });
         } else if !response.dragged() {
@@ -1235,11 +1282,13 @@ impl App {
                 }
 
                 let stood: HashMap<u64, Flat> = grabbed.stood.iter().copied().collect();
+
                 let moved: Vec<(u64, Placement)> = self
                     .plate
                     .selected()
                     .filter_map(|item| {
                         let at = (*stood.get(&item.id)? + change).to_array();
+
                         Some((item.id, Placement { at, ..item.placement }))
                     })
                     .collect();
@@ -1260,6 +1309,7 @@ impl App {
     fn show_bar(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         ui.interact(rect, ui.scope_id().with("bar"), Sense::click_and_drag());
         ui.painter().rect_filled(rect, 0.0, look.bar);
+
         ui.scope_builder(UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 4.0))), |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 theme::logo(ui, 20.0);
@@ -1293,12 +1343,14 @@ impl App {
     fn show_modes(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         theme::panel(ui, look, "modes", rect, vec2(6.0, 6.0), |ui| {
             let whole = ui.max_rect();
+
             let modes = [
                 (Mode::Prepare, BOX, "Prepare"),
                 (Mode::Preview, LAYERS, "Preview"),
                 #[cfg(not(target_arch = "wasm32"))]
                 (Mode::Printer, PRINTER, "Printer"),
             ];
+
             let width = (whole.width() - 6.0 * (modes.len() - 1) as f32) / modes.len() as f32;
 
             for (index, (mode, icon, name)) in modes.into_iter().enumerate() {
@@ -1320,6 +1372,7 @@ impl App {
                 // Makes room for how far a print is.
                 #[cfg(not(target_arch = "wasm32"))]
                 let lift = if mode == Mode::Printer && self.printers.progress().is_some() { 6.0 } else { 0.0 };
+
                 #[cfg(target_arch = "wasm32")]
                 let lift = 0.0;
 
@@ -1351,10 +1404,12 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     add(ui);
                 });
+
                 let place = pos2(tools.response.rect.center().x, ui.max_rect().bottom());
                 let font = TextStyle::Small.resolve(ui.style());
                 ui.painter().text(place, Align2::CENTER_BOTTOM, name, font, look.dim);
             });
+
             ui.separator();
         };
 
@@ -1376,6 +1431,7 @@ impl App {
                             }
                         });
                     });
+
                     group(ui, "Transform", &mut |ui| {
                         for (tool, icon, name) in [
                             (Tool::Move, MOVE, "Move"),
@@ -1389,6 +1445,7 @@ impl App {
                             }
                         }
                     });
+
                     group(ui, "Plate", &mut |ui| {
                         if theme::tool(ui, look, ARRANGE, "Arrange", false, !self.plate.is_empty()).clicked() {
                             self.arrange();
@@ -1430,6 +1487,7 @@ impl App {
                         egui::Popup::menu(&more).show(|ui| {
                             for by in ColorBy::VALUES.into_iter().filter(|by| *by != ColorBy::Speed || !has_speed) {
                                 let choice = ui.selectable_label(self.color_by == by, by.name());
+
                                 let choice =
                                     if by.hint().is_empty() { choice } else { choice.on_hover_text(by.hint()) };
 
@@ -1439,11 +1497,13 @@ impl App {
                             }
                         });
                     });
+
                     group(ui, "Show", &mut |ui| {
                         if theme::tool(ui, look, BOX, "Whole model", self.shows_shadow, true).clicked() {
                             self.shows_shadow ^= true;
                         }
                     });
+
                     group(ui, "G-code", &mut |ui| {
                         let simulation = theme::tool(ui, look, SIMULATION, "Simulation", self.simulates, true);
 
@@ -1608,8 +1668,10 @@ impl App {
 
             let Ok(plan) = &self.choices.plan else {
                 ui.label(RichText::new("There is no printing with these profiles yet.").color(look.dim));
+
                 return;
             };
+
             let changes = &mut self.changes;
 
             ui.add(TextEdit::singleline(&mut self.search).hint_text("Search settings").desired_width(f32::INFINITY));
@@ -1625,6 +1687,7 @@ impl App {
                     }
                 }
             });
+
             ui.separator();
 
             let footer = if changes.is_empty() { 0.0 } else { 42.0 };
@@ -1634,6 +1697,7 @@ impl App {
                 let rows = ROWS
                     .iter()
                     .filter(|row| if search.is_empty() { row.tab == self.tab } else { row.matches(&search) });
+
                 let mut last = None;
 
                 for row in rows {
@@ -1654,6 +1718,7 @@ impl App {
                 if search.is_empty() && !plan.changes.is_empty() {
                     ui.add_space(8.0);
                     ui.separator();
+
                     egui::CollapsingHeader::new(format!("Not as the profile says ({})", plan.changes.len())).show(
                         ui,
                         |ui| {
@@ -1669,8 +1734,10 @@ impl App {
 
             if count > 0 {
                 ui.separator();
+
                 ui.horizontal(|ui| {
                     ui.label(format!("{count} {} changed", if count == 1 { "setting" } else { "settings" }));
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Reset").clicked() {
                             changes.clear();
@@ -1690,12 +1757,14 @@ impl App {
 
         let only = self.plate.only_selected().map(|item| (item.id, item.model.clone(), item.placement));
         let selected = self.plate.selected().count();
+
         let rows = match (self.tool, &only) {
             (None, _) | (_, None) => 0,
             (Some(Tool::Move), _) => 3,
             (Some(Tool::Rotate), _) => 4,
             (Some(Tool::LayFlat), _) => 1,
         };
+
         // Size and scale, or how many are selected.
         let rows = rows + if only.is_some() { 2 } else { 1 };
         // With the title, the copies, and the button to delete.
@@ -1705,12 +1774,15 @@ impl App {
         let list = if count > 1 { room.min(count.min(MOST_NAMES) as f32) * NAME_HEIGHT } else { 0.0 };
         let height = if self.is_folded { FOLDED } else { others + list };
         let rect = Rect::from_min_size(free.right_top() - vec2(236.0, 0.0), vec2(236.0, height));
+
         let number = |ui: &mut Ui, value: &mut f32, unit: &str, width: f32| {
             let least = usize::from(unit == " mm");
             let number = DragValue::new(value).suffix(unit).speed(0.5).min_decimals(least).max_decimals(1);
             let number = number.custom_parser(|text| text.trim().replace(',', ".").parse().ok());
+
             ui.add_sized([width, 28.0], number).changed()
         };
+
         let row = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(name).color(look.dim));
@@ -1738,6 +1810,7 @@ impl App {
                 row(ui, "Size", &mut |ui| {
                     ui.label(format!("{:.1} × {:.1} × {:.1} mm", size[0], size[1], size[2]));
                 });
+
                 row(ui, "Scale", &mut |ui| {
                     if number(ui, &mut placement.scale, " %", 90.0) {
                         placement.scale = placement.scale.clamp(1.0, 2000.0);
@@ -1797,10 +1870,12 @@ impl App {
                     (_, Some(Tool::Rotate)) => "Select one model to rotate it".into(),
                     _ => format!("{selected} selected"),
                 };
+
                 row(ui, &text, &mut |_| {});
             }
 
             ui.separator();
+
             ui.add_enabled_ui(selected > 0, |ui| {
                 ui.horizontal(|ui| {
                     let clone = ui.add_sized([62.0, 28.0], egui::Button::new("Clone"));
@@ -1812,6 +1887,7 @@ impl App {
 
                     let copies = DragValue::new(&mut self.copies).range(1..=MOST_COPIES).prefix("× ").speed(0.1);
                     ui.add_sized([56.0, 28.0], copies).on_hover_text("How many copies to make");
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add_sized([62.0, 28.0], egui::Button::new("Delete")).clicked() {
                             self.delete_selected();
@@ -1825,6 +1901,7 @@ impl App {
     /// The models by name. Those with the same name are numbered.
     fn show_names(&mut self, ui: &mut Ui, height: f32) {
         let mut counts: HashMap<&str, usize> = HashMap::new();
+
         let names: Vec<(u64, String)> = self
             .plate
             .items()
@@ -1833,9 +1910,11 @@ impl App {
                 let name = &item.model.name;
                 let count = counts.entry(name).or_default();
                 *count += 1;
+
                 (item.id, if *count == 1 { name.clone() } else { format!("{name} ({count})") })
             })
             .collect();
+
         let is_more = ui.input(|input| input.modifiers.shift || input.modifiers.command);
 
         ScrollArea::vertical().max_height(height).show(ui, |ui| {
@@ -1850,6 +1929,7 @@ impl App {
                 }
             }
         });
+
         ui.add_space(2.0);
     }
 
@@ -1859,6 +1939,7 @@ impl App {
         let (totals, filament) = (&finished.playback.totals, finished.filament);
         let all = totals.all();
         let is_by_type = self.color_by == ColorBy::LineType;
+
         let kinds = [
             (LineKind::OuterWall, "Outer wall"),
             (LineKind::InnerWall, "Inner wall"),
@@ -1870,10 +1951,12 @@ impl App {
             (LineKind::Bridge, "Bridge"),
             (LineKind::Other, "Skirt, start and end"),
         ];
+
         // What is not drawn has no color.
         let extras = if self.simulates { self.extras } else { Extras::default() };
         let path = |is_shown: bool, color| is_shown.then_some((color, vec2(14.0, 3.0)));
         let mark = |is_shown: bool, color| is_shown.then_some((color, vec2(8.0, 8.0)));
+
         let others = [
             (path(extras.travels, look.travel), "Travel", totals.travel),
             (path(extras.wipes, look.wipe), "Wipe", totals.wipe),
@@ -1882,6 +1965,7 @@ impl App {
             (None, "Loading filament", totals.other),
             (mark(extras.seams, look.seam), "Seam", Total::default()),
         ];
+
         let mut rows: Vec<(_, &str, Total)> = Vec::new();
 
         if is_by_type {
@@ -1904,6 +1988,7 @@ impl App {
         let height = 146.0 + heads + 26.0 * rows.len() as f32 + if is_by_type { 0.0 } else { 52.0 };
         let height = if self.is_folded { FOLDED } else { height };
         let rect = Rect::from_min_size(corner - vec2(LEGEND, 0.0), vec2(LEGEND, height.min(lowest - corner.y)));
+
         // Columns of the same width, from the right.
         let cells = |ui: &mut Ui, texts: [RichText; 2], add: &mut dyn FnMut(&mut Ui)| {
             let row = ui.horizontal(|ui| {
@@ -1923,6 +2008,7 @@ impl App {
                     });
                 });
             });
+
             row.response
         };
 
@@ -1955,6 +2041,7 @@ impl App {
                     let is_none = total == Total::default();
                     let time = if is_none { "None".into() } else { clock(total.time) };
                     let time = if is_seam { String::new() } else { time };
+
                     let row = cells(ui, [dim(used), dim(time)], &mut |ui| {
                         let (place, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
 
@@ -1977,6 +2064,7 @@ impl App {
                 }
 
                 ui.separator();
+
                 cells(ui, [filament.amount(all.volume).into(), clock(all.time).into()], &mut |ui| {
                     ui.label("Whole print");
                 });
@@ -2009,6 +2097,7 @@ impl App {
     fn show_move(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         /// Below the G-code.
         const MARGIN: f32 = 10.0;
+
         const LINE: f32 = 17.0;
         let least = self.move_height(0.0);
         let has_graph = rect.height() >= least + GRAPH;
@@ -2019,20 +2108,25 @@ impl App {
         let step = playback.step(self.at);
         let line = step.line as usize;
         let raw = line.checked_sub(1).and_then(|line| text.lines(&finished.gcode, line).next());
+
         let said =
             raw.map_or("The print has not begun".into(), |raw| explain(raw, playback.deed_of_line(line).as_ref()));
+
         let speed = match playback.speed_now(self.at) {
             Some(now) => format!("{now:.0} of {:.0} mm/s", step.speed),
             None => format!("{:.0} mm/s", step.speed),
         };
+
         let layer = playback.layer(playback.layer_at(self.at));
         let [x, y, z] = playback.printer_place(playback.nozzle(self.at));
         let value = is_extra(self.color_by).then(|| playback.value_at(self.at, self.color_by)).flatten();
         let number = self.at.done + usize::from(self.at.into > 0.0);
+
         let (size, flow) = match step.line_size() {
             Some(([width, height], flow)) => (format!("{width:.2} × {height:.2} mm"), format!("{flow:.1} mm³/s")),
             None => ("None".into(), "None".into()),
         };
+
         let color = group_color(look, step.group());
         // As many lines as there is room for, unless they are beside it already.
         let count = ((rect.height() - most - MARGIN) / LINE).floor().clamp(0.0, if self.reads { 0.0 } else { 6.0 });
@@ -2099,6 +2193,7 @@ impl App {
 
                 let color = if is_current { look.ink } else { look.dim };
                 let painter = ui.painter().with_clip_rect(row.shrink2(vec2(6.0, 0.0)));
+
                 painter.text(
                     row.left_center() + vec2(6.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -2133,6 +2228,7 @@ impl App {
                     if self.mode == Mode::Preview && is_fresh {
                         #[cfg(not(target_arch = "wasm32"))]
                         let prints = !self.printers.is_empty();
+
                         #[cfg(target_arch = "wasm32")]
                         let prints = false;
 
@@ -2167,6 +2263,7 @@ impl App {
 
                     if !self.simulates {
                         self.show_layers(ui, look, layers, top);
+
                         return;
                     }
 
@@ -2175,12 +2272,14 @@ impl App {
                     let row = |rect| UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center));
                     ui.scope_builder(row(upper), |ui| self.show_layers(ui, look, layers, top));
                     ui.scope_builder(row(lower), |ui| self.show_playback(ui, look));
+
                     return;
                 }
 
                 if let Some(running) = &self.running {
                     let (done, seconds) = (running.task.done(), running.since.elapsed().as_secs());
                     ui.ctx().request_repaint_after(Duration::from_millis(50));
+
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(egui::Spinner::new().size(20.0).color(look.accent));
                         // So that the bar does not move with the number.
@@ -2189,6 +2288,7 @@ impl App {
                         let bar = egui::ProgressBar::new(f32::from(done) / 100.0).desired_height(8.0);
                         ui.add(bar.desired_width(ui.available_width() - 14.0).fill(look.accent));
                     });
+
                     return;
                 }
 
@@ -2196,6 +2296,7 @@ impl App {
                     (Some(error), _) => (error.clone(), look.error),
                     (_, count) if self.plate.outside(self.bed.size).contains(&true) => {
                         let which = if count == 1 { "the model" } else { "a model" };
+
                         (format!("Part of {which} is outside the bed"), look.error)
                     }
                     _ if self.plate.overlapping().contains(&true) => ("Some models may overlap".into(), look.error),
@@ -2215,6 +2316,7 @@ impl App {
     fn show_layers(&mut self, ui: &mut Ui, look: &Look, layers: usize, top: f32) {
         let text = format!("Layer {} of {layers} ({top:.2} mm)", self.layer);
         ui.add_sized([ROW[2], 28.0], egui::Label::new(text));
+
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             row_name(ui, "Layers");
@@ -2265,6 +2367,7 @@ impl App {
         let layer = playback.layer(playback.layer_at(self.at));
         let time = format!("{} of {}", clock(playback.time_at(self.at)), clock(playback.time()));
         ui.add_sized([ROW[2], 28.0], egui::Label::new(time)).on_hover_text("Without heating up");
+
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             row_name(ui, "Moves");
@@ -2286,11 +2389,13 @@ impl App {
 
             let width = ROW[1] - 3.0 * 34.0;
             let rates = ComboBox::from_id_salt("rate").width(width).selected_text(format!("{}×", self.rate));
+
             let shown = rates.show_ui(ui, |ui| {
                 for rate in RATES {
                     ui.selectable_value(&mut self.rate, rate, format!("{rate}×"));
                 }
             });
+
             shown.response.on_hover_text("Times as fast as the printer");
 
             let number = (self.at.done + usize::from(self.at.into > 0.0)).saturating_sub(layer.start).max(1);
@@ -2316,6 +2421,7 @@ impl App {
         let command = |key| context.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key));
         let redo = context.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
         let more = if context.os().is_mac() { "Shift or Cmd + click" } else { "Shift or Ctrl + click" };
+
         let groups: [(&str, &[(String, &str)]); 3] = [
             (
                 "View",
@@ -2390,15 +2496,19 @@ impl App {
                 ui.label("OrcaSlicer's slicing engine, ported to Rust. Your model never leaves your computer.");
                 ui.add_space(6.0);
                 ui.strong("Not tried on a printer yet.");
+
                 ui.label(
                     "The G-code is made as OrcaSlicer makes it, but without supports or a brim. Look through it first, \
                      and stay with the print.",
                 );
+
                 ui.add_space(6.0);
+
                 ui.label(
                     "Free software under the AGPL-3.0. An independent project, not made or endorsed by the OrcaSlicer \
                      project, whose profiles of printers, processes and filaments it uses.",
                 );
+
                 ui.hyperlink_to("Get the source", "https://github.com/crabslicer/crabslicer");
             });
     }
@@ -2432,8 +2542,10 @@ impl eframe::App for App {
         let context = ui.ctx().clone();
         let look = Look::of(context.theme());
         self.receive(&context);
+
         #[cfg(not(target_arch = "wasm32"))]
         self.printers.follow(&context);
+
         self.use_playback_keys(&context);
         self.play(&context);
 
@@ -2452,6 +2564,7 @@ impl eframe::App for App {
         let footer = Rect::from_min_max(pos2(inside.left(), inside.bottom() - footer), inside.max);
         let reads = self.reads && self.mode == Mode::Preview && self.finished.is_some();
         let side = if reads { (whole.width() * 0.42).clamp(430.0, 620.0) } else { SIDE };
+
         let free = Rect::from_min_max(
             pos2(inside.left() + side + GAP, modes.bottom() + GAP),
             pos2(inside.right(), footer.top() - GAP),
@@ -2481,11 +2594,13 @@ impl eframe::App for App {
         self.show_view(ui, look, below, free.with_max_x(free.right() - covered));
         self.show_bar(ui, look, bar);
         self.show_modes(ui, look, modes);
+
         self.show_tools(
             ui,
             look,
             Rect::from_min_max(pos2(modes.right() + GAP, modes.top()), pos2(free.right(), modes.bottom())),
         );
+
         let beside = Rect::from_min_max(pos2(inside.left(), free.top()), pos2(inside.left() + side, free.bottom()));
 
         if reads {
@@ -2546,6 +2661,7 @@ fn pressed_keys(events: &[egui::Event]) -> Vec<(Key, Modifiers)> {
         egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
         _ => None,
     });
+
     keys.collect()
 }
 
@@ -2560,6 +2676,7 @@ fn step_button(ui: &mut Ui, look: &Look, shape: theme::Solid, name: &str) -> boo
     let button = ui.add_sized([30.0, 30.0], egui::Button::new(""));
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     theme::draw_solid(ui, shape, button.rect.center(), 16.0, look.ink);
+
     button.on_hover_text(name).clicked()
 }
 
@@ -2572,6 +2689,7 @@ fn row_slider(ui: &mut Ui, look: &Look, value: usize, most: usize, name: &str) -
     let slider = ui.add(Slider::new(&mut value, 1..=most).show_value(false));
     slider.widget_info(|| egui::WidgetInfo::slider(true, value as f64, name));
     theme::focus_ring(ui, look, &slider);
+
     slider.changed().then_some(value)
 }
 
@@ -2579,20 +2697,24 @@ fn row_slider(ui: &mut Ui, look: &Look, value: usize, most: usize, name: &str) -
 fn show_graph(ui: &mut Ui, look: &Look, playback: &Playback, at: At) {
     /// On each side, in seconds.
     const AROUND: f32 = 2.0;
+
     /// The top of the graph is one of these, so that it does not change all the time.
     const TOPS: [f32; 7] = [25.0, 50.0, 100.0, 200.0, 300.0, 500.0, 1000.0];
+
     let (place, graph) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH - 4.0), Sense::hover());
     let pieces = playback.graph(at, AROUND);
     let highest = pieces.iter().flat_map(|piece| piece.points).fold(0.0_f32, |highest, [_, speed]| highest.max(speed));
     let top = TOPS.into_iter().find(|top| *top >= highest).unwrap_or(highest);
     let plot = Rect::from_min_max(place.min + vec2(0.0, 2.0), place.max - vec2(0.0, 2.0));
     let painter = ui.painter().with_clip_rect(plot.intersect(ui.clip_rect()));
+
     let to_screen = |[time, speed]: [f32; 2]| {
         pos2(
             plot.center().x + time.clamp(-AROUND, AROUND) / AROUND * plot.width() / 2.0,
             plot.bottom() - 1.0 - speed.min(top) / top * (plot.height() - 16.0),
         )
     };
+
     painter.rect_filled(plot, 4.0, look.field);
 
     for piece in &pieces {
@@ -2630,6 +2752,7 @@ fn show_graph(ui: &mut Ui, look: &Look, playback: &Playback, at: At) {
     let font = FontId::proportional(11.0);
     painter.text(plot.min + vec2(5.0, 2.0), Align2::LEFT_TOP, format!("{top:.0} mm/s"), font, look.ink);
     graph.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Real speed around this moment"));
+
     graph.on_hover_text(format!(
         "The real speed, from {AROUND} s before this moment to {AROUND} s after. The thin line is the speed in the G-code."
     ));
@@ -2639,6 +2762,7 @@ fn show_graph(ui: &mut Ui, look: &Look, playback: &Playback, at: At) {
 fn cut(points: &[[f32; 2]], time: f32) -> [f32; 2] {
     let ([from, low], [to, high]) = (points[0], points[1]);
     let part = if to > from { ((time - from) / (to - from)).clamp(0.0, 1.0) } else { 0.0 };
+
     [time, low + (high - low) * part]
 }
 
@@ -2664,11 +2788,13 @@ fn show_scale(ui: &mut Ui, look: &Look, scale: &Scale) {
             ui.label("All lines");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(label(scale.low)));
         });
+
         return;
     }
 
     let (colors, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     theme::color_scale(ui, colors);
+
     ui.columns(3, |columns| {
         columns[0].label(label(scale.low));
         columns[1].vertical_centered(|ui| ui.label(label(scale.middle())));
@@ -2731,6 +2857,7 @@ pub fn show_list(
             .truncate()
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .selected_text(chosen);
+
         let shown = list.show_ui(ui, |ui| {
             let was_open = open.as_ref().is_some_and(|list| list.kind == kind);
 
@@ -2746,6 +2873,7 @@ pub fn show_list(
             }
 
             let mut found = names.iter().enumerate().filter(|(_, name)| choice::matches(name, search)).peekable();
+
             // Enter takes the first.
             let mut clicked = (field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)))
                 .then(|| found.peek().map(|found| found.0))
@@ -2799,6 +2927,7 @@ fn show_row(ui: &mut Ui, look: &Look, row: &Row, profile: &Settings, changes: &m
 
         let is_missing = matches!(row.field, Field::NotYet);
         ui.label(RichText::new(row.label).color(if is_missing { look.dim } else { look.ink }));
+
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| match row.field {
             Field::Number { key, least, most, decimals, unit } => {
                 let mut value = settings::number(key, profile, changes);
@@ -2806,6 +2935,7 @@ fn show_row(ui: &mut Ui, look: &Look, row: &Row, profile: &Settings, changes: &m
                 // Some profiles are more precise than usual.
                 let is_whole = |decimals: &usize| (value * 10_f64.powi(*decimals as i32)).fract().abs() < 1e-6;
                 let shown = (decimals..3).find(is_whole).unwrap_or(3);
+
                 let number = DragValue::new(&mut value)
                     .range(least..=most)
                     .clamp_existing_to_range(false)
@@ -2813,6 +2943,7 @@ fn show_row(ui: &mut Ui, look: &Look, row: &Row, profile: &Settings, changes: &m
                     .custom_parser(|text| text.trim().replace(',', ".").parse().ok())
                     .suffix(unit)
                     .speed(speed.min(0.5));
+
                 let response = ui.add_sized([112.0, 28.0], number);
 
                 if response.changed() {
@@ -2864,13 +2995,16 @@ mod tests {
     fn keys_stay_in_order() {
         let key =
             |key, pressed, modifiers| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+
         let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+
         let events = [
             key(Key::Z, true, Modifiers::COMMAND),
             key(Key::Z, false, Modifiers::COMMAND),
             egui::Event::PointerGone,
             key(Key::Z, true, redo),
         ];
+
         assert_eq!(pressed_keys(&events), [(Key::Z, Modifiers::COMMAND), (Key::Z, redo)]);
     }
 

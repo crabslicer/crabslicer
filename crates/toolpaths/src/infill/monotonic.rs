@@ -27,8 +27,10 @@ struct End {
 struct Block {
     left: End,
     right: End,
+
     /// How much longer it is than when it is started from the other end.
     lengths: [f32; 2],
+
     /// Whether a zigzag that starts at the bottom ends at the top.
     is_odd: bool,
     before: Vec<usize>,
@@ -157,9 +159,11 @@ fn find_blocks(lines: &mut [Line]) -> Option<Vec<Block>> {
 
         while number + 1 < lines[first].crossings.len() {
             let rest = &lines[first].crossings[number..];
+
             let Some(offset) = rest.iter().position(|crossing| crossing.kind == Kind::InnerLow) else {
                 break;
             };
+
             let start = number + offset;
             let end = top_of_run(&lines[first], start)?;
             number = end + 1;
@@ -209,16 +213,20 @@ fn link_blocks(blocks: &mut [Block], lines: &[Line]) -> Option<()> {
 
         blocks.iter().enumerate().map(place).map(|(line, low, index)| ((line, low), index)).collect()
     };
+
     let (starts, ends) = (by_end(|block| block.left), by_end(|block| block.right));
     let mut pairs = Vec::new();
 
     for (index, block) in blocks.iter().enumerate() {
         for (end, is_right) in [(block.left, false), (block.right, true)] {
             let beside = if is_right { Some(end.line + 1) } else { end.line.checked_sub(1) };
+
             let Some(beside) = beside.filter(|&beside| beside < lines.len()) else {
                 continue;
             };
+
             let line = &lines[beside];
+
             let Some((mut low, last)) = overlap(&lines[end.line], end.span, line, is_right) else {
                 continue;
             };
@@ -262,6 +270,7 @@ struct Stroke {
     /// Pairs of the crossings between which it is drawn. From one pair to the next it follows the contour.
     parts: Vec<Span>,
     is_up: bool,
+
     /// Where the next line starts, and whether the contour leads there.
     next: Option<(usize, bool)>,
 }
@@ -269,6 +278,7 @@ struct Stroke {
 fn stroke(lines: &[Line], index: usize, start: usize, is_last: bool) -> Option<Stroke> {
     let line = &lines[index];
     let is_up = line.crossings[start].is_low();
+
     let (last, outer, way) =
         if is_up { (Kind::InnerHigh, Kind::OuterHigh, Way::Up) } else { (Kind::InnerLow, Kind::OuterLow, Way::Down) };
 
@@ -344,17 +354,21 @@ fn length_of(block: &Block, is_from_top: bool, outlines: &Outlines, lines: &[Lin
         }
 
         let stroke = stroke(lines, index, number, index == block.right.line)?;
+
         let Some((next, is_joined)) = stroke.next else {
             break;
         };
+
         let end = stroke.parts.last()?.1;
 
         last = if is_joined {
             total += 0.5 * length_beside(outlines, lines, index, end, next)? as f32;
+
             None
         } else {
             Some([line.x as f32, line.crossings[outer_beside(line, end)?].y() as f32])
         };
+
         number = next;
     }
 
@@ -371,6 +385,7 @@ struct Search<'a> {
     enter: Vec<[Point; 2]>,
     leave: Vec<[Point; 2]>,
     mm_per_unit: f32,
+
     /// How much a way from one block to another is liked.
     liking: Vec<f32>,
 }
@@ -380,6 +395,7 @@ struct Search<'a> {
 struct Waiting {
     /// How many blocks must come before each, and one for itself.
     counts: Vec<usize>,
+
     /// Those that can come next.
     ready: Vec<usize>,
 }
@@ -410,8 +426,10 @@ impl<'a> Search<'a> {
     fn new(blocks: &'a [Block], lines: &[Line], scale: Scale) -> Self {
         let place = |end: End, number: usize| {
             let line = &lines[end.line];
+
             Point::new(line.x, line.crossings[number].y())
         };
+
         let places = |place: &dyn Fn(&Block, bool) -> Point| {
             blocks.iter().map(|block| [place(block, false), place(block, true)]).collect()
         };
@@ -518,6 +536,7 @@ impl<'a> Search<'a> {
 
         while !waiting.ready.is_empty() || !self.blocks[last.0].after.is_empty() {
             let after = &self.blocks[last.0].after;
+
             let nearest = |blocks: &mut dyn Iterator<Item = usize>| {
                 let mut best = (None, 0.0);
 
@@ -533,6 +552,7 @@ impl<'a> Search<'a> {
             };
 
             let direct = nearest(&mut after.iter().copied().filter(|&block| waiting.counts[block] == 2));
+
             let next = match direct {
                 Some(next) => next,
                 None => nearest(&mut waiting.ready.iter().copied())?,
@@ -611,11 +631,13 @@ impl<'a> Search<'a> {
 
                 let is_taken = |candidate: &Candidate| {
                     rest -= candidate.probability;
+
                     rest <= 0.0
                 };
 
                 candidates.iter().position(is_taken).or(candidates.len().checked_sub(1))?
             };
+
             let next = candidates.get(taken)?.step;
 
             for candidate in &candidates[..direct] {
@@ -678,6 +700,7 @@ impl Random {
         number ^= number >> 29 & 0x5555_5555_5555_5555;
         number ^= number << 17 & 0x71d6_7fff_eda6_0000;
         number ^= number << 37 & 0xfff7_eee0_0000_0000;
+
         number ^ number >> 43
     }
 
@@ -744,6 +767,7 @@ fn draw(blocks: &[Block], order: &[Step], outlines: &Outlines, lines: &[Line], s
         // From the block before to this one.
         if let Some(End { line, span: (last, _) }) = before {
             let crossing = &lines[line].crossings[last];
+
             let is_joined =
                 line + 1 == first && crossing.beside(true) == Some(number) && crossing.right.quality == Quality::Good;
 
@@ -766,6 +790,7 @@ fn draw(blocks: &[Block], order: &[Step], outlines: &Outlines, lines: &[Line], s
             for (part, &(from, to)) in stroke.parts.iter().enumerate() {
                 if part > 0 {
                     let (crossing, next) = (&line.crossings[stroke.parts[part - 1].1], &line.crossings[from]);
+
                     let is_along =
                         if stroke.is_up { crossing.left.is_along(Way::Up) } else { crossing.right.is_along(Way::Down) };
 

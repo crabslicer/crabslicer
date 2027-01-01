@@ -38,8 +38,10 @@ const TOLERANCE: f32 = 0.3 * 5.0;
 struct Candidate {
     position: [f32; 3],
     wall: usize,
+
     /// How far the wall turns here, in radians. Positive where the part sticks out.
     angle: f32,
+
     /// How far it hangs over the layer below.
     overhang: f32,
 }
@@ -49,17 +51,20 @@ struct Candidate {
 struct Wall {
     start: usize,
     end: usize,
+
     /// Whether the part is outside of it. `None` is as it is wound.
     is_hole: bool,
     is_reliable: bool,
     width: f32,
     seam: usize,
+
     /// Where the smooth line goes, once there is one.
     aligned: Option<[f32; 3]>,
 }
 
 struct Layer {
     nozzle_diameter: f64,
+
     /// How high its middle is.
     height: f32,
     candidates: Vec<Candidate>,
@@ -75,9 +80,11 @@ pub struct LayerInput<'a> {
     /// The walls of each island.
     pub islands: &'a [Vec<Loop>],
     pub regions: &'a [Region],
+
     /// In millimetres, of its middle above the bed.
     pub middle: f64,
     pub height: f64,
+
     /// Of the outer walls, in millimetres.
     pub width: f32,
     pub nozzle_diameter: f32,
@@ -101,6 +108,7 @@ impl Seams {
 
             Ok(Layer::new(&input[number], number.checked_sub(1).map(|below| input[below].regions), scale))
         })?;
+
         let mut seams = Self { layers, scale };
         seams.align(is_cancelled)?;
 
@@ -120,6 +128,7 @@ impl Seams {
         let seams_of = |(number, layer): (usize, &Layer)| -> Vec<Seam> {
             layer.walls.iter().map(|wall| (number, wall.seam)).collect()
         };
+
         let mut seams: Vec<Seam> = self.layers.iter().enumerate().flat_map(seams_of).collect();
 
         let mut contours = Contours::new(self.layers.iter().map(Layer::contours).collect());
@@ -225,8 +234,10 @@ impl Seams {
         }
 
         let wall = &layer.walls[candidate(nearest).wall];
+
         let is_good = |index: usize| {
             let width = layer.walls[candidate(index).wall].width;
+
             candidate(index).is_not_much_worse_than(candidate(wall.seam), width)
         };
 
@@ -236,18 +247,24 @@ impl Seams {
     /// Puts a smooth line through a row of seams, but leaves those in sharp corners where they are.
     fn straighten(&mut self, row: &[Seam]) {
         let candidates: Vec<&Candidate> = row.iter().map(|&seam| self.candidate(seam)).collect();
+
         let places: Vec<[f32; 2]> =
             candidates.iter().map(|candidate| [candidate.position[0], candidate.position[1]]).collect();
+
         let heights: Vec<f32> = candidates.iter().map(|candidate| candidate.position[2]).collect();
+
         let weights: Vec<f32> =
             candidates.iter().map(|candidate| 1.0 / (0.1 + corner_penalty(candidate.angle))).collect();
+
         let mut length = 0.0f32;
 
         for index in 1..candidates.len() {
             let candidate = candidates[index];
             let step = minus(candidate.position, candidates[index - 1].position);
+
             let bend = candidates.get(index + 1).map_or(0.0, |next| {
                 let [a, b] = [step, minus(next.position, candidate.position)].map(normalized);
+
                 math::acosf(dot(a, b)).abs()
             });
 
@@ -274,6 +291,7 @@ impl Seams {
                 position
             } else {
                 let target = [0, 1].map(|axis| own * position[axis] + (1.0 - own) * smooth[axis]);
+
                 place_on_wall(&layer.candidates[wall.start..wall.end], index - wall.start, target)
             };
 
@@ -288,6 +306,7 @@ impl Seams {
         const SHORTEST: f64 = 0.0015;
 
         let layer = &self.layers[layer];
+
         let Some(wall) = self.wall_of(layer, ring) else {
             return;
         };
@@ -344,13 +363,17 @@ impl Seams {
 
         let before = if wall.seam == wall.start { wall.end - 1 } else { wall.seam - 1 };
         let after = if wall.seam == wall.end - 1 { wall.start } else { wall.seam + 1 };
+
         let [from_before, from_after] = [before, after].map(|index| {
             let [x, y, _] = minus(corner.position, layer.candidates[index].position);
+
             normalized([x, y, 0.0])
         });
+
         // A little further than the corner of the inner wall.
         #[allow(clippy::approx_constant)]
         const BEYOND: f64 = 1.4142;
+
         let depth = (BEYOND * f64::from(depth) / f64::from(opening)) as f32;
         let place = [0, 1].map(|axis| corner.position[axis] + depth * ((from_before[axis] + from_after[axis]) * 0.5));
 
@@ -373,16 +396,20 @@ impl Layer {
             walls: Vec::new(),
             tree: PointTree::new(&[]),
         };
+
         let mut has_outline = false;
 
         for island in input.islands {
             let points_of = |ring: &Loop| ring.lines.iter().flat_map(|line| line.points.clone()).collect();
+
             let outer = island.iter().filter(|ring| {
                 // An open wall counts as what its first line is.
                 let count = if ring.is_closed { ring.lines.len() } else { 1 };
+
                 ring.is_closed && ring.is_outermost
                     || ring.lines.iter().take(count).any(|line| line.role == Role::OuterWall)
             });
+
             let mut outlines: Vec<(Vec<Point>, Option<bool>)> =
                 outer.map(|ring| (points_of(ring), ring.is_closed.then_some(ring.is_hole))).collect();
 
@@ -416,9 +443,11 @@ impl Layer {
 
         for index in 0..layer.walls.len() {
             let Wall { start, end, .. } = layer.walls[index];
+
             let better = |best: usize, other: usize| {
                 if layer.candidates[other].is_better_than(&layer.candidates[best]) { other } else { best }
             };
+
             layer.walls[index].seam = (start..end).fold(start, better);
         }
 
@@ -455,6 +484,7 @@ impl Layer {
         for (point, angle) in outline.points.iter().zip(angles) {
             let [x, y] = [point.x, point.y].map(|value| (value as f64 * scale.mm_per_unit()) as f32);
             let angle = if is_clockwise { -angle } else { angle };
+
             self.candidates.push(Candidate {
                 position: [x, y, self.height],
                 wall: self.walls.len(),
@@ -522,22 +552,28 @@ fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3]
     let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
     let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
     let length = |a: [f64; 2]| dot(a, a).sqrt();
+
     // To the left of a line.
     let across = |from: [f64; 2], to: [f64; 2]| {
         let along = minus(to, from);
         let length = length(along);
+
         if length > 0.0 { [-along[1] / length, along[0] / length] } else { [0.0; 2] }
     };
+
     // The next point that is somewhere else.
     let other = |index: usize, next: &dyn Fn(usize) -> usize| {
         let all = std::iter::successors(Some(index), |&index| Some(next(index)));
+
         all.take(count).find(|&other| place(other) != place(index)).unwrap_or(index)
     };
+
     let across_corner = |index: usize| {
         let here = place(index);
         let [a, b] = [across(place(other(index, &before)), here), across(here, place(other(index, &after)))];
         let sum = [a[0] + b[0], a[1] + b[1]];
         let length = length(sum);
+
         if length > 0.0 { [sum[0] / length, sum[1] / length] } else { [0.0; 2] }
     };
 
@@ -563,10 +599,13 @@ fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3]
         }
 
         let to = minus(target, place(a));
+
         let distance = |share: f64| {
             let apart = minus(to, [share * along[0], share * along[1]]);
+
             dot(apart, apart)
         };
+
         let closest = (dot(to, along) / (whole * whole)).clamp(0.0, 1.0);
 
         if distance(closest) >= best.1 {
@@ -590,6 +629,7 @@ fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3]
             [Some(-constant / slope), None]
         } else {
             let root = (slope * slope - 4.0 * square * constant).sqrt();
+
             [-root, root].map(|root| (!root.is_nan()).then(|| (-slope + root) / (2.0 * square)))
         };
 
@@ -623,8 +663,10 @@ fn angles(points: &[Point], arm: f32, scale: Scale) -> Vec<f32> {
     let length = |a: Point, b: Point| {
         let [dx, dy] =
             [(a.x, b.x), (a.y, b.y)].map(|(a, b)| a as f64 * scale.mm_per_unit() - b as f64 * scale.mm_per_unit());
+
         (dx * dx + dy * dy).sqrt()
     };
+
     let mut lengths: Vec<f32> = points.windows(2).map(|pair| length(pair[0], pair[1]) as f32).collect();
     lengths.push(length(points[0], points[count - 1]).max(0.1) as f32);
 
@@ -703,6 +745,7 @@ fn merge_sort<T: Copy>(items: &mut [T], is_before: &impl Fn(&T, &T) -> bool) {
             (None, _) => true,
             _ => false,
         };
+
         let next = if takes_high { high.next() } else { low.next() };
         *item = next.expect("there are as many items as before");
     }
@@ -746,6 +789,7 @@ mod tests {
     /// Each layer is its islands.
     fn seams(layers: &[Vec<Vec<Loop>>]) -> Seams {
         let plate = [Region::new(Polygon::new(points(&square([0.0; 2], 22.0))), Vec::new())];
+
         let inputs: Vec<LayerInput> = layers
             .iter()
             .enumerate()
@@ -765,9 +809,11 @@ mod tests {
     /// The first corner of each outer wall of a single layer.
     fn outer_walls(islands: Vec<Vec<Loop>>) -> Vec<[f32; 2]> {
         let layer = &seams(&[islands]).layers[0];
+
         let first = |wall: &Wall| {
             assert_eq!(wall.end - wall.start, 5);
             let [x, y, _] = layer.candidates[wall.start].position;
+
             [x, y]
         };
 
@@ -777,6 +823,7 @@ mod tests {
     #[test]
     fn an_outer_wall_may_hang_over_all_around() {
         let usual = vec![ring(&square([2.0; 2], 6.0), Role::OuterWall, true)];
+
         let hanging = vec![
             ring(&square([12.0, 2.0], 6.0), Role::OverhangWall, true),
             ring(&square([13.5, 3.5], 3.0), Role::OverhangWall, false),
@@ -790,6 +837,7 @@ mod tests {
     fn what_a_wall_is_for_says_that_it_is_an_outer_one() {
         let inner = ring(&square([3.5; 2], 3.0), Role::InnerWall, false);
         let outer = ring(&square([2.0; 2], 6.0), Role::OuterWall, false);
+
         assert_eq!(outer_walls(vec![vec![outer.clone(), inner.clone()]]), [[2.0, 2.0]]);
 
         // A part of it hangs over.
@@ -801,6 +849,7 @@ mod tests {
             mixed.lines[0].role = Role::OverhangWall;
             mixed.lines.push(rest);
             let seams = seams(&[vec![vec![mixed, inner.clone()]]]);
+
             assert_eq!(seams.layers[0].walls.len(), 1);
         }
     }
@@ -847,11 +896,13 @@ mod tests {
     fn seams_line_up_where_a_wall_goes_on_as_either_of_two() {
         let layer = |number: usize| {
             let wider = |by: f64| ring(&[(2.0, 2.0), (by, 2.0), (18.0, 18.0), (2.0, 18.0)], Role::OuterWall, true);
+
             let walls = if number.is_multiple_of(2) {
                 vec![ring(SQUARE, Role::OuterWall, true)]
             } else {
                 vec![wider(20.0), wider(21.0)]
             };
+
             walls.into_iter().map(|wall| vec![wall]).collect()
         };
 
@@ -863,6 +914,7 @@ mod tests {
     fn no_layer_below_is_left_out() {
         let layer = |number: usize| {
             let corners = if number == 40 { square([9.0; 2], 2.0) } else { square([0.0; 2], 20.0) };
+
             vec![vec![ring(&corners, Role::OuterWall, true)]]
         };
 
@@ -876,6 +928,7 @@ mod tests {
             angle: 0.0,
             overhang: 0.0,
         };
+
         corners.iter().map(candidate).collect()
     }
 
@@ -890,8 +943,10 @@ mod tests {
         const RADIUS: f64 = 5.0;
         const STEP: f64 = 2.0 * std::f64::consts::PI / COUNT as f64;
         let on_ray = |angle: f64, distance: f64| [3.0 + distance * angle.cos(), -2.0 + distance * angle.sin()];
+
         let corners: Vec<(f64, f64)> =
             (0..COUNT).map(|index| on_ray((0.3 + f64::from(index)) * STEP, RADIUS).into()).collect();
+
         let wall = candidates(&corners);
 
         for offset in [-0.1, -0.03, 0.0, 0.05, 0.12] {
@@ -913,10 +968,12 @@ mod tests {
 
         for target in [[0.0, 3.0], [0.0, 0.5], [0.5, 1.0]] {
             let [a, b] = [1, 2].map(|start| placed(&wall, start, target));
+
             assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5, "{target:?}: {a:?} {b:?}");
         }
 
         let [x, y] = placed(&wall, 2, [0.0, 0.5]);
+
         assert!(x.hypot(y) < 1e-5);
     }
 }

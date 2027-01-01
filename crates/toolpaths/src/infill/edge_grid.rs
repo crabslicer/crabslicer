@@ -23,6 +23,7 @@ pub(super) struct EdgeGrid {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Closest {
     pub side: Side,
+
     /// How far along the side it is, from 0 to 1.
     pub part: f64,
 }
@@ -115,6 +116,7 @@ impl EdgeGrid {
         let range = |place: i64, count: i64| {
             (place - radius).max(0) / self.size..=((place + radius) / self.size).min(count - 1)
         };
+
         let columns = range(point.x - self.origin.x, self.columns);
         let mut least = radius as f64;
         let mut closest = None;

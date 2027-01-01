@@ -47,6 +47,7 @@ pub enum Field {
         key: &'static str,
         names: &'static [Name],
     },
+
     /// The slicer cannot do it.
     NotYet,
 }
@@ -204,23 +205,28 @@ mod tests {
             match row.field {
                 Field::Number { key, least, most, .. } => {
                     let usual = number(key, &plan.settings, &changes);
+
                     assert!((least..=most).contains(&usual), "{key} {usual}");
 
                     let other = if key.contains("height") { 0.16 } else { usual + 1.0 };
                     set_number(key, other, &plan.settings, &mut changes);
+
                     assert!(row.is_changed(&changes));
                     assert_eq!(number(key, &plan.settings, &changes), other);
                     assert_eq!(super::change(&plan, &changes).unwrap().settings.number(key, 0), other, "{key}");
 
                     set_number(key, usual, &plan.settings, &mut changes);
+
                     assert!(!row.is_changed(&changes));
                 }
                 Field::Choice { key, names } => {
                     let usual = choice(key, &plan.settings, &changes).to_owned();
+
                     assert!(names.iter().any(|name| name.1 == usual), "{key} {usual}");
 
                     for (_, name) in names {
                         choose(key, name, &plan.settings, &mut changes);
+
                         assert_eq!(row.is_changed(&changes), *name != usual);
                         assert_eq!(super::change(&plan, &changes).unwrap().settings.choice(key), *name);
                     }
@@ -238,6 +244,7 @@ mod tests {
             let count = groups.len();
             groups.sort();
             groups.dedup();
+
             assert!(count > 0 && count == groups.len(), "{}", tab.name());
         }
     }
@@ -245,6 +252,7 @@ mod tests {
     #[test]
     fn says_what_cannot_be_printed() {
         let changes = Changes::from([("layer_height", "0.9".to_owned())]);
+
         assert!(super::change(&example().plan.unwrap(), &changes).unwrap_err().contains("nozzle"));
     }
 }

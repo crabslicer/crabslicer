@@ -278,6 +278,7 @@ fn distance_to_segment_squared(point: Point, a: Point, b: Point) -> f64 {
         point.distance_squared(b)
     } else {
         let (dx, dy) = (along * vx - px, along * vy - py);
+
         dx * dx + dy * dy
     }
 }
@@ -327,14 +328,17 @@ mod tests {
     #[test]
     fn area_is_signed_by_direction() {
         let mut polygon = square();
+
         assert_eq!(polygon.area(), 100.0);
         assert!(polygon.is_counter_clockwise());
 
         polygon.points.reverse();
+
         assert_eq!(polygon.area(), -100.0);
         assert!(!polygon.is_counter_clockwise());
 
         polygon.make_counter_clockwise();
+
         assert_eq!(polygon.area(), 100.0);
     }
 
@@ -358,11 +362,13 @@ mod tests {
     #[test]
     fn bounds_go_around_everything() {
         let bounds = Bounds::of([Point::new(3, -2), Point::new(-1, 5), Point::new(0, 0)]).unwrap();
+
         assert_eq!((bounds.min, bounds.max), (Point::new(-1, -2), Point::new(3, 5)));
         assert_eq!(Bounds::of([]), None);
         assert_eq!(Bounds::of_polygons([&Polygon::default(), &square()]), Bounds::of_polygons([&square()]));
 
         let beside = Bounds { min: Point::new(4, 0), max: Point::new(9, 9) };
+
         assert!(!bounds.overlaps(beside));
         assert!(bounds.grown(1).overlaps(beside));
     }

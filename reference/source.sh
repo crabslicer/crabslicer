@@ -13,6 +13,7 @@ if [ ! -d "$SOURCE" ]; then
         https://github.com/OrcaSlicer/OrcaSlicer.git "$SOURCE"
     git -C "$SOURCE" sparse-checkout set src/libslic3r deps_src resources/profiles
 fi
+
 [ -d "$SOURCE/resources/profiles" ] || git -C "$SOURCE" sparse-checkout add resources/profiles
 
 [ "$(git -C "$SOURCE" rev-parse HEAD)" = "$COMMIT" ] || { echo "$SOURCE is not OrcaSlicer $VERSION" >&2; exit 1; }

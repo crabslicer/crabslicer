@@ -68,6 +68,7 @@ fn a_square_is_filled_with_one_line_wherever_its_outline_starts() {
 
     for _ in 0..4 {
         assert_eq!(fill(filling, &square).len(), 1);
+
         square.outline.points.rotate_left(1);
     }
 }
@@ -90,9 +91,11 @@ fn lines_do_not_cross_a_hole() {
         for distance in [25.0, 5.0, 7.5, 8.5] {
             let filling = Filling { is_adjusted: false, ..rectilinear(5.0, 5.0 / distance, angle) };
             let paths = fill(filling, &region);
+
             assert!((1..=3).contains(&paths.len()), "{angle} {distance}: {}", paths.len());
 
             let outside = cut_paths(Operation::Difference, paths.iter().map(Vec::as_slice), &limit).unwrap();
+
             assert!(outside.is_empty(), "{angle} {distance}");
         }
     }
@@ -105,6 +108,7 @@ fn a_turned_square_keeps_all_its_lines() {
     let filling = Filling { layer: 66, z: 20.15, ..rectilinear(0.654498, 1.0, PI / 4.0) };
 
     let paths = fill(filling, &region);
+
     assert_eq!(paths.len(), 1);
     assert!(path_length(&paths[0]) > 400.0 * MM);
 }
@@ -116,6 +120,7 @@ fn is_filled_up(region: &Region, spacing: f64, angle: f32, density: f64) -> bool
 
     let lines: Vec<Polygon> =
         filled.paths.iter().flat_map(|path| widen_path(path, width, Corner::Square, End::Flat).unwrap()).collect();
+
     let lines = offset_polygons(&lines, SAFETY_OFFSET, Corner::default()).unwrap();
     // The walls cover a little of it.
     let inside = offset(std::slice::from_ref(region), -(0.2 * spacing * MM) as f32, Corner::default()).unwrap();
@@ -137,6 +142,7 @@ fn full_infill_leaves_nothing_open() {
         (60327567, 19047892), (59963609, 19493297), (59695865, 19994587), (59531222, 20539379), (59515153, 20697500),
         (58502480, 20697500), (58502480, 5422499),
     ];
+
     let region = Region::new(Polygon::new(points.map(|(x, y)| Point::new(x, y)).to_vec()), Vec::new());
 
     assert!(is_filled_up(&region, 0.55, 0.0, 1.0));
@@ -160,10 +166,12 @@ fn lines_that_end_next_to_each_other_become_one() {
     // A pair 1 mm apart, and a line far from both.
     let lines = [0.0, 1.0, 20.0].map(|y| line((0.0, y), (10.0, y))).to_vec();
     let joined = join(lines, true);
+
     assert_eq!(joined.len(), 2);
 
     // Both, and the 1 mm between them. Joined at both ends it would be a ring.
     let pair = joined.iter().find(|path| path.len() == 4).unwrap();
+
     assert!((path_length(pair) / 1e6 - 21.0).abs() < 1e-6);
     assert_ne!(pair.first(), pair.last());
 }
@@ -185,7 +193,9 @@ fn lines_are_not_joined_across_another() {
     let joined = join(lines, true);
 
     assert_eq!(joined.len(), 2);
+
     let pair = joined.iter().find(|path| path.len() == 4).unwrap();
+
     assert_eq!((pair[0].x, pair[3].x), (0, 0));
 }
 
@@ -196,12 +206,15 @@ fn lines_with_a_direction_are_joined_from_end_to_start() {
     assert_eq!(join(vec![line(a, b), line(d, c)], false).len(), 2);
 
     let joined = join(vec![line(c, d), line(a, b)], false);
+
     assert_eq!(joined.len(), 1);
 
     let place = |point: (f64, f64)| {
         let point = polygon(&[point]).points[0];
+
         joined[0].iter().position(|&other| other == point).unwrap()
     };
+
     assert_eq!(joined[0].len(), 4);
     assert!(place(a) < place(b) && place(c) < place(d));
 }
@@ -222,6 +235,7 @@ fn random_numbers(mut state: u64) -> impl FnMut(i64) -> i64 {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
+
         (state % limit as u64) as i64
     }
 }
@@ -243,10 +257,12 @@ fn every_pattern_uses_as_much_as_its_density_says() {
                         z: 0.2 * (layer + 1) as f64,
                         ..rectilinear(0.45, density, PI / 4.0)
                     };
+
                     fill(filling, &region)
                 })
                 .map(|path| path_length(&path) / MM)
                 .sum();
+
             let actual = length / 12.0 * 0.45 / (40.0 * 40.0);
 
             assert!((actual / density - 1.0).abs() < 0.08, "{pattern:?} at {density}: {actual}");
@@ -282,6 +298,7 @@ fn a_bridge_runs_in_its_own_direction() {
 
         if start.distance_squared(end) > MM * MM {
             let angle = ((end.y - start.y) as f64).atan2((end.x - start.x) as f64);
+
             assert!(((angle - 0.3) / std::f64::consts::PI).rem_euclid(1.0).min(0.5) < 1e-4, "{angle}");
         }
     }
@@ -305,6 +322,7 @@ fn lines_that_fit_keep_their_distance() {
     for pattern in [Pattern::Rectilinear, Pattern::Monotonic] {
         let filled =
             |width: f64| Filling { pattern, ..rectilinear(usual, 1.0, 0.0) }.fill(&rectangle(20.0, width)).unwrap();
+
         // Just enough for two lines, in whole units, and a little more.
         let (narrow, wide) = (filled(((2.0 * usual * 1e6).floor() + 1.0) / 1e6), filled(0.7));
 
@@ -330,6 +348,7 @@ fn regions_of_any_shape_are_filled_inside() {
         let pattern = ALL_PATTERNS[round % ALL_PATTERNS.len()];
         let density = [0.05, 0.2, 0.6, 1.0][random(4) as usize];
         let longest_anchor: f32 = [0.0, 2.0, 1000.0][random(3) as usize];
+
         let filling = Filling {
             pattern,
             anchor: longest_anchor.min(random(3) as f32),
@@ -347,6 +366,7 @@ fn regions_of_any_shape_are_filled_inside() {
             }
 
             let outside = cut_paths(Operation::Difference, paths.iter().map(Vec::as_slice), &limit).unwrap();
+
             assert!(outside.is_empty(), "round {round}, {pattern:?}: {outside:?}");
         }
     }
@@ -355,16 +375,20 @@ fn regions_of_any_shape_are_filled_inside() {
 #[test]
 fn loose_lines_are_ordered_to_save_travel() {
     let mut random = random_numbers(88_172_645_463_325_252);
+
     let paths: Vec<Path> = (0..80)
         .map(|_| {
             let (x, y) = (random(100_000_000), random(100_000_000));
+
             vec![Point::new(x, y), Point::new(x + random(5_000_000), y + random(5_000_000))]
         })
         .collect();
+
     let travel =
         |paths: &[Path]| -> f64 { paths.windows(2).map(|pair| pair[0][1].distance_squared(pair[1][0]).sqrt()).sum() };
 
     let ordered = order_paths(paths.clone(), Scale::default());
+
     assert!(travel(&ordered) < 0.3 * travel(&paths));
 
     // The same lines, some of them the other way.
@@ -374,12 +398,16 @@ fn loose_lines_are_ordered_to_save_travel() {
             .map(|path| {
                 let mut path = path.clone();
                 path.sort();
+
                 path
             })
             .collect();
+
         paths.sort();
+
         paths
     };
+
     assert_eq!(sorted(&ordered), sorted(&paths));
 
     assert!(order_paths(Vec::new(), Scale::default()).is_empty());
@@ -398,18 +426,22 @@ fn the_tree_finds_what_looking_at_every_line_finds() {
             let point = Point::new(random(1200) - 100, random(1200) - 100);
             let distance = |(a, b): (Point, Point)| distance_to_line(a, b, point);
             let least = lines.iter().map(|&line| distance(line)).fold(f64::MAX, f64::min);
+
             assert!((distance(tree.closest(point).unwrap()) - least).abs() < 1e-6);
 
             // Through no corner, for there the two sides would count twice.
             let upright = (Point::new(point.x, -10), Point::new(point.x, 1010));
+
             if outline.iter().all(|corner| corner.x != point.x) {
                 let crossed = lines.iter().filter(|(a, b)| (a.x < point.x) != (b.x < point.x)).count();
                 let crossings = tree.crossings(upright);
+
                 assert_eq!(crossings.len(), crossed);
                 assert!(crossings.is_sorted_by_key(|crossing| crossing.y));
 
                 if outline.iter().all(|corner| corner.y != point.y) && least > 1.0 {
                     let above = crossings.iter().filter(|crossing| crossing.y > point.y).count();
+
                     assert_eq!(tree.is_inside(point), above % 2 == 1);
                 }
             }
@@ -417,6 +449,7 @@ fn the_tree_finds_what_looking_at_every_line_finds() {
     }
 
     let empty = LineTree::new(Vec::new());
+
     assert_eq!(empty.closest(Point::new(0, 0)), None);
     assert!(!empty.is_inside(Point::new(0, 0)));
 }
@@ -434,13 +467,16 @@ fn distance_to_line(a: Point, b: Point, point: Point) -> f64 {
 fn lines_go_on_in_the_region_beside_it() {
     let filling = Filling { longest_anchor: 0.0, anchor: 0.0, ..rectilinear(0.45, 0.2, 0.0) };
     let half = |x: f64| solid(&[(x, 0.0), (x + 10.0, 0.0), (x + 10.0, 10.0), (x, 10.0)]);
+
     let heights = |region: &Region| -> Vec<i64> {
         let mut heights: Vec<i64> = fill(filling, region).iter().map(|path| path[0].y).collect();
         heights.sort();
+
         heights
     };
 
     let left = heights(&half(0.0));
+
     assert!(left.len() > 3);
 
     // To the last digit but one, for the two are turned from different places.

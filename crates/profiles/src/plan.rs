@@ -32,13 +32,16 @@ use crate::{Preset, ProfileError};
 pub struct Plan {
     /// Changed where this slicer does not do what the profile asks for.
     pub settings: Settings,
+
     /// What those changes mean for the print, in plain words.
     pub changes: Vec<&'static str>,
+
     /// The transform of the slices is that of the model, for the caller to set.
     pub regions: RegionParams,
     pub surfaces: SurfaceParams,
     pub walls: WallParams,
     pub infill: InfillParams,
+
     /// With the origin of the models in the middle of the bed.
     pub gcode: GcodeParams,
 }
@@ -58,11 +61,13 @@ impl Plan {
     pub fn from_settings(mut settings: Settings) -> Result<Self, ProfileError> {
         if settings.text("printer_model").starts_with("Bambu Lab") {
             let problem = "Bambu Lab printers take their own kind of file, which is not made here";
+
             return Err(ProfileError::new("printer_model", problem));
         }
 
         if settings.is("belt_printer") {
             let problem = "printers with a belt print at an angle, which is not done here";
+
             return Err(ProfileError::new("belt_printer", problem));
         }
 
@@ -118,14 +123,17 @@ impl Plan {
     pub fn facts(&self, name: &str, time: LocalTime, solids: &[Solid]) -> Result<PrintFacts, ProfileError> {
         let outline = first_layer_outline(solids, &self.infill, &self.gcode)
             .map_err(|error| ProfileError::new("skirt_loops", error.to_string()))?;
+
         let mm = self.infill.scale.mm_per_unit();
         let on_bed = |point: Point| [point.x as f64 * mm, point.y as f64 * mm];
         let first = solids.iter().flat_map(|solid| solid.corners(1, Point::default()));
         let Bounds { min, max } = Bounds::of(first).unwrap_or_default();
         let ([left, front], [right, back]) = (on_bed(min), on_bed(max));
         let position = on_bed(self.gcode.position);
+
         let area = |solid: &Solid| {
             let first = solid.layers.first().into_iter().flatten();
+
             first.map(Region::area).sum::<f64>() * solid.copies.len() as f64
         };
 
@@ -150,6 +158,7 @@ impl Plan {
 
         if most > 0.0 && facts.height > most {
             let problem = format!("the print is {:.1} mm high, and the printer reaches {most} mm", facts.height);
+
             return Err(ProfileError::new("printable_height", problem));
         }
 
@@ -164,6 +173,7 @@ impl Plan {
 
             if excluded.contains(point) {
                 let problem = "the print would be on a part of the bed that the printer needs for itself";
+
                 return Err(ProfileError::new("bed_exclude_area", problem));
             }
         }
@@ -174,6 +184,7 @@ impl Plan {
     /// Fills in the profile's own G-code.
     pub fn custom_gcode(&self, facts: &PrintFacts) -> Result<CustomGcode, ProfileError> {
         let (placeholders, mut memory) = Placeholders::for_print(self.settings.clone(), facts);
+
         let mut fill = |key: &str, values: &[(&str, Variable)]| {
             let template = self.settings.text(key);
 
@@ -183,10 +194,12 @@ impl Plan {
 
             let here: Values = values.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
             let filled = placeholders.fill(template, 0, &here, &mut memory);
+
             filled.map_err(|error| ProfileError::new(key, error.to_string()))
         };
 
         let last = facts.layer_count() as i32 - 1;
+
         // Before the first layer they count from minus one.
         let at = |layer: i32, height: f64| -> [(&'static str, Variable); 4] {
             [
@@ -196,6 +209,7 @@ impl Plan {
                 ("filament_extruder_id", 0.into()),
             ]
         };
+
         let mut custom = CustomGcode {
             start: fill("machine_start_gcode", &[])?,
             filament_start: fill("filament_start_gcode", &at(-1, 0.0))?,
@@ -399,6 +413,7 @@ impl Settings {
 
     fn walls(&self, infill: &InfillParams) -> Result<WallParams, ToolpathError> {
         let widths = &infill.widths;
+
         let flows = |height: f64, first: Option<f64>| -> Result<Flows, ToolpathError> {
             let line = |width: f64| Flow::new(first.unwrap_or(width) as f32, height as f32);
             let inner = line(widths.inner_wall)?;
@@ -482,11 +497,13 @@ impl Settings {
         let least = self.nozzle();
         let bed = self.bed();
         let line_width = number("line_width");
+
         let survives = match self.choice("enable_power_loss_recovery") {
             "enable" => Some(true),
             "disable" => Some(false),
             _ => None,
         };
+
         let deviations = [number("default_junction_deviation"), number("machine_max_junction_deviation")];
         let middle = |axis: usize| Scale::default().scaled((bed.0[axis] + bed.1[axis]) / 2.0).round() as i64;
 
@@ -577,6 +594,7 @@ impl Settings {
         // To the nearest whole number, and to an even one when two are as near.
         let whole = |key: &str| number(key).round_ties_even();
         let extruding = whole("machine_max_acceleration_extruding");
+
         let limit = match flavor {
             Flavor::Repetier => 0.0,
             // Klipper has one for all moves.

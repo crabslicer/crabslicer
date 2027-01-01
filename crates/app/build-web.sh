@@ -21,6 +21,7 @@ wasm-bindgen --target web --no-typescript --remove-name-section --remove-produce
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/crabslicer_app.wasm"
 cp crates/app/web/worker.js "$OUT/app/"
 cp -R target/profiles "$OUT/app/"
+
 for model in $(sed -n 's/.*sample!("[^"]*", "\([^"]*\)", "\([^"]*\)").*/\1\2/p' crates/app/src/files.rs); do
     cp "$model" "$OUT/app/samples/"
 done

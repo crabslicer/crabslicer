@@ -8,8 +8,10 @@
 pub struct Beading {
     /// From outline to outline.
     pub thickness: i64,
+
     /// A width of zero only marks where the innermost line ends, and infill begins.
     pub widths: Vec<i64>,
+
     /// How far the middle of each line is from the first outline.
     pub places: Vec<i64>,
 }
@@ -19,23 +21,32 @@ pub struct Beading {
 pub struct Strategy {
     pub outer_width: i64,
     pub inner_width: i64,
+
     /// How long it takes for one line to become two.
     pub transition_length: i64,
+
     /// How sharp a corner may be before it gets lines of its own.
     pub angle: f32,
+
     /// Part of the outlines thinner than this are not printed.
     pub least_feature: i64,
+
     /// A single line is at least this wide.
     pub least_width: i64,
+
     /// At how much more than a line's width the middle line becomes two.
     pub split_threshold: f64,
+
     /// At how much of a line's width between two lines there is one more.
     pub add_threshold: f64,
     pub most_lines: i64,
+
     /// How much further in the outer wall lies.
     pub outer_offset: i64,
+
     /// Over how many lines in the middle the change of width is spread.
     pub spread: i32,
+
     /// 0.01 mm, and 0.005 mm.
     pub hundredth: i64,
 }
@@ -64,6 +75,7 @@ impl Strategy {
             (self.thickness_of(lines), self.widened_transition(lines), self.thickness_of(lines + 1))
         } else {
             let width = self.width();
+
             (width * lines, self.plain_transition(lines), width * (lines + 1))
         };
 
@@ -79,6 +91,7 @@ impl Strategy {
     fn plain_transition(&self, lines: i64) -> i64 {
         let (lower, upper) = (self.width() * lines, self.width() * (lines + 1));
         let threshold = if lines % 2 == 1 { self.split_threshold } else { self.add_threshold };
+
         (lower as f64 + threshold * (upper - lower) as f64) as i64
     }
 
@@ -140,12 +153,15 @@ impl Strategy {
             let fall = if self.spread >= 2 { 1.0 / radius as f32 * 1.0 / radius as f32 } else { 1.0f32 };
             let left_over = thickness - count * width;
             let middle = (count - 1) as f32 / 2.0;
+
             let weights: Vec<f32> = (0..count)
                 .map(|index| {
                     let away = index as f32 - middle;
+
                     (1.0 - fall * away * away).max(0.0)
                 })
                 .collect();
+
             let total = weights.iter().fold(0.0f32, |sum, weight| sum + weight);
             let mut beading = Beading { thickness, ..Beading::default() };
             let mut filled = 0;
@@ -153,10 +169,12 @@ impl Strategy {
             for (index, weight) in weights.iter().enumerate() {
                 let more = (left_over as f32 * (weight / total)) as i64;
                 let width = if index as i64 == count - 1 { thickness - filled } else { width + more };
+
                 let place = match (beading.places.last(), beading.widths.last()) {
                     (Some(place), Some(last)) => place + (last + width) / 2,
                     _ => width / 2,
                 };
+
                 beading.places.push(place);
                 beading.widths.push(width);
                 filled += width;
@@ -168,6 +186,7 @@ impl Strategy {
         match count {
             2 => {
                 let half = thickness / 2;
+
                 Beading { thickness, widths: vec![half; 2], places: vec![half / 2, thickness - half / 2] }
             }
             1 => Beading { thickness, widths: vec![thickness], places: vec![thickness / 2] },
@@ -182,11 +201,13 @@ impl Strategy {
         }
 
         let (inner_count, inner_thickness) = (count - 2, thickness - 2 * self.outer_width);
+
         let mut beading = if inner_count > 0 && inner_thickness > 0 {
             self.spread_out(inner_thickness, inner_count)
         } else {
             Beading::default()
         };
+
         beading.places.iter_mut().for_each(|place| *place += self.outer_width);
 
         let outer = if count > 2 { (thickness / 2).min(self.outer_width) } else { thickness / count };
@@ -199,6 +220,7 @@ impl Strategy {
         }
 
         beading.thickness = thickness;
+
         beading
     }
 
@@ -335,7 +357,9 @@ mod tests {
         };
 
         assert!(strategy.transition_thickness(1) > 500_000);
+
         let widths = strategy.beading(500_000, 2).widths;
+
         assert_eq!(widths.len(), 2);
         assert!(widths.iter().all(|&width| width <= 450_000), "{widths:?}");
     }

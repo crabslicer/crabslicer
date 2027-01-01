@@ -18,6 +18,7 @@ use crate::value::{Item, Settings, Value};
 #[derive(Clone, Debug)]
 pub struct Preset {
     pub name: String,
+
     /// Of the filament, whoever made it. Empty for other presets.
     pub filament_id: String,
     pub settings: Settings,
@@ -36,6 +37,7 @@ impl Preset {
 #[derive(Clone, Debug)]
 pub struct PrinterModel {
     pub name: String,
+
     /// The nozzles it comes with, as presets call them.
     pub variants: Vec<String>,
 }
@@ -45,6 +47,7 @@ pub struct PrinterModel {
 struct Bases {
     settings: BTreeMap<String, Settings>,
     filament_ids: BTreeMap<String, String>,
+
     /// What those that are there to be included say that is not usual.
     included: BTreeMap<String, Settings>,
 }
@@ -56,6 +59,7 @@ pub struct Brand {
     pub processes: Vec<Preset>,
     pub filaments: Vec<Preset>,
     pub printers: Vec<Preset>,
+
     /// Of the filaments, for the filaments of other brands.
     bases: Bases,
 }
@@ -109,6 +113,7 @@ impl Brand {
             let bytes = read(path).ok_or_else(|| ProfileError::new(path, "there is no such file"))?;
             // Some editors start a file with a mark of how its letters are written.
             let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+
             let json: Json =
                 serde_json::from_slice(bytes).map_err(|error| ProfileError::new(path, error.to_string()))?;
 
@@ -116,6 +121,7 @@ impl Brand {
         };
 
         let index = read(&format!("{name}.json"))?;
+
         let files = |list: &str| -> Vec<(String, String)> {
             let entries = index[list].as_array().into_iter().flatten();
             let entries = entries.filter_map(|entry| Some((entry["name"].as_str()?, entry["sub_path"].as_str()?)));
@@ -168,6 +174,7 @@ impl Brand {
 struct File {
     name: String,
     parent: Option<String>,
+
     /// Whose own settings it takes too, where a later one goes before an earlier one.
     includes: Vec<String>,
     filament_id: String,
@@ -201,6 +208,7 @@ impl File {
                         Json::String(text) => text.clone(),
                         Json::Array(items) => {
                             let Some((definition, _)) = renamed(key, "") else { continue };
+
                             joined(items, definition).ok_or_else(|| wrong(key, "is not a list of text"))?
                         }
                         // Nothing else is a setting.
@@ -256,10 +264,13 @@ impl File {
         for size in sizes.split(',').filter(|size| !size.trim().is_empty()) {
             let (width, rest) = size.split_once('x').ok_or("have no width and height")?;
             let mut parts = rest.split('/');
+
             let side = |text: &str| {
                 let side = leading_number(text).map(|(side, _)| side);
+
                 side.filter(|side| *side > 0.0 && *side < 1000.0).ok_or("are too small or too large")
             };
+
             let (width, height) = (side(width)?, side(parts.next().unwrap_or_default())?);
             let kind = parts.next().filter(|kind| !kind.is_empty()).unwrap_or(&usual).to_ascii_uppercase();
 
@@ -302,6 +313,7 @@ impl File {
                 }
 
                 let settings = bases.settings.get(parent).or_else(|| shared?.settings.get(parent));
+
                 settings
                     .ok_or_else(|| ProfileError::new(path, format!("it goes on from “{parent}”, which is unknown")))?
             }
@@ -336,6 +348,7 @@ impl File {
             }
 
             bases.settings.entry(self.name).or_insert(settings);
+
             return Ok(None);
         }
 
@@ -343,6 +356,7 @@ impl File {
 
         if kind == PresetKind::Printer {
             let (model, variant) = (settings.text("printer_model"), settings.text("printer_variant"));
+
             let is_known =
                 |known: &PrinterModel| known.name == model && known.variants.iter().any(|own| own == variant);
 

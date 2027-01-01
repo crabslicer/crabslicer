@@ -78,6 +78,7 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::FAILURE,
         Err(failure) => {
             eprintln!("{failure}");
+
             ExitCode::from(2)
         }
     }
@@ -108,6 +109,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
     match &case.stage {
         Stage::Surfaces(params) => {
             let surfaces = find_surfaces(&layers, params, &|| false)?;
+
             Ok(surfaces.into_iter().map(|layer| layer.into_iter().map(named).collect()).collect())
         }
         Stage::Walls(params) => Ok(make_walls(&layers, params, &|| false)?.into_iter().map(named_walls).collect()),
@@ -116,11 +118,13 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
             let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print.infill, &|| false)?;
+
             let fills = if matches!(case.stage, Stage::Fills(_)) {
                 make_infill(&areas, &heights, &print.infill, &|| false)?
             } else {
                 vec![Vec::new(); areas.len()]
             };
+
             let named = |(areas, fills): (Vec<_>, Vec<_>)| {
                 areas.into_iter().map(named_area).chain(named_infill(fills)).collect()
             };
@@ -129,16 +133,19 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
         }
         Stage::Gcode(settings) => {
             let (print, params, parts) = &**settings;
+
             let parts: Vec<MadePart> = parts
                 .iter()
                 .map(|part| MadePart::new(&layers, even_heights(&print.infill, part.layers.len()), part, print))
                 .collect::<Result<_, _>>()?;
+
             let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();
 
             Ok(named_gcode(make_gcode(&objects, &print.infill, params, &CustomGcode::default(), &|| false)?))
         }
         _ => {
             let to_named = |layer: Vec<Region>| layer.into_iter().map(|region| (PLAIN.to_owned(), region)).collect();
+
             Ok(layers.into_iter().map(to_named).collect())
         }
     }
@@ -166,6 +173,7 @@ fn surface_numbers(params: &SurfaceParams) -> Vec<f64> {
         f64::from(u8::from(params.has_second_bridge_layer)),
         params.vase_bottom_layers.map_or(-1.0, |count| count as f64),
     ];
+
     numbers.extend(expansion_numbers(params));
 
     numbers
@@ -179,6 +187,7 @@ fn expansion_numbers(params: &SurfaceParams) -> [f64; 6] {
             ExpansionDirection::Inward => 1.0,
             ExpansionDirection::Outward => 2.0,
         };
+
         let has_one_wall = f64::from(u8::from(expansion.has_one_wall));
         let ExpansionLines { wall_spacing, top_width } = expansion.lines;
 
@@ -190,6 +199,7 @@ fn expansion_numbers(params: &SurfaceParams) -> [f64; 6] {
 fn lines_of(layer: &[(String, Region)]) -> String {
     let line = |kind: &str, polygon: &Polygon| {
         let points: Vec<String> = polygon.points.iter().map(|point| format!("{},{}", point.x, point.y)).collect();
+
         format!("{kind} {}\n", points.join(" "))
     };
 
@@ -226,6 +236,7 @@ struct Tally {
     identical: usize,
     same_contours: usize,
     different: usize,
+
     /// By the name of the case.
     different_in: BTreeMap<String, usize>,
 }
@@ -280,6 +291,7 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
+
         return Err(format!("{model}, {}: the reference failed ({}): {message}", case.name, output.status).into());
     }
 
@@ -346,11 +358,13 @@ fn canonical(regions: Vec<(String, Region)>) -> Vec<Canonical> {
         .map(|(name, region)| {
             let mut holes: Vec<_> = region.holes.into_iter().map(from_smallest).collect();
             holes.sort();
+
             (name, from_smallest(region.outline), holes)
         })
         .collect();
 
     regions.sort();
+
     regions
 }
 
@@ -374,6 +388,7 @@ fn encode(case: &Case) -> Vec<u8> {
         SlicingMode::Positive => 2,
         SlicingMode::PositiveLargestContour => 3,
     };
+
     let stage = match case.stage {
         Stage::Contours => 0,
         Stage::Regions => 1,
@@ -383,6 +398,7 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Fills(_) => 5,
         Stage::Gcode(_) => 6,
     };
+
     let mut settings = match &case.stage {
         Stage::Surfaces(params) => surface_numbers(params),
         Stage::Walls(params) => wall_numbers(params),
@@ -390,11 +406,13 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Gcode(settings) => gcode_numbers(&settings.0, &settings.1),
         _ => Vec::new(),
     };
+
     assert!(settings.len() <= NUMBERS, "the reference reads fewer numbers than {}", settings.len());
     settings.resize(NUMBERS, 0.0);
 
     let [vertices, triangles, heights] =
         [case.mesh.vertices.len(), case.mesh.triangles.len(), case.heights.len()].map(|count| count as u32);
+
     let lengths = [case.params.closing_radius.into(), case.params.extra_offset.into(), case.params.resolution];
 
     let mut bytes = Vec::new();

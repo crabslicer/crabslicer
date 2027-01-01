@@ -84,6 +84,7 @@ fn escape_if_list(key: &str, text: &str) -> String {
 enum Outcome {
     Same(usize),
     Different(String),
+
     /// By neither this nor any other printer of its kind.
     NotMade(String),
 }
@@ -120,22 +121,27 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let layers = slice_regions(&mesh, &heights.middles(), &plan.regions, &never)?;
     let parts = if task.has_several { Part::several(layers.len()) } else { Part::whole(layers.len()) };
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
+
     // Those that are not as high are as if the model ended on top of their last layer.
     let heights_of = |part: &Part| match part.layers.len() {
         count if count == layers.len() => heights.clone(),
         count => plan.layer_heights(heights.top(count - 1)),
     };
+
     let made: Vec<MadePart> =
         parts.iter().map(|part| MadePart::new(&layers, heights_of(part), part, &print)).collect::<Result<_, _>>()?;
+
     let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
 
     let time = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
     let facts = plan.facts("model", time, &solids)?;
+
     let custom = match plan.custom_gcode(&facts) {
         Ok(custom) => custom,
         Err(error) => return Ok(Err(error.to_string())),
     };
+
     let custom = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom };
     let gcode = make_gcode(&objects, &plan.infill, &plan.gcode, &custom, &never)?;
 
@@ -166,6 +172,7 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
 
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
+
         return Ok(Outcome::Different(format!("the reference failed ({}): {message}", output.status)));
     }
 
@@ -202,12 +209,14 @@ fn settings_and_texts(settings: &Settings, custom: &CustomGcode, layers: usize, 
         "" => String::new(),
         _ => format!("{{\"{}\"}}", escaped(text)),
     };
+
     let with_place = |key: &str, text: &str| match PLACES.iter().find(|(own, _)| asks_for_places && *own == key) {
         Some((_, place)) => {
             format!("{place}\n{}", quoted(key, text.split_once('\n').map_or("", |(_, rest)| rest)))
         }
         None => quoted(key, text),
     };
+
     let mut write = |name: &str, text: String| {
         let _ = writeln!(lines, "text\t{name}\t{}", escaped(&text));
     };
@@ -241,8 +250,10 @@ fn difference(expected: &Layers, actual: &Layers) -> Outcome {
         if same < expected.len().max(actual.len()) {
             let near = |lines: &[(String, _)]| -> String {
                 let lines = lines.iter().skip(same.saturating_sub(1)).take(4);
+
                 lines.map(|(line, _)| format!("\n      {}", line.chars().take(120).collect::<String>())).collect()
             };
+
             return Outcome::Different(format!(
                 "part {part} of {}, line {same}:\n    original{}\n    port{}",
                 expected.len(),
@@ -270,6 +281,7 @@ pub fn compare(reference: &Path, folder: &Path, model: &Path) -> Result<bool, Fa
 
     let next = AtomicUsize::new(0);
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2));
+
     let work = |worker: usize| {
         let job = jobs.join(format!("{worker}.bin"));
         let mut outcomes = Vec::new();
@@ -290,9 +302,12 @@ pub fn compare(reference: &Path, folder: &Path, model: &Path) -> Result<bool, Fa
 
         outcomes
     };
+
     let work = &work;
+
     let outcomes: Vec<_> = std::thread::scope(|scope| {
         let threads: Vec<_> = (0..workers).map(|worker| scope.spawn(move || work(worker))).collect();
+
         threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
     });
 

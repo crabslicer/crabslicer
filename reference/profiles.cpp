@@ -81,19 +81,24 @@ static void print_definitions()
         std::string flags;
         auto flag = [&flags](bool is_set, char letter) { if (is_set) flags += letter; };
         const ConfigOption *value = nullptr;
+
         for (const DynamicPrintConfig *config : { &process, &filament, &printer, &project })
             if (const ConfigOption *option = config->option(key))
                 value = option;
+
         flag(process.has(key), 'p');
         flag(filament.has(key), 'f');
         flag(printer.has(key), 'm');
         flag(project.has(key), 'j');
         flag(all.option(key) != nullptr, 'a');
+
         if (!value)
             value = all.option(key);
+
         // Of printing with resin, or of the program itself.
         if (!value)
             continue;
+
         flag(def.nullable, 'n');
         flag(value->is_vector() && static_cast<const ConfigOptionVectorBase*>(value)->empty(), 'e');
         flag(print_options_with_variant.count(key), 'P');
@@ -105,6 +110,7 @@ static void print_definitions()
         flag(is_in(filament_extruder_override_keys, key), 'o');
 
         std::string names;
+
         if (def.enum_keys_map && (def.type == coEnum || def.type == coEnums))
             for (const auto &[name, number] : *def.enum_keys_map)
                 names += (names.empty() ? "" : "|") + name + "=" + std::to_string(number);
@@ -119,12 +125,15 @@ static const std::string LIBRARY = "OrcaFilamentLibrary";
 static bool load(PresetBundle &into, const char *folder, const std::string &brand, const PresetBundle *base)
 {
     into.set_is_validation_mode(false);
+
     try {
         into.load_vendor_configs_from_json(folder, brand, PresetBundle::LoadSystem,
                                            ForwardCompatibilitySubstitutionRule::EnableSilent, base);
+
         return true;
     } catch (const std::exception &) {
         printf("error\t%s\n", brand.c_str());
+
         return false;
     }
 }
@@ -135,11 +144,14 @@ static void print_presets(const char *folder)
         for (const Preset &preset : presets) {
             if (preset.is_default)
                 continue;
+
             printf("preset\t%s\t%s\t%s\n", brand.c_str(), kind, preset.name.c_str());
+
             for (const std::string &key : preset.config.keys())
                 printf("%s\t%s\n", key.c_str(), text(*preset.config.option(key)).c_str());
         }
     };
+
     auto print_all = [&](const std::string &brand, const PresetBundle &bundle) {
         print(brand, "process", bundle.prints);
         print(brand, "filament", bundle.filaments);
@@ -147,15 +159,21 @@ static void print_presets(const char *folder)
     };
 
     PresetBundle shared;
+
     if (load(shared, folder, LIBRARY, nullptr))
         print_all(LIBRARY, shared);
+
     std::vector<std::string> brands;
+
     for (const auto &entry : boost::filesystem::directory_iterator(folder))
         if (entry.path().extension() == ".json" && entry.path().stem() != LIBRARY && entry.path().stem() != "blacklist")
             brands.push_back(entry.path().stem().string());
+
     std::sort(brands.begin(), brands.end());
+
     for (const std::string &brand : brands) {
         PresetBundle own;
+
         if (load(own, folder, brand, &shared))
             print_all(brand, own);
     }
@@ -164,8 +182,10 @@ static void print_presets(const char *folder)
 static std::string unescaped(const std::string &text)
 {
     std::string plain;
+
     if (!unescape_string_cstyle(text, plain))
         throw std::runtime_error("cannot read " + text);
+
     return plain;
 }
 
@@ -190,30 +210,39 @@ static void settle(DynamicPrintConfig &config)
     config.option("print_settings_id", true);
     config.normalize_fdm_1();
     config.normalize_fdm_2(1, 1);
+
     if (config.opt_enum<SeamScarfType>("seam_slope_type") != SeamScarfType::None)
         config.set("has_scarf_joint_seam", true);
+
     int                                        nozzles = 1;
     std::vector<std::vector<NozzleVolumeType>> types;
     bool has_variants = config.support_different_extruders(nozzles);
     int  volume_types = config.get_extruder_nozzle_volume_count(nozzles, types);
+
     if (nozzles > 1 || has_variants) {
         config.update_values_to_printer_extruders(config, nozzles, volume_types, types, printer_options_with_variant_2, "printer_extruder_id", "printer_extruder_variant", 2);
         config.update_values_to_printer_extruders(config, nozzles, volume_types, types, printer_options_with_variant_1, "printer_extruder_id", "printer_extruder_variant");
         config.update_values_to_printer_extruders(config, nozzles, volume_types, types, print_options_with_variant, "print_extruder_id", "print_extruder_variant");
     }
+
     std::set<std::string> filament_keys = filament_options_with_variant;
     filament_keys.insert("filament_self_index");
+
     if (nozzles > 1 || has_variants || config.has_multi_variant_filament()) {
         DynamicPrintConfig original = config;
         config.update_values_to_printer_extruders_for_multiple_filaments(original, nozzles, volume_types, filament_keys, "filament_self_index", "filament_extruder_variant");
     }
 
     std::vector<int> extruders = config.option<ConfigOptionInts>("filament_map")->values;
+
     for (int &extruder : extruders)
         -- extruder;
+
     bool is_cut = config.option<ConfigOptionInt>("enable_long_retraction_when_cut")->value == LongRectrationLevel::EnableFilament;
+
     for (const std::string &key : print_config_def.extruder_retract_keys()) {
         const ConfigOption *own = config.option("filament_" + key);
+
         if (own && (is_cut || (key != "long_retractions_when_cut" && key != "retraction_distances_when_cut")))
             config.option(key)->apply_override(own, extruders);
     }
@@ -224,6 +253,7 @@ static void print_prints(const char *folder)
     PresetBundle shared;
     load(shared, folder, LIBRARY, nullptr);
     std::map<std::string, std::unique_ptr<PresetBundle>> brands;
+
     auto bundle = [&](const std::string &brand) -> PresetBundle& {
         if (brand == LIBRARY)
             return shared;
@@ -244,17 +274,21 @@ static void print_prints(const char *folder)
     PlaceholderParser parser(&config);
     PlaceholderParser::ContextData memory;
     std::string line;
+
     while (std::getline(std::cin, line)) {
         std::vector<std::string> words;
         boost::split(words, line, boost::is_any_of("\t"));
         const std::string &command = words.at(0);
+
         if (command == "print") {
             // A printer, a process and a filament, each after its brand.
             const Preset *printer  = bundle(words.at(1)).printers.find_preset(words.at(2));
             const Preset *process  = bundle(words.at(3)).prints.find_preset(words.at(4));
             const Preset *filament = bundle(words.at(5)).filaments.find_preset(words.at(6));
+
             if (!printer || !process || !filament)
                 throw std::runtime_error("no such presets: " + line);
+
             auto choose = [](Preset &into, const Preset &preset) { into.config = preset.config; into.filament_id = preset.filament_id; };
             choose(together.printers.get_edited_preset(), *printer);
             choose(together.prints.get_edited_preset(), *process);
@@ -270,14 +304,18 @@ static void print_prints(const char *folder)
             outputs.clear();
             memory.global_config = std::make_unique<DynamicConfig>();
             PresetWithVendorProfile of_printer(*printer, printer->vendor), of_process(*process, process->vendor), of_filament(*filament, filament->vendor);
+
             printf("print\t%d%d%d\n", is_compatible_with_printer(of_process, of_printer), is_compatible_with_printer(of_filament, of_printer),
                    is_compatible_with_print(of_filament, of_process, of_printer));
+
             for (const std::string &key : config.keys())
                 printf("%s\t%s\n", key.c_str(), text(*config.option(key)).c_str());
         } else if (command == "value" || command == "output") {
             ConfigOption *option = new_option(words.at(2));
+
             if (!option->deserialize(unescaped(boost::algorithm::join(std::vector<std::string>(words.begin() + 3, words.end()), "\t"))))
                 throw std::runtime_error("cannot read " + line);
+
             if (command == "value")
                 parser.set(words.at(1), option);
             else
@@ -295,6 +333,7 @@ static void print_prints(const char *folder)
 int main(int argc, char **argv)
 {
     boost::log::core::get()->set_logging_enabled(false);
+
     if (argc == 2 && !strcmp(argv[1], "definitions"))
         print_definitions();
     else if (argc == 3 && !strcmp(argv[1], "presets"))
@@ -303,5 +342,6 @@ int main(int argc, char **argv)
         print_prints(argv[2]);
     else
         return 2;
+
     return 0;
 }

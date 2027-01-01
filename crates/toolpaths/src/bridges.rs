@@ -23,6 +23,7 @@ pub(crate) fn bridge_direction(floating: &[(Point, Point)], area: &[&Polygon], s
         }
 
         let length = (x * x + y * y).sqrt();
+
         return ((x / length).into(), (y / length).into());
     }
 
@@ -64,13 +65,16 @@ fn shorter_axis(area: &[&Polygon], scale: Scale) -> Vector {
     let mut first: Vector = (0.0, 0.0);
     let mut second: Vector = (0.0, 0.0);
     let mut mixed = 0.0f32;
+
     let to_mm = |point: Point| {
         let mm = |units: i64| (units as f64 * scale.mm_per_unit()) as f32;
+
         (mm(point.x), mm(point.y))
     };
 
     for polygon in area {
         let points: Vec<Vector> = polygon.points.iter().map(|&point| to_mm(point)).collect();
+
         let Some(&a) = points.first() else {
             continue;
         };
@@ -83,6 +87,7 @@ fn shorter_axis(area: &[&Polygon], scale: Scale) -> Vector {
 
             let square = |a: f32, b: f32, c: f32| doubled * (a * a + b * b + b * c + c * c + a * (b + c)) / 12.0;
             let mean = |a: f32, b: f32, c: f32| doubled * (a + b + c) / 6.0;
+
             let both = doubled
                 * (1.0 / 24.0)
                 * (a.1 * (b.0 + c.0)

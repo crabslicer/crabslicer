@@ -42,6 +42,7 @@ impl VertexMerger {
 
             *self.seen.entry(corner.map(f32::to_bits)).or_insert_with(|| {
                 vertices.push(corner);
+
                 (vertices.len() - 1) as u32
             })
         });
@@ -79,6 +80,7 @@ fn read_binary_stl(records: &[u8]) -> Result<TriangleMesh, ReadError> {
     for record in records.as_chunks::<50>().0 {
         let float = |index: usize| {
             let at = index * 4;
+
             f32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]])
         };
 

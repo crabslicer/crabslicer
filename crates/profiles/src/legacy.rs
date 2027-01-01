@@ -80,6 +80,7 @@ pub fn renamed(key: &str, text: &str) -> Option<(&'static Definition, String)> {
             _,
         ) => {
             let text = text.replace("Normal", "Standard").replace("Big Traffic", "High Flow");
+
             return Some((definition(key)?, text));
         }
         ("extruder_type", _) => return Some((definition(key)?, text.replace("DirectDrive", "Direct Drive"))),
@@ -140,8 +141,10 @@ pub fn renamed(key: &str, text: &str) -> Option<(&'static Definition, String)> {
 fn of_material(text: &str) -> String {
     let unquoted = |name: &str| {
         let inner = name.strip_prefix('"').and_then(|name| name.strip_suffix('"'));
+
         inner.unwrap_or(name).to_owned()
     };
+
     let names: Vec<String> = text.split(';').map(unquoted).collect();
 
     if !names.iter().any(|name| name == "ASA-Aero") {
@@ -149,6 +152,7 @@ fn of_material(text: &str) -> String {
     }
 
     let spelled = |name: &String| format!("\"{}\"", if name == "ASA-Aero" { "ASA-AERO" } else { name });
+
     names.iter().map(spelled).collect::<Vec<_>>().join(";")
 }
 

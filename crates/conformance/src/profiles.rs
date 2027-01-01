@@ -286,6 +286,7 @@ impl Case {
         let settings = Settings::combine(printer, process, filament);
         let (placeholders, mut memory) = Placeholders::for_print(settings.clone(), &facts());
         let here = here();
+
         let mut case = Self {
             name: format!("{} with {} and {}", printer.name, process.name, filament.name),
             question: format!(
@@ -307,10 +308,12 @@ impl Case {
             for (name, variable) in values {
                 // Not rounded, as the original has them.
                 let numbers = (0..).map_while(|index| variable.number(index)).map(|number| number.to_string());
+
                 let text = match variable.kind() {
                     Kind::Float => numbers.collect::<Vec<_>>().join(","),
                     _ => escaped(&variable.to_text()),
                 };
+
                 let _ = writeln!(case.question, "{kind}\t{name}\t{}\t{text}", type_name(variable));
             }
         }
@@ -374,6 +377,7 @@ fn compare_prints(reference: &Path, folder: &Path) -> Result<bool, Failure> {
 
     for case in &mut cases {
         let mut is_identical = true;
+
         let mut check = |what: &str, original: &str, port: &str| {
             if original != port {
                 is_identical = false;
@@ -383,10 +387,13 @@ fn compare_prints(reference: &Path, folder: &Path) -> Result<bool, Failure> {
                 // Of the same kind, a few say enough.
                 if *times <= 2 {
                     let same = original.bytes().zip(port.bytes()).take_while(|(a, b)| a == b).count();
+
                     let near = |text: &str| -> String {
                         let bytes = &text.as_bytes()[same.saturating_sub(40).min(text.len())..];
+
                         String::from_utf8_lossy(&bytes[..bytes.len().min(160)]).into_owned()
                     };
+
                     println!("DIFFER {}, {what}:\n  original {}\n  port     {}", case.name, near(original), near(port));
                 }
             }
@@ -411,10 +418,12 @@ fn compare_prints(reference: &Path, folder: &Path) -> Result<bool, Failure> {
 
         for (key, template, port) in &case.filled {
             let original = lines.next().ok_or("the reference ended early")?;
+
             let (original, reason) = match original.strip_prefix("failed\t") {
                 Some(reason) => ("an error", reason),
                 None => (original.strip_prefix("filled\t").unwrap_or_default(), ""),
             };
+
             let port = port.as_deref().unwrap_or("an error");
             check(&format!("{key} {reason}"), original, port);
             filled += usize::from(!template.is_empty());

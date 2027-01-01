@@ -19,9 +19,11 @@ type Kind = u8;
 pub enum Group {
     Line(LineKind),
     Travel,
+
     /// Goes back over a line with the filament pulled back.
     Wipe,
     Retraction,
+
     /// The filament is pushed forward again.
     Restart,
     Still,
@@ -85,6 +87,7 @@ pub enum ColorBy {
     LineWidth,
     LineHeight,
     LayerTime,
+
     /// So that one slow layer does not make all others look the same.
     LayerTimeLog,
     Fan,
@@ -212,6 +215,7 @@ pub struct Totals {
     pub wipe: Total,
     pub retraction: Total,
     pub restart: Total,
+
     /// Loading the filament.
     pub other: Total,
 }
@@ -221,6 +225,7 @@ impl Totals {
         let mut all = Total::default();
         let others = [&self.travel, &self.wipe, &self.retraction, &self.restart, &self.other];
         self.lines.iter().chain(others).for_each(|total| all.add(*total));
+
         all
     }
 }
@@ -232,28 +237,39 @@ pub struct Step {
     /// It starts where the one before ends.
     pub to: [f32; 3],
     pub time: f32,
+
     /// Of the G-code, counted from one.
     pub line: u32,
+
     /// As the G-code says.
     pub speed: f32,
+
     /// Of the line, across it. Where there is no line, how many millimetres of filament are pushed forward.
     area: f32,
+
     /// In micrometres.
     width: u16,
     height: u16,
     kind: Kind,
+
     /// In percent.
     pub fan: u8,
+
     /// Of the nozzle, in degrees Celsius.
     temperature: u16,
+
     /// On average, without what the printer waits.
     real_speed: f32,
+
     /// In steps of 10 mm/s².
     acceleration: u16,
+
     /// In steps of 0.01 mm/s.
     jerk: u16,
+
     /// In steps of 0.0001.
     pressure_advance: u16,
+
     /// The real speed at the start, at most and at the end, in steps of 0.02 mm/s.
     speeds: [u16; 3],
 }
@@ -281,6 +297,7 @@ pub struct Course {
     rising: f32,
     steady: f32,
     falling: f32,
+
     /// At the start, at most and at the end, in millimetres a second.
     speeds: [f32; 3],
 }
@@ -298,11 +315,13 @@ impl Course {
         let missing = top * moving - length;
         let (up, down) = ((top - start).max(0.0), (top - end).max(0.0));
         let changes = up * up + down * down;
+
         let (rising, falling) = if missing > 0.0 && changes > 0.0 {
             let acceleration = changes / (2.0 * missing);
             let (rising, falling) = (up / acceleration, down / acceleration);
             // Speeds are rounded, so that both could take a little too long.
             let fit = (moving / (rising + falling)).min(1.0);
+
             (rising * fit, falling * fit)
         } else {
             (0.0, 0.0)
@@ -310,6 +329,7 @@ impl Course {
 
         // Rounding must not make it less than nothing.
         let steady = (moving - rising - falling).max(0.0);
+
         Self { waiting: step.time - moving, rising, steady, falling, speeds }
     }
 
@@ -329,21 +349,26 @@ impl Course {
         let next = corners.iter().position(|[time, _]| f64::from(*time) > seconds);
         let Some(next) = next.filter(|next| *next > 0) else { return self.speeds[2] };
         let ([from, low], [to, high]) = (corners[next - 1], corners[next]);
+
         low + (high - low) * (seconds as f32 - from) / (to - from)
     }
 
     /// How far it is after some seconds, where the end is 1.
     fn part(&self, seconds: f64) -> f32 {
         let corners = self.corners();
+
         let far = |until: f32| -> f32 {
             let pieces = corners.windows(2).map(|piece| {
                 let ([from, low], [to, high]) = (piece[0], piece[1]);
                 let passed = (until - from).clamp(0.0, to - from);
                 let speed = if to > from { low + (high - low) * passed / (to - from) } else { high };
+
                 (low + speed) / 2.0 * passed
             });
+
             pieces.sum()
         };
+
         let whole = far(f32::INFINITY);
 
         if whole > 0.0 { (far(seconds as f32) / whole).min(1.0) } else { 1.0 }
@@ -354,8 +379,10 @@ impl Course {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
     pub group: Group,
+
     /// What the G-code asks for.
     pub wanted: f32,
+
     /// In seconds from now, and millimetres a second.
     pub points: [[f32; 2]; 6],
 }
@@ -365,13 +392,17 @@ pub struct Piece {
 pub struct Deed {
     pub group: Group,
     pub name: &'static str,
+
     /// In millimetres, as the others.
     pub length: f32,
     pub up: f32,
+
     /// It goes straight up or down.
     pub is_upright: bool,
+
     /// How much is pushed forward, where there is no line.
     pub filament: f32,
+
     /// What the G-code asks for, in millimetres a second.
     pub speed: f32,
 }
@@ -390,6 +421,7 @@ struct Before {
     lines: usize,
     travels: usize,
     wipes: usize,
+
     /// For each [`Mark`].
     marks: [usize; 3],
 }
@@ -416,8 +448,10 @@ impl Before {
 pub struct Extras {
     pub travels: bool,
     pub wipes: bool,
+
     /// Where the filament is pulled back, and where it is pushed forward again.
     pub retractions: bool,
+
     /// Of all layers so far.
     pub seams: bool,
     pub nozzle: bool,
@@ -425,8 +459,10 @@ pub struct Extras {
 
 pub struct Playback {
     steps: Vec<Step>,
+
     /// For each layer, the number of the first step after it.
     layer_ends: Vec<u32>,
+
     /// Where the nozzle is at first.
     origin: [f32; 3],
     before: Vec<Before>,
@@ -457,6 +493,7 @@ impl Playback {
             let course = &step.course;
             let moving = course.time();
             let has_line = matches!(step.kind, MoveKind::Extrude | MoveKind::Wipe);
+
             steps.push(Step {
                 to: [x - middle[0], y - middle[1], z],
                 time: step.time,
@@ -520,9 +557,11 @@ impl Playback {
         before.push(now);
 
         let mut first = 0;
+
         let layer_times = layer_ends.iter().map(|&end| {
             let layer = &steps[first..end as usize];
             first = end as usize;
+
             layer.iter().map(|step| step.time).sum()
         });
 
@@ -561,6 +600,7 @@ impl Playback {
 
         let mut before = self.before[step / EVERY];
         self.steps[step / EVERY * EVERY..step].iter().for_each(|step| before.add(step));
+
         before
     }
 
@@ -623,6 +663,7 @@ impl Playback {
             ColorBy::LineHeight => f32::from(step.height) / 1000.0,
             ColorBy::LayerTime | ColorBy::LayerTimeLog => {
                 let layer = self.layer_ends.partition_point(|end| *end as usize <= index);
+
                 self.layer_times.get(layer).copied().unwrap_or_default()
             }
             ColorBy::Fan => step.fan.into(),
@@ -651,6 +692,7 @@ impl Playback {
     pub fn layer_at(&self, at: At) -> usize {
         let index = if at.into > 0.0 { at.done } else { at.done.saturating_sub(1) };
         let layer = self.layer_ends.partition_point(|end| *end as usize <= index);
+
         layer.min(self.layer_ends.len().saturating_sub(1))
     }
 
@@ -683,6 +725,7 @@ impl Playback {
             wanted: self.steps[step].speed,
             points: self.course(step).corners().map(|[time, speed]| [start + time, speed]),
         };
+
         let mut pieces = Vec::new();
         let now = -at.into as f32;
         let mut start = now;
@@ -742,6 +785,7 @@ impl Playback {
             Some(step) if at.into > 0.0 => {
                 let part = self.course(at.done).part(at.into);
                 debug_assert!(step.time > 0.0);
+
                 std::array::from_fn(|axis| from[axis] + (step.to[axis] - from[axis]) * part)
             }
             _ => from,
@@ -796,8 +840,10 @@ impl Playback {
         let from = self.start(at.done);
         let current = self.steps.get(at.done).filter(|_| at.into > 0.0);
         let range = |is_shown: bool, from: usize, to: usize| if is_shown { [from.min(to), to] } else { [0; 2] };
+
         let path =
             |is_shown: bool, group| current.filter(|step| is_shown && step.group() == group).map(|_| [from, nozzle]);
+
         let marks = |is_shown, mark: Mark| range(is_shown, layer.marks[mark as usize], now.marks[mark as usize]);
 
         Moment {
@@ -852,6 +898,7 @@ impl Text {
     pub fn start(&self, text: &str, line: usize) -> usize {
         let start = self.starts.get(line / EVERY).map_or(text.len(), |start| *start);
         let before = text[start..].split_inclusive('\n').take(line % EVERY).map(str::len);
+
         start + before.sum::<usize>()
     }
 
@@ -859,6 +906,7 @@ impl Text {
     pub fn line_at(&self, text: &str, place: usize) -> usize {
         let mark = self.starts.partition_point(|start| *start <= place) - 1;
         let between = &text.as_bytes()[self.starts[mark]..place];
+
         mark * EVERY + between.iter().filter(|byte| **byte == b'\n').count()
     }
 
@@ -884,6 +932,7 @@ mod tests {
         let real_speed = if time > 0.0 { 10.0 / time } else { 0.0 };
         let speeds = [(real_speed * 50.0) as u16; 3];
         let size = Step { width: 400, height: 200, real_speed, speeds, ..Step::zeroed() };
+
         Step { to: [x, 0.0, 0.2], time, line: 1, speed: 50.0, kind, ..size }
     }
 
@@ -922,11 +971,13 @@ mod tests {
 
         // Lines of the layers below stay, and travels do not.
         let moment = playback.moment(At { done: 6, into: 0.0 }, ALL, &PLAIN);
+
         assert_eq!((moment.lines, moment.travels, moment.marks[0]), (2, [1, 2], [1, 2]));
         assert_eq!(playback.print(&PLAIN).lines.len(), 2);
 
         let none = Extras::default();
         let moment = playback.moment(At { done: 0, into: 0.5 }, none, &PLAIN);
+
         assert_eq!((moment.travels, moment.travel, moment.nozzle), ([0; 2], None, None));
     }
 
@@ -939,8 +990,10 @@ mod tests {
             step(50.0, 0.5, 14),
             step(50.0, 0.25, 15),
         ];
+
         let playback = Playback::from_steps(layer.to_vec(), vec![5], [0.0; 2]);
         let totals = playback.totals;
+
         let is_near = |total: Total, time: f64, volume: f64| {
             assert!(total.time == time && (total.volume - volume).abs() < 1e-4, "{total:?}");
         };
@@ -968,20 +1021,25 @@ mod tests {
 
         let graph = playback.graph(At { done: 1, into: 1.0 }, 10.0);
         let [before, now] = &graph[..] else { panic!("{graph:?}") };
+
         // The first only rises 0.2 mm.
         assert!(before.points[0][0] < -1.0 && now.group == Group::Line(LineKind::OuterWall));
+
         let expected = [[-1.0, 0.0], [0.0, 0.0], [0.0, 0.0], [1.0, 20.0], [2.0, 20.0], [2.5, 10.0]];
         now.points.iter().flatten().zip(expected.iter().flatten()).for_each(|(value, other)| is_near(*value, *other));
         is_near(playback.speed_now(At { done: 1, into: 1.5 }).unwrap(), 10.0);
         is_near(playback.speed_now(At { done: 2, into: 0.0 }).unwrap(), 10.0);
+
         assert_eq!(playback.speed_now(At::default()), None);
     }
 
     #[test]
     fn gets_through_any_step() {
         let mut state = 1_u32;
+
         let mut random = |most: f32| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+
             (state >> 8) as f32 / (1 << 24) as f32 * most
         };
 
@@ -991,9 +1049,11 @@ mod tests {
             let step = Step { time, real_speed: random(300.0), speeds, ..step(length, time, 0) };
             let course = Course::new(&step, length);
             let corners = course.corners();
+
             assert!(corners.windows(2).all(|pair| pair[0][0] <= pair[1][0]), "{corners:?}");
 
             let parts = [0.0, 0.2, 0.5, 0.9, 1.0, 1.1].map(|part| course.part(f64::from(time) * part));
+
             assert!(parts.is_sorted() && parts.iter().all(|part| (0.0..=1.0).contains(part)), "{parts:?} {course:?}");
             assert!(course.speed(f64::from(time) * 0.5).is_finite());
         }
@@ -1006,7 +1066,9 @@ mod tests {
         let moment = playback.moment(At { done: 8, into: 0.0 }, ALL, &PLAIN);
 
         assert_eq!((moment.lines, moment.wipes, moment.marks), (2, [1, 2], [[1, 2], [1, 2], [0, 2]]));
+
         let moment = playback.moment(At { done: 1, into: 0.5 }, ALL, &PLAIN);
+
         assert_eq!((moment.travel, moment.wipe.is_some()), (None, true));
         assert_eq!(playback.step(At { done: 1, into: 0.0 }).name(), "Outer wall");
     }
@@ -1015,12 +1077,14 @@ mod tests {
     fn finds_what_a_line_does() {
         let lines = [2, 5, 5, 5, 9].map(|line| Step { line, ..step(0.0, 1.0, 0) });
         let playback = Playback::from_steps(lines.to_vec(), vec![5], [0.0; 2]);
+
         assert_eq!([1, 2, 5, 7, 9, 10].map(|line| playback.steps_of_line(line)), [0..0, 0..1, 1..4, 4..4, 4..5, 5..5]);
     }
 
     #[test]
     fn colors_lines_from_low_to_high() {
         let line = |x, speed, time| Step { speed, ..step(x, time, 0) };
+
         // The skirt, and travel, do not count.
         let steps = vec![
             Step { speed: 5.0, ..step(1.0, 1.0, 9) },
@@ -1031,28 +1095,35 @@ mod tests {
             line(6.0, 40.0, 5.0),
             line(7.0, 40.0, 5.0),
         ];
+
         let playback = Playback::from_steps(steps, vec![4, 5, 7], [0.0; 2]);
+
         let parts = |scale: &Scale| -> Vec<f32> {
             [0, 1, 3, 4, 5].map(|index| playback.stroke(index, [0.0; 3], scale).unwrap().value).to_vec()
         };
 
         let speed = playback.scale(ColorBy::Speed);
+
         assert_eq!((speed.low, speed.middle(), speed.high, speed.is_flat()), (20.0, 40.0, 60.0, false));
         assert_eq!(parts(&speed), [0.0, 0.0, 1.0, 0.5, 0.5]);
 
         let time = playback.scale(ColorBy::LayerTime);
+
         assert_eq!((time.low, time.high), (5.0, 99.0));
         assert_eq!(parts(&time), [0.0, 0.0, 0.0, 1.0, 5.0 / 94.0]);
         assert_eq!(playback.value_at(At { done: 6, into: 0.5 }, ColorBy::LayerTime), Some(10.0));
 
         let logarithmic = playback.scale(ColorBy::LayerTimeLog);
+
         assert!((logarithmic.middle() - 22.25).abs() < 0.01);
         assert!((logarithmic.part(logarithmic.middle()) - 0.5).abs() < 1e-6);
 
         let fan = playback.scale(ColorBy::Fan);
+
         assert!(fan.is_flat() && parts(&fan) == [0.5; 5]);
 
         let empty = Playback::from_steps(Vec::new(), Vec::new(), [0.0; 2]);
+
         assert!(ColorBy::VALUES.iter().all(|by| empty.scale(*by).is_flat()));
     }
 
@@ -1061,7 +1132,9 @@ mod tests {
         let playback = playback();
 
         assert_eq!((playback.layer(0), playback.layer(1)), (0..3, 3..6));
+
         let layer = |done, into| playback.layer_at(At { done, into });
+
         assert_eq!([layer(0, 0.0), layer(3, 0.0), layer(3, 0.1), layer(6, 0.0)], [0, 0, 1, 1]);
         assert_eq!(playback.step(At::default()).name(), "Nothing yet");
         assert_eq!(playback.step(At { done: 2, into: 0.0 }).name(), "Outer wall");
@@ -1071,10 +1144,13 @@ mod tests {
     fn counts_the_same_far_into_a_print() {
         let steps: Vec<_> =
             (0..1000).map(|index| step(index as f32, 0.5, if index % 2 == 0 { 0 } else { TRAVEL })).collect();
+
         let playback = Playback::from_steps(steps, vec![1000], [0.0; 2]);
 
         assert_eq!(playback.later(At::default(), 300.25), At { done: 600, into: 0.25 });
+
         let moment = playback.moment(At { done: 601, into: 0.0 }, ALL, &PLAIN);
+
         assert_eq!((moment.lines, moment.travels), (301, [0, 300]));
         assert_eq!(playback.later(At { done: 990, into: 0.0 }, 99.0).done, 1000);
     }
@@ -1097,6 +1173,7 @@ mod tests {
         assert_eq!(lines.lines(&text, 998).count(), 2);
         assert_eq!(lines.lines(&text, 5000).count(), 0);
         assert_eq!(Text::new("").lines("", 0).count(), 0);
+
         assert_eq!(
             [&text[..], &text[..text.len() - 1], "", "\n"].map(|text| Text::new(text).count()),
             [1000, 1000, 0, 1]
@@ -1104,6 +1181,7 @@ mod tests {
 
         for line in [0, 1, 255, 256, 257, 512, 999] {
             let start = lines.start(&text, line);
+
             assert!(text[start..].starts_with(&format!("line {line}\n")));
             assert_eq!([start, start + 3].map(|place| lines.line_at(&text, place)), [line; 2]);
         }

@@ -32,9 +32,11 @@ H
 # -fwrapv is for sums too large for an integer.
 FLAGS=(-std=c++17 -O2 -w -DNDEBUG -ffp-contract=off -fwrapv -include x86_rounding.hpp -DBOOST_ALL_DYN_LINK -ffunction-sections -fdata-sections
     -Ibuild -I. -I"$SOURCE/src" -I"$SOURCE/src/libslic3r" -I"$SOURCE/src/libslic3r/Arachne" -I"$SOURCE/src/libslic3r/Geometry" -isystem "$SOURCE/deps_src")
+
 for dep in admesh clipper2/Clipper2Lib/include semver ankerl libigl nlohmann fast_float libnest2d qhull/src mcut miniz eigen; do
     FLAGS+=(-isystem "$SOURCE/deps_src/$dep")
 done
+
 FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 
 # Slicing reads no CAD files, so OpenCASCADE is left out: this stands in for Format/STEP.hpp. LocalesUtils.cpp
@@ -42,6 +44,7 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 FLAGS+=(-include no_step.hpp -include sstream)
 
 FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
+
 for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils ClipperZUtils Surface \
     SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
     BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
@@ -62,6 +65,7 @@ SORT=std::stable_sort
 [ -z "${UNMODIFIED:-}" ] || SORT=std::sort
 KEPT='ipRectilinear|ipAlignedRectilinear|ipCrossHatch|ipMonotonic|ipGrid|ipTriangles|ipStars|ipCubic|ipMonotonicLine'
 PATTERNS="/case ($KEPT):/!s/return new Fill[A-Za-z0-9:]+\\(\\);/return new FillRectilinear();/"
+
 for name in TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/RegionExpansion Fill/Fill Fill/FillBase \
     Fill/FillRectilinear ShortestPath GCode GCode/CoolingBuffer GCode/SeamPlacer Arachne/SkeletalTrapezoidation; do
     mkdir -p "build/$(dirname "$name")"
@@ -88,9 +92,11 @@ r seam_curve.inc
         -e 's|#include "CoolingBuffer|#include "GCode/CoolingBuffer|' | copy "build/$name.cpp"
     FILES+=("build/$name.cpp")
 done
+
 grep -q 'curve_in_order(observations' build/GCode/SeamPlacer.cpp
 # Clipper2, with the same change.
 mkdir -p build/clipper2
+
 for name in clipper.engine clipper.offset clipper.rectclip clipper.triangulation clipper2_z; do
     sed "s/std::sort(/$SORT(/g" "$SOURCE/deps_src/clipper2/Clipper2Lib/src/$name.cpp" | copy "build/clipper2/$name.cpp"
     FILES+=("build/clipper2/$name.cpp")

@@ -38,12 +38,16 @@ struct Step {
     has_speed: bool,
     is_outer_wall: bool,
     is_wipe: bool,
+
     /// Whether what it prints may be slower.
     may_slow: bool,
+
     /// In millimetres.
     length: f32,
+
     /// In millimetres a second.
     speed: f32,
+
     /// In seconds.
     time: f32,
     longest_time: f32,
@@ -58,8 +62,10 @@ impl Step {
 
 pub struct Cooler {
     params: Cooling,
+
     /// The usual speed of the last layer.
     fan: Option<u32>,
+
     /// What the fan was last told.
     current_fan: Option<u32>,
     additional_fan: Option<u32>,
@@ -72,6 +78,7 @@ struct Head {
     /// In millimetres.
     place: [f32; 3],
     filament: f32,
+
     /// In millimetres a second.
     speed: f32,
 }
@@ -93,6 +100,7 @@ impl Cooler {
     pub fn cool(&mut self, text: &str, layer: usize) -> String {
         let mut steps = self.read(text);
         let least_speed = self.params.least_speed as f32;
+
         let time = if self.params.slows_down {
             slow_down(&mut steps, self.params.least_layer_time as f32, least_speed)
         } else {
@@ -137,6 +145,7 @@ impl Cooler {
                 let risen = if let Some(first) = first {
                     // From that of the first layer.
                     let first = first as f32;
+
                     first + layer as f32 / (full - 1) as f32 * (speed - first)
                 } else {
                     speed * ((layer + 1 - until) as f32 / (full - until) as f32)
@@ -308,15 +317,18 @@ impl Cooler {
                 }
                 Some(Marker::OverhangEnd) => {
                     is_over_nothing = false;
+
                     true
                 }
                 Some(Marker::InternalBridgeEnd) => {
                     is_over_sparse = false;
+
                     true
                 }
                 Some(Marker::LineEnd) => false,
                 None => {
                     write_move(&mut out, &text[step.text.clone()], step, &mut speed);
+
                     false
                 }
             };
@@ -347,6 +359,7 @@ fn write_move(out: &mut String, line: &str, step: &Step, speed: &mut i64) {
     let end = line.find(';').unwrap_or(line.len());
     let number = line.find(" F").map_or(line.len(), |index| index + 2);
     let rest = line[number..].find([' ', ';', '\n']).map_or(line.len(), |index| number + index);
+
     let new_speed = if step.is_slowed {
         (60.0 * f64::from(step.speed) + 0.5).floor() as i64
     } else {
@@ -401,10 +414,13 @@ fn slow_down(steps: &mut [Step], least_time: f32, least_speed: f32) -> f32 {
 
     // The fastest first, then the ones that stay as they are.
     let mut order: Vec<usize> = (0..steps.len()).collect();
+
     order.sort_by(|&a, &b| {
         let (a, b) = (&steps[a], &steps[b]);
+
         b.is_adjustable().cmp(&a.is_adjustable()).then(b.speed.total_cmp(&a.speed))
     });
+
     let adjustable: Vec<usize> = order.iter().copied().filter(|&index| steps[index].is_adjustable()).collect();
 
     if time > limit {

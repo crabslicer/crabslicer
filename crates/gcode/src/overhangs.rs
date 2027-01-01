@@ -19,6 +19,7 @@ const LEAST_CHANGE: f32 = 1.0;
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     place: Place,
+
     /// How far the edge of the line is outside of what is below it, in millimetres.
     overhang: f32,
 }
@@ -33,10 +34,13 @@ pub struct Step {
 /// How a line is printed, depending on how far it hangs over.
 struct Rules {
     width: f32,
+
     /// Where nothing hangs over, in millimetres a second.
     speed: f32,
+
     /// How fast lines are that hang over so far, in order.
     sections: Vec<(f32, f32)>,
+
     /// The fan blows harder where no more than this share of the width lies on something.
     fan_overlap: Option<f32>,
 }
@@ -61,6 +65,7 @@ pub fn cut_at_overhangs(
     let samples = add_ends(samples, &rules, sample);
 
     let overlap = |sample: &Sample| 1.0 - sample.overhang * (1.0 / line.width);
+
     let steps = samples.iter().enumerate().map(|(index, here)| {
         let next = samples.get(index + 1).unwrap_or(here);
         let [x, y] = here.place.map(|value| scale.scaled(value) as i64);
@@ -75,6 +80,7 @@ impl Rules {
     fn new(line: &Line, params: &GcodeParams, speed: f64, volume: f64) -> Self {
         /// How much of the width lies on something, in percent, for each speed below.
         const OVERLAPS: [f64; 6] = [90.0, 75.0, 50.0, 25.0, 13.0, 0.0];
+
         /// In millimetres a second. Below this, a speed is not set.
         const LEAST_SPEED: f64 = 0.5;
 
@@ -98,13 +104,16 @@ impl Rules {
 
             if speed < LEAST_SPEED { 100.0 } else { speed * 100.0 / usual }
         };
+
         let [first, second, third, fourth] = speeds.overhangs.map(percent);
         let percents = [100.0, first, second, third, fourth, speeds.bridge * 100.0 / usual];
 
         let section = |(overlap, percent): (f64, f64)| {
             let overhang = f64::from(line.width) * (1.0 - overlap / 100.0);
+
             (overhang as f32, (f64::from(usual as f32) * percent / 100.0) as f32)
         };
+
         let sections = OVERLAPS.into_iter().zip(percents).map(section).collect();
 
         let knows_overlap = !matches!(line.role, Role::Bridge | Role::OverhangWall);
@@ -126,6 +135,7 @@ impl Rules {
             let after = self.sections.partition_point(|section| section.0 < overhang);
             let [(from, before), (to, after)] = [self.sections[after - 1], self.sections[after]];
             let share = ((overhang - from) / (to - from)).clamp(0.0, 1.0);
+
             (1.0 - share) * before + share * after
         };
 
@@ -189,6 +199,7 @@ fn add_crossings(samples: impl Iterator<Item = Sample>, below: &OutlineTree, wid
                 distance(place, before.place) > least_spacing(width)
                     && distance(next.place, place) > least_spacing(width)
             };
+
             let crossings = below.crossings(before.place, next.place).into_iter().filter(is_far);
             all.extend(crossings.map(|place| Sample { place, overhang: offset }));
         }
@@ -203,6 +214,7 @@ fn add_crossings(samples: impl Iterator<Item = Sample>, below: &OutlineTree, wid
 fn add_pockets(samples: Vec<Sample>, rules: &Rules, sample: impl Fn(Place) -> Sample) -> Vec<Sample> {
     /// In millimetres.
     const LEAST_LENGTH: f64 = 2.0;
+
     /// How often a line is halved at most.
     const DEPTH: usize = 10;
 
@@ -262,6 +274,7 @@ fn add_pockets(samples: Vec<Sample>, rules: &Rules, sample: impl Fn(Place) -> Sa
 fn add_ends(samples: Vec<Sample>, rules: &Rules, sample: impl Fn(Place) -> Sample) -> Vec<Sample> {
     /// In millimetres.
     const LEAST_LENGTH: f64 = 2.0;
+
     /// In millimetres beyond the line. What hangs over further is not near anything.
     const REACH: f32 = 2.0;
 
@@ -292,8 +305,10 @@ fn add_ends(samples: Vec<Sample>, rules: &Rules, sample: impl Fn(Place) -> Sampl
         let cut = |share: f64| {
             let cut = sample(between(here.place, next.place, share));
             let is_far = distance(cut.place, here.place) > spacing && distance(next.place, cut.place) > spacing;
+
             is_far.then_some(cut)
         };
+
         let mut first = (shares[0] < 1.0).then(|| cut(shares[0])).flatten();
         let mut second = (shares[1] > 0.0).then(|| cut(shares[1])).flatten();
 
@@ -301,6 +316,7 @@ fn add_ends(samples: Vec<Sample>, rules: &Rules, sample: impl Fn(Place) -> Sampl
         let matters = |cut: &Sample, before: Sample, after: Sample| {
             !rules.are_alike(cut.overhang, before.overhang) || !rules.are_alike(cut.overhang, after.overhang)
         };
+
         first = first.filter(|cut| matters(cut, here, second.unwrap_or(next)));
         second = second.filter(|cut| matters(cut, first.unwrap_or(here), next));
 
@@ -340,6 +356,7 @@ mod tests {
 
         let steps =
             cut_at_overhangs(&line, &OutlineTree::new(below, Scale::STANDARD), &params, 20.0, 0.08, Scale::STANDARD);
+
         let place = |step: Step| (step.point.x as f64 * 1e-6, step.point.y as f64 * 1e-6, step.needs_fan);
 
         steps.into_iter().map(place).collect()
@@ -360,6 +377,7 @@ mod tests {
         assert!(!steps[0].2);
 
         let first = steps.iter().find(|step| step.2).unwrap();
+
         assert!((first.0 - 10.0).abs() < 1.0, "{steps:?}");
     }
 

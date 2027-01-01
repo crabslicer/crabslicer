@@ -93,6 +93,7 @@ impl Ray {
             Ray::Straight { from, to } => [from, to, to, to],
             Ray::Curved { from, focus, start, end, .. } => [from, focus, start, end],
         };
+
         places.into_iter().flatten()
     }
 
@@ -101,6 +102,7 @@ impl Ray {
         let quick = {
             let number = |value| Rough { value, error: 0.0 };
             let ([ax, ay], [bx, by]) = (self.direction(number), other.direction(number));
+
             ax * by - ay * bx
         };
 
@@ -156,6 +158,7 @@ impl Diagram {
             }
 
             let count = rays.len();
+
             count <= 2
                 || (0..count).all(|index| {
                     is_counterclockwise(rays[(index + count - 1) % count], rays[index], rays[(index + 1) % count])

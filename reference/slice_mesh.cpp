@@ -21,18 +21,22 @@ using namespace Slic3r;
 template<typename T> static std::vector<T> read(FILE *file, size_t count)
 {
     std::vector<T> values(count);
+
     if (fread(values.data(), sizeof(T), count, file) != count) {
         fprintf(stderr, "the job file is cut short\n");
         exit(2);
     }
+
     return values;
 }
 
 static void print(const char *kind, const Polygon &polygon)
 {
     printf("%s", kind);
+
     for (const Point &point : polygon.points)
         printf(" %lld,%lld", (long long) point.x(), (long long) point.y());
+
     printf("\n");
 }
 
@@ -41,6 +45,7 @@ JobText job_text;
 int main(int argc, char **argv)
 {
     FILE *file = argc == 2 ? fopen(argv[1], "rb") : nullptr;
+
     if (!file)
         return 2;
 
@@ -60,14 +65,19 @@ int main(int argc, char **argv)
 
     // The rest is lines of three parts: "setting", its name and its value, or "text", its name and one more text of it.
     std::string rest;
+
     for (int letter; (letter = fgetc(file)) != EOF; )
         rest += char(letter);
+
     std::istringstream lines(rest);
+
     for (std::string line; std::getline(lines, line); ) {
         size_t      first = line.find('\t'), second = line.find('\t', first + 1);
         std::string kind  = line.substr(0, first), name = line.substr(first + 1, second - first - 1), text;
+
         if (!unescape_string_cstyle(line.substr(second + 1), text))
             return 2;
+
         if (kind == "setting")
             job_text.settings.emplace_back(name, text);
         else
@@ -75,8 +85,10 @@ int main(int argc, char **argv)
     }
 
     indexed_triangle_set mesh;
+
     for (size_t i = 0; i < header[0]; ++ i)
         mesh.vertices.emplace_back(vertices[3 * i], vertices[3 * i + 1], vertices[3 * i + 2]);
+
     for (size_t i = 0; i < header[1]; ++ i)
         mesh.indices.emplace_back(indices[3 * i], indices[3 * i + 1], indices[3 * i + 2]);
 
@@ -85,6 +97,7 @@ int main(int argc, char **argv)
     params.extra_offset = float(lengths[1]);
     params.resolution = lengths[2];
     params.mode = MeshSlicingParams::SlicingMode(header[3]);
+
     for (int row = 0; row < 3; ++ row)
         for (int column = 0; column < 4; ++ column)
             params.trafo.matrix()(row, column) = matrix[4 * row + column];
@@ -92,9 +105,11 @@ int main(int argc, char **argv)
     if (header[4] == 0) {
         for (const Polygons &layer : slice_mesh(mesh, heights, params)) {
             printf("layer\n");
+
             for (const Polygon &polygon : layer)
                 print("contour", polygon);
         }
+
         return 0;
     }
 
@@ -104,31 +119,39 @@ int main(int argc, char **argv)
         print_surfaces(layers, { settings[0], settings[1], int(settings[2]), settings[3] != 0, settings[4] != 0,
                                  int(settings[5]), settings[6], settings[7], int(settings[8]), settings[9] != 0,
                                  settings[10], settings[11] }, "layer\n");
+
         return 0;
     }
 
     if (header[4] == 3) {
         print_walls(layers, settings, "layer\n");
+
         return 0;
     }
 
     if (header[4] == 4 || header[4] == 5) {
         print_infill(layers, settings, header[4] == 5, "layer\n");
+
         return 0;
     }
 
     if (header[4] == 6) {
         double top = 0.;
+
         for (size_t i = 2; i < vertices.size(); i += 3)
             top = std::max(top, double(vertices[i]));
+
         print_gcode(layers, layers_of_model(heights, top), settings, "=== part ===\n");
+
         return 0;
     }
 
     for (const ExPolygons &layer : layers) {
         printf("layer\n");
+
         for (const ExPolygon &region : layer) {
             print("contour", region.contour);
+
             for (const Polygon &hole : region.holes)
                 print("hole", hole);
         }
