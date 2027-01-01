@@ -5,18 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION=v2.4.2
-COMMIT=8500fcdccaa10b5099ac20d252af3a7c560046f1
 SOURCE=${ORCA_SOURCE:-src}
 DEPS=${DEPS_PREFIX:-/opt/homebrew}
 
-if [ ! -d "$SOURCE" ]; then
-    git -c advice.detachedHead=false clone -q --depth 1 --branch "$VERSION" --filter=blob:none --sparse \
-        https://github.com/OrcaSlicer/OrcaSlicer.git "$SOURCE"
-    git -C "$SOURCE" sparse-checkout set src/libslic3r deps_src
-fi
-
-[ "$(git -C "$SOURCE" rev-parse HEAD)" = "$COMMIT" ] || { echo "$SOURCE is not OrcaSlicer $VERSION" >&2; exit 1; }
+sh source.sh
 
 mkdir -p build
 copy() { # From standard input to a file, if that is not the same already.
@@ -49,12 +41,13 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # counts on another header for <sstream>.
 FLAGS+=(-include no_step.hpp -include sstream)
 
-FILES=(slice_mesh.cpp clip.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
+FILES=(slice_mesh.cpp clip.cpp profiles.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
 for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper Surface \
     SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
     BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
     PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder PlaceholderParser \
-    GCode/GCodeProcessor GCode/ToolOrdering GCodeReader LocalesUtils; do
+    GCode/AdaptivePAProcessor GCode/AdaptivePAInterpolator GCode/PchipInterpolatorHelper GCode/GCodeProcessor GCode/ToolOrdering GCodeReader LocalesUtils \
+    Preset PresetBundle AppConfig; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
 done
 
@@ -77,6 +70,11 @@ for name in TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/Re
         sed -E -e '/Clipper2Utils.hpp/d' -e "$PATTERNS" ;;
     # Walls whose width varies are not in the port either.
     LayerRegion) sed 's/g\.process_arachne();/throw Slic3r::RuntimeError("no such walls");/' "$file" ;;
+    # G-code is only written, and not read again to tell how long it takes.
+    # A printer with a bed that moves or with two nozzles would take its picture of a layer twice: the second time in
+    # the middle of the layer, which is meant for Bambu Lab's printers only.
+    GCode) sed -e 's/^ *m_processor.process_buffer(std::string(gcode));$//' \
+        -e 's/\(timelapse_gcode_for_traditional = \)((is_i3.*/\1is_BBL_Printer();/' "$file" ;;
     # The curve through the seams, from spline.cpp.
     GCode/SeamPlacer) sed -e 's/Geometry::fit_cubic_bspline(/curve_in_order(/' -e '/^namespace Slic3r {/{
 r seam_curve.inc
@@ -127,6 +125,10 @@ awk '/^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(i
     "$SOURCE/src/libslic3r/Print.cpp" | copy build/make_skirt.inc
 grep -q 'm_skirt_brim_groups.push_back' build/make_skirt.inc
 
+awk '/^size_t get_utf8_sequence_length\(const char/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+    "$SOURCE/src/libslic3r/utils.cpp" | copy build/utf8_length.inc
+grep -q 0xC0 build/utf8_length.inc
+
 # The wall generator as it is, but for the gaps between walls: it gives their outlines to walls.cpp, where OrcaSlicer
 # would go on to fill them with lines.
 sed -e 's/^#include "PerimeterGenerator.hpp"/&\
@@ -137,6 +139,16 @@ namespace Slic3r { void reference_gap(const ExPolygon \&gap); }/' \
 cmp -s build/PerimeterGenerator.new build/PerimeterGenerator.cpp ||
     cp build/PerimeterGenerator.new build/PerimeterGenerator.cpp
 FILES+=(build/PerimeterGenerator.cpp)
+
+# Reading a list of thumbnail sizes, without what draws thumbnails.
+{
+    printf '#include "GCode/Thumbnails.hpp"\n#include "format.hpp"\n#include <boost/algorithm/string.hpp>\n'
+    printf 'namespace Slic3r::GCodeThumbnails {\nusing namespace std::literals;\n'
+    sed -n '/^std::pair<.*make_and_check_thumbnail_list(const std::string/,$p' "$SOURCE/src/libslic3r/GCode/Thumbnails.cpp"
+} | copy build/GCode/Thumbnails.cpp
+grep -q 'InvalidExt' build/GCode/Thumbnails.cpp
+FILES+=(build/GCode/Thumbnails.cpp)
+[ -e build/semver.o ] || clang -O2 -w -c "$SOURCE/deps_src/semver/semver.c" -o build/semver.o
 
 # Everything is built again when the flags or what the files share change.
 echo "${FLAGS[@]}" | copy build/flags
@@ -154,9 +166,9 @@ done
 for pid in ${PIDS[@]+"${PIDS[@]}"}; do wait "$pid"; done
 
 case "$(uname)" in Darwin) STRIP=-Wl,-dead_strip ;; *) STRIP=-Wl,--gc-sections ;; esac
-for program in slice_mesh clip; do
-    # The first two objects are the programs themselves.
-    clang++ "build/$program.o" "${OBJECTS[@]:2}" "$STRIP" -L"$DEPS/lib" -ltbb -ltbbmalloc -lboost_log -lboost_thread \
+for program in slice_mesh clip profiles; do
+    # The first three objects are the programs themselves.
+    clang++ "build/$program.o" "${OBJECTS[@]:3}" build/semver.o "$STRIP" -L"$DEPS/lib" -ltbb -ltbbmalloc -lboost_log -lboost_thread \
         -lboost_filesystem -o "build/$program"
     echo "built reference/build/$program"
 done

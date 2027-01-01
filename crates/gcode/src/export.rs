@@ -15,25 +15,41 @@ use crate::cooling::{
 };
 use crate::format::general;
 use crate::lines::{Line, Loop, Role, shorten};
-use crate::params::GcodeParams;
+use crate::params::{Flavor, GcodeParams};
 use crate::seams::{LayerInput, Seams};
-use crate::skirt::{make_skirt, start_at};
-use crate::writer::{EPSILON, Writer, fan_command};
+use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
+use crate::writer::{EPSILON, Writer, additional_fan_command, exhaust_fan_command, fan_command};
 use crate::{GcodeError, for_each_layer};
 
-/// In millimetres. Lines may be off by this much to need fewer commands.
-const TOLERANCE: f64 = 0.01;
-
-/// A print, in the order it is sent. Between `start` and the first layer belongs what the printer needs before it can
-/// print, such as `G28` to find its corner, and after `end` what it should do when it is done.
+/// A print, in the order it is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gcode {
-    /// Heats up, and says which units are used.
+    /// Heats up, gets the printer ready, and says which units are used.
     pub start: String,
     pub layers: Vec<String>,
-    /// Pulls the filament back and stops the fan. The heaters stay on.
+    /// Pulls the filament back, stops the fans, and leaves the printer as [`CustomGcode::end`] says.
     pub end: String,
 }
+
+/// What the printer and the filament need besides the print itself. It is written as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomGcode {
+    /// Before the first layer, such as `G28` to find the corner of the bed. When it sets temperatures, nothing else
+    /// does.
+    pub start: String,
+    pub filament_start: String,
+    /// For each layer, before the head goes up to it. Layers that are not in a list have none.
+    pub before_layer: Vec<String>,
+    /// For each layer, once the head is there: to take a picture, and then all else.
+    pub timelapse: Vec<String>,
+    pub after_layer: Vec<String>,
+    pub filament_end: String,
+    /// After the last layer, such as `M104 S0` to turn off the heater.
+    pub end: String,
+}
+
+/// Tells programs that show G-code that what follows is the printer's own.
+const CUSTOM: &str = ";TYPE:Custom\n";
 
 /// Lines that fill one area.
 struct Fill {
@@ -51,13 +67,14 @@ struct Layer {
 /// Turns the lines of each layer, from the lowest up, into G-code.
 ///
 /// `layers` are the solid regions, `walls` and `infill` what [`crabslicer_toolpaths`] made of them with the settings
-/// `print`. `is_cancelled` is asked now and then, possibly from several threads.
+/// `print`. `custom` is what the printer needs besides. `is_cancelled` is asked now and then, possibly from several threads.
 pub fn make_gcode(
     layers: &[Vec<Region>],
     walls: &[LayerWalls],
     infill: &[Vec<Infill>],
     print: &InfillParams,
     params: &GcodeParams,
+    custom: &CustomGcode,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Gcode, GcodeError> {
     print.check()?;
@@ -68,7 +85,8 @@ pub fn make_gcode(
     }
 
     let scale = print.scale;
-    let toolpaths = for_each_layer(layers.len(), |layer| Ok(Layer::new(&walls[layer], &infill[layer], scale)))?;
+    let toolpaths =
+        for_each_layer(layers.len(), |layer| Ok(Layer::new(&walls[layer], &infill[layer], scale, params.resolution)))?;
     let input: Vec<LayerInput> = (0..layers.len())
         .map(|layer| LayerInput {
             islands: &toolpaths[layer].islands,
@@ -81,11 +99,11 @@ pub fn make_gcode(
         .collect();
     let seams = Seams::new(&input, scale, is_cancelled)?;
 
-    let first_width = print.widths.first_layer.map_or(Flow::usual_width(print.nozzle_diameter), |width| width as f32);
-    let skirt_flow = Flow::new(first_width, print.first_layer_height as f32)?;
-    let skirt = make_skirt(layers, &skirt_flow, params, scale)?;
+    let skirt_width = skirt_width(print, params);
+    let skirt_flow = Flow::new(skirt_width, print.first_layer_height as f32)?;
+    let SkirtLines { loops: skirt, .. } = make_skirt(layers, &skirt_flow, params, scale)?;
 
-    let mut printer = Printer::new(print, params, &seams);
+    let mut printer = Printer::new(print, params, custom, &seams);
     let start = printer.start();
     let mut texts = Vec::with_capacity(layers.len());
 
@@ -95,15 +113,46 @@ pub fn make_gcode(
         }
 
         let skirt = if number < params.skirt.height as usize { &skirt[..] } else { &[] };
-        texts.push(printer.print_layer(number, layer, &layers[number], skirt, first_width)?);
+        texts.push(printer.print_layer(number, layer, &layers[number], skirt, skirt_width)?);
     }
 
     Ok(Gcode { start, layers: texts, end: printer.end() })
 }
 
+/// In millimetres. All skirts are as wide as the lines of the first layer.
+fn skirt_width(print: &InfillParams, params: &GcodeParams) -> f32 {
+    let width = print.widths.first_layer.or(params.skirt.width);
+
+    width.map_or(Flow::usual_width(print.nozzle_diameter), |width| width as f32)
+}
+
+/// The corners of what is printed on the bed, the skirt included, counter-clockwise and without dents. Some printers
+/// measure their bed only there.
+pub fn first_layer_outline(
+    layers: &[Vec<Region>],
+    print: &InfillParams,
+    params: &GcodeParams,
+) -> Result<Vec<Point>, GcodeError> {
+    print.check()?;
+    params.check()?;
+
+    let flow = Flow::new(skirt_width(print, params), print.first_layer_height as f32)?;
+    let skirt = make_skirt(layers, &flow, params, print.scale)?;
+
+    if !skirt.outline.is_empty() {
+        return Ok(convex_hull(skirt.outline).points);
+    }
+
+    let position = params.position;
+    let first = layers.first().into_iter().flatten().flat_map(|region| &region.outline.points);
+    let on_bed = first.map(|point| Point::new(point.x + position.x, point.y + position.y));
+
+    Ok(convex_hull(on_bed.collect()).points)
+}
+
 impl Layer {
-    fn new(walls: &LayerWalls, infill: &[Infill], scale: Scale) -> Self {
-        let tolerance = scale.scaled(TOLERANCE);
+    fn new(walls: &LayerWalls, infill: &[Infill], scale: Scale, tolerance: f64) -> Self {
+        let tolerance = scale.scaled(tolerance);
         let simplified = |mut line: Line| {
             line.points = simplify_path(&line.points, tolerance);
             line
@@ -128,6 +177,7 @@ impl Layer {
 struct Printer<'a> {
     print: &'a InfillParams,
     params: &'a GcodeParams,
+    custom: &'a CustomGcode,
     seams: &'a Seams,
     scale: Scale,
     writer: Writer,
@@ -156,12 +206,13 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    fn new(print: &'a InfillParams, params: &'a GcodeParams, seams: &'a Seams) -> Self {
+    fn new(print: &'a InfillParams, params: &'a GcodeParams, custom: &'a CustomGcode, seams: &'a Seams) -> Self {
         let filament = &params.filament;
 
         Self {
             print,
             params,
+            custom,
             seams,
             scale: print.scale,
             writer: Writer::new(params),
@@ -184,24 +235,85 @@ impl<'a> Printer<'a> {
     }
 
     fn start(&mut self) -> String {
-        let temperatures = &self.params.temperatures;
-        self.writer.bed_temperature(temperatures.first_layer_bed, true);
+        let GcodeParams { temperatures, cooling, flavor, .. } = self.params;
+        let start = &self.custom.start;
 
-        if temperatures.first_layer_nozzle > 0 {
-            self.writer.nozzle_temperature(temperatures.first_layer_nozzle, false);
-            self.writer.nozzle_temperature(temperatures.first_layer_nozzle, true);
+        if let Some(limits) = &self.params.limits {
+            self.writer.set_limits(limits);
+        }
+
+        if cooling.additional_fan.is_some() && cooling.layers_without_fan > 0 {
+            self.writer.text.push_str(&(fan_command(0, 0) + &additional_fan_command(0)));
+        }
+
+        // With Klipper, the printer's own macros heat it.
+        if *flavor != Flavor::Klipper {
+            if sets_temperature(start, [140, 190], false) {
+                self.writer.bed_is_heated(temperatures.first_layer_bed);
+            } else {
+                self.writer.bed_temperature(temperatures.first_layer_bed, true);
+            }
+
+            if temperatures.first_layer_nozzle > 0
+                && !sets_temperature(start, [104, 109], *flavor == Flavor::RepRapFirmware)
+            {
+                self.writer.nozzle_temperature(temperatures.first_layer_nozzle, false);
+            }
+        }
+
+        self.writer.text.push_str(CUSTOM);
+
+        if temperatures.chamber > 0 && !sets_temperature(start, [141, 191], false) {
+            self.writer.heat_chamber(temperatures.chamber);
+        }
+
+        self.writer.text.push_str(&whole_lines(start));
+
+        if let Some(speed) = cooling.exhaust_fan {
+            self.writer.text.push_str(&exhaust_fan_command(speed));
         }
 
         self.writer.units();
+        self.writer.text.push_str(&whole_lines(&self.custom.filament_start));
+
+        if let Some(seconds) = self.params.filament.pressure_advance {
+            self.writer.set_pressure_advance(seconds);
+        }
+
         self.writer.position[2] = self.params.height_offset;
 
         std::mem::take(&mut self.writer.text)
     }
 
     fn end(&mut self) -> String {
+        let GcodeParams { temperatures, cooling, .. } = self.params;
         self.is_done = true;
+
+        if self.layer > 0 && self.params.survives_power_loss == Some(true) {
+            self.writer.set_power_loss_recovery(false);
+        }
+
         self.retract();
-        self.writer.text.push_str(&fan_command(0));
+
+        let mut text = std::mem::take(&mut self.writer.text);
+        text.push_str(&fan_command(0, 0));
+
+        if cooling.additional_fan.is_some() {
+            text.push_str(&additional_fan_command(0));
+        }
+
+        text.push_str(CUSTOM);
+        text.push_str(&whole_lines(&self.custom.filament_end));
+        text.push_str(&whole_lines(&self.custom.end));
+        self.writer.text = text;
+
+        if temperatures.chamber > 0 {
+            self.writer.stop_heating_chamber();
+        }
+
+        if let Some(speed) = cooling.exhaust_fan_after {
+            self.writer.text.push_str(&exhaust_fan_command(speed));
+        }
 
         std::mem::take(&mut self.writer.text)
     }
@@ -253,6 +365,7 @@ impl<'a> Printer<'a> {
         let _ = write!(self.writer.text, ";LAYER_CHANGE\n;Z:{}\n;HEIGHT:{}\n", general(top), general(height.into()));
         self.last_top = top as f32;
         self.line_height = height;
+        self.add_custom(&self.custom.before_layer);
 
         let height = top + self.params.height_offset;
 
@@ -263,15 +376,36 @@ impl<'a> Printer<'a> {
         self.is_height_new = true;
         self.height = height;
         self.writer.position[2] = height;
+        self.add_custom(&self.custom.timelapse);
+        self.add_custom(&self.custom.after_layer);
+    }
+
+    fn add_custom(&mut self, layers: &[String]) {
+        if let Some(text) = layers.get(self.layer) {
+            self.writer.text.push_str(text);
+            self.writer.text.push('\n');
+        }
     }
 
     /// What differs between the first layer and the others.
     fn set_up_layer(&mut self, number: usize) {
-        let GcodeParams { accelerations, temperatures, .. } = self.params;
+        let GcodeParams { accelerations, jerks, temperatures, .. } = self.params;
+
+        if let (1, Some(is_on)) = (number, self.params.survives_power_loss) {
+            self.writer.set_power_loss_recovery(is_on);
+        }
 
         if accelerations.usual > 0.0 && accelerations.first_layer > 0.0 {
             let acceleration = if number == 0 { accelerations.first_layer } else { accelerations.usual };
             self.writer.set_print_acceleration(rounded(acceleration));
+        }
+
+        if jerks.usual > 0.0 && jerks.first_layer > 0.0 {
+            self.writer.set_jerk(if number == 0 { jerks.first_layer } else { jerks.usual });
+        }
+
+        if number == 0 {
+            self.writer.set_junction_deviation(jerks.junction_deviation);
         }
 
         if number == 1 {
@@ -408,9 +542,9 @@ impl<'a> Printer<'a> {
         }
 
         self.writer.unretract();
-        self.writer.set_print_acceleration(self.acceleration_of(line.role));
+        self.writer.set_motion(self.acceleration_of(line.role), self.jerk_of(line.role), false);
 
-        let volume = line.volume * self.params.filament.flow_ratio;
+        let volume = self.volume_of(line);
         let filament = self.filament_for_volume * volume / self.params.filament.flow_ratio;
         let speed = self.speed_of(line.role, speed, volume);
 
@@ -455,9 +589,47 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// How many mm³ a millimetre takes, with everything that makes it more or less.
+    fn volume_of(&self, line: &Line) -> f64 {
+        let ratios = &self.params.flow;
+        let mut volume = line.volume * ratios.all;
+        volume *= self.params.filament.flow_ratio;
+
+        match line.role {
+            Role::Top => volume *= ratios.top,
+            Role::Bottom => volume *= ratios.bottom,
+            Role::InternalBridge => volume *= ratios.internal_bridge,
+            _ => {}
+        }
+
+        if let Some(others) = &ratios.others {
+            match line.role {
+                Role::OuterWall => volume *= others.outer_wall,
+                Role::InnerWall => volume *= others.inner_wall,
+                Role::OverhangWall => volume *= others.overhang,
+                Role::Sparse => volume *= others.sparse,
+                Role::Solid => volume *= others.solid,
+                _ => {}
+            }
+
+            if self.layer == 0 && line.role != Role::Skirt {
+                volume *= others.first_layer;
+            }
+        }
+
+        volume
+    }
+
     /// Tells the cooling where the fan should blow harder.
     fn mark_fans(&mut self, role: Role) {
-        let is_over_nothing = matches!(role, Role::Bridge | Role::OverhangWall);
+        let cooling = &self.params.cooling;
+
+        if !cooling.knows_overhangs {
+            return;
+        }
+
+        let is_over_nothing =
+            matches!(role, Role::Bridge | Role::OverhangWall) || cooling.cools_outer_walls && role == Role::OuterWall;
         let is_over_sparse = role == Role::InternalBridge;
 
         for (is_needed, fan, start, end) in [
@@ -499,6 +671,25 @@ impl<'a> Printer<'a> {
         rounded(if special > 0.0 { special } else { all.usual })
     }
 
+    fn jerk_of(&self, role: Role) -> f64 {
+        let all = &self.params.jerks;
+
+        if all.usual <= 0.0 {
+            return 0.0;
+        }
+
+        let special = match role {
+            _ if self.layer == 0 && all.first_layer > 0.0 => all.first_layer,
+            Role::OuterWall => all.outer_wall,
+            Role::InnerWall => all.inner_wall,
+            Role::Top if all.top > 0.0 => all.top,
+            Role::OverhangWall | Role::Skirt => 0.0,
+            _ => all.infill,
+        };
+
+        if special > 0.0 { special } else { all.usual }
+    }
+
     /// In millimetres a second. `volume` is how many mm³ a millimetre takes.
     fn speed_of(&self, role: Role, speed: Option<f64>, volume: f64) -> f64 {
         let speeds = &self.params.speeds;
@@ -530,7 +721,7 @@ impl<'a> Printer<'a> {
             speed = speed.min((1.0 - share) * first + share * speed);
         }
 
-        if role == Role::Skirt {
+        if role == Role::Skirt && speeds.skirt > 0.0 {
             speed = speeds.skirt;
         }
 
@@ -541,7 +732,8 @@ impl<'a> Printer<'a> {
         let length = path_length(&[self.place(), target]);
         let is_long = length >= self.scale.scaled(self.params.retraction.least_travel);
 
-        self.writer.set_travel_acceleration(self.travel_acceleration(role, is_long));
+        let (acceleration, jerk) = self.travel_motion(role, is_long);
+        self.writer.set_motion(acceleration, jerk, true);
 
         if is_long {
             self.retract();
@@ -555,23 +747,19 @@ impl<'a> Printer<'a> {
         self.last = Some(target);
     }
 
-    fn travel_acceleration(&self, role: Role, is_long: bool) -> u32 {
-        let all = &self.params.accelerations;
-
-        if all.usual <= 0.0 {
-            return 0;
-        }
-
-        if self.layer == 0 && rounded_down(all.first_layer_travel) > 0 {
-            return rounded(all.first_layer_travel);
-        }
+    /// The acceleration and the jerk of travel, of which zero leaves it as it is.
+    fn travel_motion(&self, role: Role, is_long: bool) -> (u32, f64) {
+        let GcodeParams { accelerations, jerks, .. } = self.params;
 
         // Short travel is as gentle as the line it leads to.
-        match role {
-            Role::OverhangWall if !is_long && all.bridge > 0.0 => rounded(all.bridge),
-            Role::OuterWall if !is_long && all.outer_wall > 0.0 => rounded(all.outer_wall),
-            _ => rounded(all.travel),
-        }
+        let (acceleration, jerk) = match role {
+            _ if self.layer == 0 => (accelerations.first_layer_travel.floor(), jerks.first_layer_travel),
+            Role::OverhangWall if !is_long => (accelerations.bridge, jerks.outer_wall),
+            Role::OuterWall if !is_long => (accelerations.outer_wall, jerks.outer_wall),
+            _ => (accelerations.travel, jerks.travel),
+        };
+
+        (if accelerations.usual > 0.0 { rounded(acceleration) } else { 0 }, if jerks.usual > 0.0 { jerk } else { 0.0 })
     }
 
     /// Pulls the filament back, wiping the nozzle if asked to, and lifts it on the next travel.
@@ -579,7 +767,7 @@ impl<'a> Printer<'a> {
         let retraction = self.params.retraction;
 
         if retraction.wipes
-            && self.wipe.len() > 1
+            && !self.wipe.is_empty()
             && self.scale.scaled(retraction.wipe_length) > self.scale.scaled(EPSILON)
         {
             self.retract_and_wipe();
@@ -587,8 +775,9 @@ impl<'a> Printer<'a> {
 
         self.wipe.clear();
         self.writer.retract(retraction.length);
+        self.writer.count_filament_from_here();
 
-        if retraction.length > 0.0 {
+        if retraction.length > 0.0 || retraction.is_by_firmware {
             self.writer.lift_next_travel();
         }
     }
@@ -609,7 +798,9 @@ impl<'a> Printer<'a> {
         let distance = self.scale.scaled(retraction.wipe_length);
         let (before, during) = split_retraction(&retraction, whole.min(distance) * mm, speed);
 
-        self.writer.retract(before);
+        // OrcaSlicer takes next to nothing for nothing said, and then pulls back what the profile says.
+        let own = retraction.length * (retraction.before_wipe * 0.01).clamp(0.0, 1.0);
+        self.writer.retract(if before > EPSILON { before } else { own });
         shorten(&mut path, whole - distance);
 
         if path.is_empty() {
@@ -697,6 +888,28 @@ fn rounded(value: f64) -> u32 {
     (value + 0.5).floor() as u32
 }
 
-fn rounded_down(value: f64) -> u32 {
-    value as u32
+/// Ends with a new line, unless there is nothing.
+fn whole_lines(text: &str) -> String {
+    if text.is_empty() || text.ends_with('\n') { text.to_owned() } else { format!("{text}\n") }
+}
+
+/// Whether a line starts with one of these `M` codes, or if it may be `G10`, with that and a temperature.
+fn sets_temperature(text: &str, codes: [u32; 2], may_be_g10: bool) -> bool {
+    text.split(['\n', '\r']).any(|line| {
+        let line = line.trim_start_matches([' ', '\t']);
+        let number = |text: &str| {
+            let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+            text[..digits].parse::<u32>().ok()
+        };
+
+        if let Some(rest) = line.strip_prefix('M') {
+            return number(rest).is_some_and(|code| codes.contains(&code));
+        }
+
+        let words = line.split(';').next().unwrap_or_default().split([' ', '\t']);
+
+        may_be_g10
+            && line.strip_prefix('G').and_then(number) == Some(10)
+            && words.skip(1).any(|word| word.strip_prefix('S').and_then(number).is_some())
+    })
 }

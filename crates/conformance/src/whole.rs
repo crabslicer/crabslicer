@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Prints a model on every printer there is a profile for, with the port and with the original.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crabslicer_gcode::{CustomGcode, make_gcode};
+use crabslicer_mesh::TriangleMesh;
+use crabslicer_profiles::{Kind, LocalTime, Plan, Preset, Settings};
+use crabslicer_slicing::{find_surfaces, slice_regions};
+use crabslicer_toolpaths::{find_fill_areas, make_infill, make_walls};
+
+use crate::cases::{Case, Stage};
+use crate::infill::Print;
+use crate::profiles::{escaped, read_brands};
+use crate::{Failure, Layers, encode, gcode, read_model};
+
+const BEFORE: &str = "before_layer_change_gcode";
+const TIMELAPSE: &str = "time_lapse_gcode";
+const AFTER: &str = "layer_change_gcode";
+
+/// What is known at these places goes into the G-code too, so that it is compared.
+const PLACES: [(&str, &str); 5] = [
+    (BEFORE, ";at {layer_num} {layer_z} {max_layer_z}"),
+    (TIMELAPSE, ";at {layer_num} {layer_z} {max_layer_z}"),
+    (AFTER, ";at {layer_num} {layer_z}"),
+    ("filament_end_gcode", ";at {layer_num} {layer_z} {max_layer_z} {filament_extruder_id}"),
+    ("machine_end_gcode", ";at {layer_num} {layer_z} {max_layer_z} {filament_extruder_id}"),
+];
+
+struct Task {
+    name: String,
+    settings: Settings,
+    asks_for_places: bool,
+}
+
+/// Prints on every printer, each with another process and filament that go with it.
+fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
+    let brands = read_brands(folder)?;
+    let mut tasks = Vec::new();
+
+    for brand in &brands[1..] {
+        for printer in &brand.printers {
+            let number = tasks.len();
+            let processes: Vec<&Preset> = brand.processes_for(printer).collect();
+            let filaments: Vec<&Preset> = brand.filaments_for(printer, Some(&brands[0])).collect();
+
+            if processes.is_empty() || filaments.is_empty() {
+                continue;
+            }
+
+            let process = processes[number % processes.len()];
+            let filament = filaments[number * 7 % filaments.len()];
+            let mut settings = Settings::combine(printer, process, filament);
+
+            for (key, _) in PLACES.into_iter().chain([("machine_start_gcode", ""), ("filament_start_gcode", "")]) {
+                // Chance would not be the same twice.
+                let template = settings.text(key).replace("random(", "min(");
+                settings.set(key, &escape_if_list(key, &template))?;
+            }
+
+            tasks.push(Task {
+                name: format!("{} with {} and {}", printer.name, process.name, filament.name),
+                settings,
+                asks_for_places: number % 2 == 0,
+            });
+        }
+    }
+
+    Ok(tasks)
+}
+
+/// Settings that are a list are read as texts in quotation marks.
+fn escape_if_list(key: &str, text: &str) -> String {
+    if key.starts_with("filament_") { format!("\"{}\"", escaped(text)) } else { text.to_owned() }
+}
+
+enum Outcome {
+    Same(usize),
+    Different(String),
+    /// By neither this nor any other printer of its kind.
+    NotMade(String),
+}
+
+fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) -> Result<Outcome, Failure> {
+    let plan = match Plan::from_settings(task.settings.clone()) {
+        Ok(plan) => plan,
+        Err(error) => return Ok(Outcome::NotMade(error.to_string())),
+    };
+
+    let (low, high) = mesh.vertices.iter().fold((f32::MAX, f32::MIN), |(low, high), v| (low.min(v[2]), high.max(v[2])));
+    let mut mesh = mesh.clone();
+    mesh.vertices.iter_mut().for_each(|vertex| vertex[2] -= low);
+
+    let heights: Vec<f32> = plan.layer_middles((high - low).into()).collect();
+    let never = || false;
+    let layers = slice_regions(&mesh, &heights, &plan.regions, &never)?;
+    let surfaces = find_surfaces(&layers, &plan.surfaces, &never)?;
+    let walls = make_walls(&layers, &plan.walls, &never)?;
+    let areas = find_fill_areas(&layers, &surfaces, &walls, &plan.infill, &never)?;
+    let infill = make_infill(&areas, &plan.infill, &never)?;
+
+    let time = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
+    let facts = plan.facts("model", time, &layers)?;
+    let custom = match plan.custom_gcode(&facts) {
+        Ok(custom) => custom,
+        Err(error) => return Ok(Outcome::NotMade(error.to_string())),
+    };
+    let own = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom.clone() };
+    let actual = make_gcode(&layers, &walls, &infill, &plan.infill, &plan.gcode, &own, &never)?;
+
+    if std::env::var_os("DUMP").is_some() {
+        std::fs::write(
+            job.with_extension("gcode"),
+            [&actual.start, &actual.layers.concat(), &actual.end].map(|part| &part[..]).concat(),
+        )?;
+    }
+
+    let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
+    let case =
+        Case { name: "whole", mesh, stage: Stage::Gcode(Box::new((print, plan.gcode))), params: plan.regions, heights };
+    let mut bytes = encode(&case);
+    bytes.extend(settings_and_texts(&plan.settings, &own, layers.len(), task.asks_for_places).into_bytes());
+    std::fs::write(job, bytes)?;
+
+    let output = Command::new(reference).arg(job).output()?;
+
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Ok(Outcome::Different(format!("the reference failed ({}): {message}", output.status)));
+    }
+
+    let expected = gcode::decode(std::str::from_utf8(&output.stdout)?);
+
+    Ok(difference(&expected, &gcode::named_gcode(actual)))
+}
+
+fn with_places(plan: &Plan) -> Result<Plan, Failure> {
+    let mut plan = plan.clone();
+
+    for (key, place) in PLACES {
+        let template = format!("{place}\n{}", plan.settings.text(key));
+        plan.settings.set(key, &escape_if_list(key, &template))?;
+    }
+
+    Ok(plan)
+}
+
+/// What reference/slice_mesh.cpp reads after the numbers.
+fn settings_and_texts(settings: &Settings, custom: &CustomGcode, layers: usize, asks_for_places: bool) -> String {
+    let mut lines = String::new();
+
+    for (definition, value) in settings.iter().filter(|(own, _)| own.kind != Kind::Text || !own.key.ends_with("_gcode"))
+    {
+        let _ = writeln!(lines, "setting\t{}\t{}", definition.key, escaped(&value.to_text(definition)));
+    }
+
+    // The original fills these in once more, unless they are in quotation marks.
+    let quoted = |key: &str, text: &str| match settings.text(key) {
+        "" => String::new(),
+        _ => format!("{{\"{}\"}}", escaped(text)),
+    };
+    let with_place = |key: &str, text: &str| match PLACES.iter().find(|(own, _)| asks_for_places && *own == key) {
+        Some((_, place)) => {
+            format!("{place}\n{}", quoted(key, text.split_once('\n').map_or("", |(_, rest)| rest)))
+        }
+        None => quoted(key, text),
+    };
+    let mut write = |name: &str, text: String| {
+        let _ = writeln!(lines, "text\t{name}\t{}", escaped(&text));
+    };
+
+    write("start", custom.start.clone());
+    write("filament_start", quoted("filament_start_gcode", &custom.filament_start));
+    write("filament_end", with_place("filament_end_gcode", &custom.filament_end));
+    write("end", with_place("machine_end_gcode", &custom.end));
+
+    for (name, key, texts) in [
+        ("before", BEFORE, &custom.before_layer),
+        ("timelapse", TIMELAPSE, &custom.timelapse),
+        ("after", AFTER, &custom.after_layer),
+    ] {
+        for layer in 0..layers {
+            write(name, with_place(key, texts.get(layer).map_or("", String::as_str)));
+        }
+    }
+
+    lines
+}
+
+fn difference(expected: &Layers, actual: &Layers) -> Outcome {
+    if expected.len() != actual.len() {
+        return Outcome::Different(format!("{} parts, not {}", actual.len(), expected.len()));
+    }
+
+    for (part, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+        let same = expected.iter().zip(actual).take_while(|(expected, actual)| expected == actual).count();
+
+        if same < expected.len().max(actual.len()) {
+            let near = |lines: &[(String, _)]| -> String {
+                let lines = lines.iter().skip(same.saturating_sub(1)).take(4);
+                lines.map(|(line, _)| format!("\n      {}", line.chars().take(120).collect::<String>())).collect()
+            };
+            return Outcome::Different(format!(
+                "part {part} of {}, line {same}:\n    original{}\n    port{}",
+                expected.len(),
+                near(expected),
+                near(actual)
+            ));
+        }
+    }
+
+    Outcome::Same(expected.iter().map(Vec::len).sum())
+}
+
+pub fn compare(reference: &Path, folder: &Path, model: &Path) -> Result<bool, Failure> {
+    let mesh = read_model(model)?;
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let mut tasks = tasks(folder)?;
+    tasks.retain(|task| task.name.contains(&only));
+
+    // With `EVERY=10`, only every tenth printer, for large models.
+    let every = std::env::var("EVERY").ok().and_then(|every| every.parse().ok()).unwrap_or(1);
+    let tasks: Vec<Task> = tasks.into_iter().step_by(std::cmp::Ord::max(every, 1)).collect();
+
+    let jobs = std::env::temp_dir().join(format!("crabslicer-whole-{}", std::process::id()));
+    std::fs::create_dir_all(&jobs)?;
+
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2));
+    let work = |worker: usize| {
+        let job = jobs.join(format!("{worker}.bin"));
+        let mut outcomes = Vec::new();
+
+        while let Some(task) = tasks.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let outcome = compare_task(reference, &job, &mesh, task);
+
+            // With `DUMP=folder`, what the original was asked in the last one that differs, and what the port made.
+            if let (Some(folder), Ok(Outcome::Different(_)) | Err(_)) = (std::env::var_os("DUMP"), &outcome) {
+                for name in ["bin", "gcode"] {
+                    let _ =
+                        std::fs::copy(job.with_extension(name), Path::new(&folder).join("job").with_extension(name));
+                }
+            }
+
+            outcomes.push((task, outcome.unwrap_or_else(|failure| Outcome::Different(failure.to_string()))));
+        }
+
+        outcomes
+    };
+    let work = &work;
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..workers).map(|worker| scope.spawn(move || work(worker))).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
+    });
+
+    std::fs::remove_dir_all(&jobs)?;
+
+    let (mut same, mut lines, mut different) = (0, 0, 0);
+    let mut not_made = BTreeMap::<String, usize>::new();
+
+    for (task, outcome) in &outcomes {
+        match outcome {
+            Outcome::Same(count) => {
+                same += 1;
+                lines += count;
+            }
+            Outcome::Different(what) => {
+                different += 1;
+
+                if different <= 20 {
+                    println!("DIFFER {}: {what}", task.name);
+                }
+            }
+            Outcome::NotMade(why) => *not_made.entry(why.clone()).or_default() += 1,
+        }
+    }
+
+    for (why, count) in &not_made {
+        println!("{count} not made: {why}");
+    }
+
+    println!("{same} of {} prints identical, with {lines} lines of G-code; {different} differ", same + different);
+
+    Ok(different == 0 && same > 0 && outcomes.len() == tasks.len())
+}

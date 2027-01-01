@@ -12,6 +12,7 @@
 #include "libslic3r/TriangleMeshSlicer.hpp"
 #include "gcode_text.hpp"
 #include "infill.hpp"
+#include "job.hpp"
 #include "surfaces.hpp"
 #include "walls.hpp"
 
@@ -35,6 +36,8 @@ static void print(const char *kind, const Polygon &polygon)
     printf("\n");
 }
 
+JobText job_text;
+
 int main(int argc, char **argv)
 {
     FILE *file = argc == 2 ? fopen(argv[1], "rb") : nullptr;
@@ -54,6 +57,22 @@ int main(int argc, char **argv)
     auto vertices = read<float>(file, 3 * header[0]);
     auto indices  = read<int32_t>(file, 3 * header[1]);
     auto heights  = read<float>(file, header[2]);
+
+    // The rest is lines of three parts: "setting", its name and its value, or "text", its name and one more text of it.
+    std::string rest;
+    for (int letter; (letter = fgetc(file)) != EOF; )
+        rest += char(letter);
+    std::istringstream lines(rest);
+    for (std::string line; std::getline(lines, line); ) {
+        size_t      first = line.find('\t'), second = line.find('\t', first + 1);
+        std::string kind  = line.substr(0, first), name = line.substr(first + 1, second - first - 1), text;
+        if (!unescape_string_cstyle(line.substr(second + 1), text))
+            return 2;
+        if (kind == "setting")
+            job_text.settings.emplace_back(name, text);
+        else
+            job_text.texts[name].push_back(text);
+    }
 
     indexed_triangle_set mesh;
     for (size_t i = 0; i < header[0]; ++ i)
@@ -98,7 +117,7 @@ int main(int argc, char **argv)
     }
 
     if (header[4] == 6) {
-        print_gcode(layers, settings, "layer\n");
+        print_gcode(layers, settings, "=== part ===\n");
         return 0;
     }
 

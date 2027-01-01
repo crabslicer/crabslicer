@@ -22,6 +22,28 @@ fn speeds_have_a_fixed_point() {
     }
 }
 
+#[test]
+fn each_firmware_has_its_own_words() {
+    let said = |flavor: Flavor, tell: &dyn Fn(&mut Writer)| {
+        let mut writer = Writer::new(&GcodeParams { flavor, ..usual() });
+        tell(&mut writer);
+        writer.text
+    };
+    let accelerates = |writer: &mut Writer| writer.set_print_acceleration(3000);
+    let pushes = |writer: &mut Writer| writer.set_pressure_advance(0.04);
+
+    for (flavor, acceleration, pressure) in [
+        (Flavor::MarlinLegacy, "M204 S3000", "M900 K0.04"),
+        (Flavor::Marlin, "M204 P3000", "M900 K0.04"),
+        (Flavor::Klipper, "SET_VELOCITY_LIMIT ACCEL=3000", "SET_PRESSURE_ADVANCE ADVANCE=0.04"),
+        (Flavor::RepRapFirmware, "M204 P3000", "M572 D0 S0.04"),
+        (Flavor::Repetier, "M201 X3000 Y3000", "M233 X0.04 Y0.04 "),
+    ] {
+        assert_eq!(said(flavor, &accelerates), format!("{acceleration}\n"));
+        assert_eq!(said(flavor, &pushes), format!("{pressure}; Override pressure advance value\n"));
+    }
+}
+
 /// A writer that is on a layer at 1 mm, asked to lift by `lift` before it goes 10 mm to the right.
 fn lifted(lift: f64, lift_kind: LiftKind) -> String {
     let mut params = usual();
@@ -56,7 +78,7 @@ fn does_not_say_twice_what_the_printer_knows() {
 
     writer.set_print_acceleration(500);
     writer.set_print_acceleration(500);
-    writer.set_travel_acceleration(500);
+    writer.set_motion(500, 0.0, true);
     writer.bed_temperature(60, true);
     writer.bed_temperature(60, false);
     writer.retract(0.8);

@@ -12,4 +12,8 @@ crates/clipper is ported from OrcaSlicer's changed copy of Clipper 6.4.2, copyri
 The fit of a curve in crates/gcode/src/spline.rs follows FullPivHouseholderQR of Eigen (https://eigen.tuxfamily.org),
 under the Mozilla Public License 2.0: https://www.mozilla.org/MPL/2.0/.
 
-The models in tests/data are OrcaSlicer's own test models, but for pits.obj, which is ours.
+The browser demo comes with OrcaSlicer's profiles of printers, qualities and filaments (resources/profiles), packed into
+one file for each brand and otherwise unchanged. They are fetched when it is built, and are not in this repository.
+
+The models in tests/data are OrcaSlicer's own test models, but for pits.obj, which is ours, as is
+profiles.json.

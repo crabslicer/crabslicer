@@ -26,8 +26,8 @@ libraries that run anywhere: in a web page, in a desktop app, on a command line 
 
 > [!IMPORTANT]
 > This is the very beginning. CrabSlicer turns simple models into G-code, the same as OrcaSlicer's to the last digit for
-> what is ported. But nobody has printed with it yet, and it has no supports, brims or printer profiles. To print
-> something you care about today, use OrcaSlicer.
+> what is ported, and takes its settings from OrcaSlicer's own printer profiles. But nobody has printed with it yet, and
+> it has no supports or brims. To print something you care about today, use OrcaSlicer.
 
 ## Why CrabSlicer?
 
@@ -45,7 +45,8 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 ## Quickstart
 
-[Open the demo](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, scroll through its layers, and download the G-code.
+[Open the demo](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, choose your printer, scroll through the
+layers, and download the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
@@ -68,6 +69,9 @@ bottoms, bridges and what is inside. In `crabslicer-toolpaths`, `make_walls` giv
 printed, `find_fill_areas` finds what to fill solid and what sparsely, and `make_infill` draws the lines.
 `make_gcode` in `crabslicer-gcode` turns all of that into commands for the printer.
 
+The settings for each of these steps come from a `Plan`, which `crabslicer-profiles` makes of a printer, a quality and a
+filament from OrcaSlicer's profiles.
+
 ## The same result as OrcaSlicer
 
 You don't have to trust a rewrite. OrcaSlicer's own C++ code is built beside the port, both get the same input, and
@@ -77,6 +81,8 @@ their output is compared point by point.
 |---|---|---|
 | **Layers**, from 27 models sliced 114 ways, 18 of them all the way to G-code | 334,070 | 334,070 |
 | **Random polygons**, united, cut, offset, split into surfaces and given walls | 2,000,000 | 2,000,000 |
+| **Profiles**: every printer, quality and filament, with all of its settings | 9,795 | 9,795 |
+| **Whole prints**, one for each printer in the profiles, of 5 models | 4,675 | 4,675 |
 
 [docs/porting.md](docs/porting.md) tells how, and lists the few places where the port differs on purpose. OrcaSlicer's
 own tests are ported too, stage by stage.
@@ -91,6 +97,7 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-slicing`](crates/slicing)** | Cuts a mesh into contours and solid regions, and finds tops, bottoms and bridges. |
 | **[`crabslicer-toolpaths`](crates/toolpaths)** | Lays the walls and the infill of each layer. |
 | **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
+| **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |
 | **[`crabslicer-web`](crates/web)** and **[`web/`](web)** | The browser demo. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
 
@@ -106,22 +113,17 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] A browser demo that shows them, layer by layer
 - [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
 - [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
+- [x] OrcaSlicer's profiles, for Marlin, Klipper, RepRapFirmware and Repetier, [but not Bambu Lab's](docs/porting.md#stages)
 - [ ] The first cube from a real printer
 - [ ] A desktop and browser app with a preview, [in egui and wgpu](docs/app.md)
-
-<details>
-<summary>Later</summary>
-
 - [ ] Lines in thin walls and gaps, Arachne walls
 - [ ] The other infill patterns
 - [ ] Supports, brims, seams anywhere but at the back
-- [ ] OrcaSlicer's printer profiles and project files
+- [ ] OrcaSlicer's project files, and profiles of your own
 - [ ] Multi-material
 - [ ] MCP server and slicing service
 
 Resin printing, CAD tools and Bambu Lab's closed networking plugin are not planned for now.
-
-</details>
 
 ## Development
 

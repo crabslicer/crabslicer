@@ -30,6 +30,11 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
   takes the first in the file. The reference is built with a stable sort to match; `UNMODIFIED=1 ./reference/build.sh`
   leaves its sorting as it is (after deleting `reference/build`), and layers with such ties then differ.
 - **Order of a layer's cuts.** OrcaSlicer's depends on its threads. The port's is the order of the triangles.
+- **Time-lapse pictures.** On printers with a moving bed or several nozzles, OrcaSlicer writes the profile's time-lapse
+  G-code twice in a layer. The port writes it once, and `build.sh` makes the reference do so too.
+- **What a profile asks for that is not there yet.** Such a setting is changed to the nearest that is
+  (`crates/profiles/src/supported.rs`), and `Plan::changes` says so in plain words. OrcaSlicer gets the changed settings
+  too when prints are compared.
 
 ## Stages
 
@@ -41,6 +46,7 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 | Classic walls | `PerimeterGenerator::process_classic`, `Flow`, part of `ShortestPath` | Done, but for what is listed below |
 | Solid layers and infill | `PrintObject`, `Fill`, part of `ShortestPath` | Done, but for what is listed below |
 | G-code | `GCode`, `GCodeWriter`, `CoolingBuffer`, `SeamPlacer`, the skirt in `Print` | Done, but for what is listed below |
+| Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
 | Supports, Arachne, multi-material | | |
 
 Left out of the surfaces so far:
@@ -87,11 +93,21 @@ Left out of the G-code so far:
 - **Seams** that are aligned, nearest or random. They go to the back, and are lined up from layer to layer.
 - **Brims, supports and ironing**, and several objects or materials, with their tool changes and wipe towers.
 - **Travel around walls** (`reduce_crossing_wall`) and **slower overhangs** (`enable_overhang_speed`).
-- **Vase mode** from start to end, arcs, scarf seams, jerk, pressure advance and input shaping.
-- **Firmware other than Marlin.**
-- **What a printer needs before and after.** OrcaSlicer takes that from the printer's profile, with its own language for
-  placeholders. The browser demo adds a few lines of its own.
+- **Vase mode** from start to end, arcs, scarf seams, input shaping, and pressure advance that adapts to the speed.
+- **Firmware other than Marlin, Klipper, RepRapFirmware and Repetier.**
 - **Time and filament estimates**, thumbnails, and the list of settings at the end of the file.
+
+Left out of the profiles so far:
+
+- **Bambu Lab's printers.** They take a file of their own kind, with G-code that OrcaSlicer writes only for them.
+- **Profiles of your own** and project files. Only those that come with OrcaSlicer are read.
+- **More than one filament.** A printer with several gets a print with the first.
+- **Print time and length of filament** in a printer's own G-code, which are not estimated. They are filled in as zero.
+- **A few profiles that ask for something OrcaSlicer does not know either**, or have layers higher than the nozzle is
+  wide. They are refused, with the reason.
+
+`check_place` is new: OrcaSlicer's own check is in its interface. It refuses a print that does not fit on the bed, with
+its skirt, or is on a part that the printer needs for itself.
 
 Some of OrcaSlicer's quirks show in its G-code, and are kept: the height is said twice after some layer changes, and when
 the search for a row of seams ends before the top, it starts again two layers down instead of one.
@@ -111,6 +127,9 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
 | `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | |
 | `fff_print/test_printgcode.cpp`, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, several objects, estimates and the list of settings |
+| `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Those of speeds for each extruder, which 2.4.2 has no settings for |
+| `libslic3r/test_config.cpp` | | All: they are about the C++ interface to the settings, and files that are not read here |
 
 OrcaSlicer has no tests of the surfaces, classic walls or solid layers by themselves, so
-`crates/slicing/tests/surfaces.rs`, `crates/toolpaths/tests/walls.rs` and `crates/toolpaths/tests/infill.rs` are new.
+`crates/slicing/tests/surfaces.rs`, `crates/toolpaths/tests/walls.rs` and `crates/toolpaths/tests/infill.rs` are new. So
+is `crates/profiles/tests/plan.rs`.

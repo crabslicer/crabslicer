@@ -1,0 +1,647 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ported from OrcaSlicer 2.4.2: PrintRegion.cpp (flow), LayerRegion.cpp (bridging_flow), Flow.cpp,
+// GCodeWriter.cpp (apply_print_config), Slicing.cpp (generate_object_layers), GCode.cpp
+
+//! From the settings of a profile to what each step of slicing wants to know.
+
+use crabslicer_gcode::{
+    Accelerations, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits,
+    OtherFlowRatios, Retraction, Skirt, Speeds, Temperatures, first_layer_outline,
+};
+use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
+use crabslicer_mesh::Transform;
+use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
+use crabslicer_toolpaths::{
+    BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
+    WallDirection, WallParams, WallSequence,
+};
+
+use crate::combine::Values;
+use crate::definitions::definition;
+use crate::placeholders::{Placeholders, Variable};
+use crate::start::{LocalTime, PrintFacts};
+use crate::value::{Item, Settings};
+use crate::{Preset, ProfileError};
+
+/// How to print a model with a printer, a process and a filament.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    /// Changed where this slicer does not do what the profile asks for.
+    pub settings: Settings,
+    /// What those changes mean for the print, in plain words.
+    pub changes: Vec<&'static str>,
+    /// The transform of the slices is that of the model, for the caller to set.
+    pub regions: RegionParams,
+    pub surfaces: SurfaceParams,
+    pub walls: WallParams,
+    pub infill: InfillParams,
+    /// With the model's origin in the middle of the bed.
+    pub gcode: GcodeParams,
+}
+
+/// What a line is for, which decides how wide it is.
+#[derive(Clone, Copy)]
+enum Line {
+    Wall(&'static str),
+    Top(&'static str),
+}
+
+impl Plan {
+    pub fn new(printer: &Preset, process: &Preset, filament: &Preset) -> Result<Self, ProfileError> {
+        Self::from_settings(Settings::combine(printer, process, filament))
+    }
+
+    pub fn from_settings(mut settings: Settings) -> Result<Self, ProfileError> {
+        if settings.text("printer_model").starts_with("Bambu Lab") {
+            let problem = "Bambu Lab printers take their own kind of file, which is not made here";
+            return Err(ProfileError::new("printer_model", problem));
+        }
+
+        for key in ["initial_layer_print_height", "layer_height"] {
+            if settings.number(key, 0) > settings.number("nozzle_diameter", 0) {
+                return Err(ProfileError::new(key, "a layer cannot be higher than the nozzle is wide"));
+            }
+        }
+
+        let changes = settings.keep_to_supported();
+        let toolpaths = |error: ToolpathError| ProfileError::new("line_width", error.to_string());
+        let infill = settings.infill()?;
+        let walls = settings.walls(&infill).map_err(toolpaths)?;
+        infill.check().map_err(toolpaths)?;
+
+        Ok(Self {
+            regions: settings.regions(),
+            surfaces: settings.surfaces(&infill),
+            gcode: settings.gcode()?,
+            walls,
+            infill,
+            changes,
+            settings,
+        })
+    }
+
+    /// Where a model of this height is cut, in millimetres: in the middle of each layer.
+    pub fn layer_middles(&self, height: f64) -> impl Iterator<Item = f32> {
+        let InfillParams { first_layer_height, layer_height, .. } = self.infill;
+        let mut top = 0.0;
+
+        (0..).map_while(move |layer| {
+            let own = if layer == 0 { first_layer_height } else { layer_height };
+            let middle = top + 0.5 * own;
+            top += own;
+
+            (layer == 0 || middle < height).then_some(middle as f32)
+        })
+    }
+
+    /// `transform` puts the model on the bed.
+    pub fn regions_of(&self, transform: Transform) -> RegionParams {
+        RegionParams { slice: SliceParams { transform, ..self.regions.slice }, ..self.regions }
+    }
+
+    /// What the profile's G-code may ask about a print. `layers` are the solid regions of the model, called `name`.
+    pub fn facts(&self, name: &str, time: LocalTime, layers: &[Vec<Region>]) -> Result<PrintFacts, ProfileError> {
+        let outline = first_layer_outline(layers, &self.infill, &self.gcode)
+            .map_err(|error| ProfileError::new("skirt_loops", error.to_string()))?;
+        let mm = self.infill.scale.mm_per_unit();
+        let on_bed = |point: Point| [point.x as f64 * mm, point.y as f64 * mm];
+        let first = layers.first().map_or(&[][..], |layer| &layer[..]);
+        let Bounds { min, max } =
+            Bounds::of(first.iter().flat_map(|region| region.outline.points.iter().copied())).unwrap_or_default();
+        let ([left, front], [right, back]) = (on_bed(min), on_bed(max));
+        let position = on_bed(self.gcode.position);
+
+        Ok(PrintFacts {
+            name: name.to_owned(),
+            layer_count: layers.len(),
+            height: layers.len().checked_sub(1).map_or(0.0, |last| self.infill.top_of(last)),
+            first_layer_outline: outline.into_iter().map(on_bed).collect(),
+            center: [(left + right) / 2.0 + position[0], (front + back) / 2.0 + position[1]],
+            first_layer_area: first.iter().map(Region::area).sum::<f64>() * mm * mm,
+            time,
+        })
+    }
+
+    /// Whether all of the print, with its skirt, is where the printer can print.
+    pub fn check_place(&self, facts: &PrintFacts, layers: &[Vec<Region>]) -> Result<(), ProfileError> {
+        let scale = Scale::default();
+        let area = |key: &str| {
+            let points = self.settings.points(key).into_iter();
+            Polygon::new(points.map(|[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64)).collect())
+        };
+        let (bed, excluded) = (area("printable_area"), area("bed_exclude_area"));
+        let most = self.settings.number("printable_height", 0);
+
+        if most > 0.0 && facts.height > most {
+            let problem = format!("the print is {:.1} mm high, and the printer reaches {most} mm", facts.height);
+            return Err(ProfileError::new("printable_height", problem));
+        }
+
+        let position = self.gcode.position;
+        let of_layers = layers.iter().flatten().flat_map(|region| &region.outline.points);
+        let of_layers = of_layers.map(|point| Point::new(point.x + position.x, point.y + position.y));
+        let of_skirt = facts.first_layer_outline.iter();
+        let of_skirt = of_skirt.map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64));
+
+        for point in of_layers.chain(of_skirt) {
+            if !bed.contains(point) {
+                return Err(ProfileError::new("printable_area", "the print does not fit on the bed"));
+            }
+
+            if excluded.contains(point) {
+                let problem = "the print would be on a part of the bed that the printer needs for itself";
+                return Err(ProfileError::new("bed_exclude_area", problem));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Fills in the profile's own G-code.
+    pub fn custom_gcode(&self, facts: &PrintFacts) -> Result<CustomGcode, ProfileError> {
+        let (placeholders, mut memory) = Placeholders::for_print(self.settings.clone(), facts);
+        let mut fill = |key: &str, values: &[(&str, Variable)]| {
+            let template = self.settings.text(key);
+
+            if template.is_empty() {
+                return Ok(String::new());
+            }
+
+            let here: Values = values.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();
+            let filled = placeholders.fill(template, 0, &here, &mut memory);
+            filled.map_err(|error| ProfileError::new(key, error.to_string()))
+        };
+
+        let last = facts.layer_count as i32 - 1;
+        // Before the first layer they count from minus one.
+        let at = |layer: i32, height: f64| -> [(&'static str, Variable); 4] {
+            [
+                ("layer_num", layer.into()),
+                ("layer_z", height.into()),
+                ("max_layer_z", f64::from(height as f32).into()),
+                ("filament_extruder_id", 0.into()),
+            ]
+        };
+        let mut custom = CustomGcode {
+            start: fill("machine_start_gcode", &[])?,
+            filament_start: fill("filament_start_gcode", &at(-1, 0.0))?,
+            ..CustomGcode::default()
+        };
+
+        for layer in 0..facts.layer_count {
+            let top = self.infill.top_of(layer);
+            let [number, height, highest, extruder] = at(layer as i32, top);
+
+            for (key, texts, values) in [
+                (
+                    "before_layer_change_gcode",
+                    &mut custom.before_layer,
+                    vec![number.clone(), height.clone(), highest.clone()],
+                ),
+                ("time_lapse_gcode", &mut custom.timelapse, vec![number.clone(), height.clone(), highest]),
+                ("layer_change_gcode", &mut custom.after_layer, vec![number, height, (MOST_USED, extruder.1)]),
+            ] {
+                if !self.settings.text(key).is_empty() {
+                    texts.push(fill(key, &values)?);
+                }
+            }
+        }
+
+        let values = at(last, facts.height);
+        custom.filament_end = fill("filament_end_gcode", &values)?;
+        custom.end = fill("machine_end_gcode", &values)?;
+
+        Ok(custom)
+    }
+}
+
+const MOST_USED: &str = "most_used_physical_extruder_id";
+
+impl Settings {
+    /// A number, or a percentage of what the setting says it is of.
+    fn amount(&self, key: &str) -> f64 {
+        let whole = definition(key).and_then(|definition| definition.percent_of);
+
+        self.amount_of(key, whole.map_or(0.0, |whole| self.amount(whole)))
+    }
+
+    fn amount_of(&self, key: &str, whole: f64) -> f64 {
+        match self.item(key, 0) {
+            Some(Item::Percent(percent)) => whole * percent / 100.0,
+            _ => self.number(key, 0),
+        }
+    }
+
+    fn length(&self, key: &str) -> Length {
+        match self.item(key, 0) {
+            Some(Item::Percent(percent)) => Length::Percent(*percent),
+            _ => Length::Millimetres(self.number(key, 0)),
+        }
+    }
+
+    fn count_of(&self, key: &str) -> u32 {
+        self.number(key, 0).max(0.0) as u32
+    }
+
+    /// OrcaSlicer calculates with it as a number of single precision.
+    fn nozzle(&self) -> f32 {
+        self.number("nozzle_diameter", 0) as f32
+    }
+
+    /// Of a line, in millimetres. Those that are zero are as wide as lines usually are.
+    fn width(&self, line: Line) -> f64 {
+        let (Line::Wall(key) | Line::Top(key)) = line;
+        let of_nozzle = |key: &str| self.amount_of(key, self.nozzle().into());
+
+        match (self.number(key, 0), self.number("line_width", 0), line) {
+            (own, ..) if own != 0.0 => of_nozzle(key),
+            (_, usual, _) if usual != 0.0 => of_nozzle("line_width"),
+            (_, _, Line::Wall(_)) => Flow::usual_width(self.nozzle()).into(),
+            (_, _, Line::Top(_)) => self.nozzle().into(),
+        }
+    }
+
+    fn pattern(&self, key: &str) -> Result<Pattern, ProfileError> {
+        Ok(match self.choice(key) {
+            "rectilinear" => Pattern::Rectilinear,
+            "alignedrectilinear" => Pattern::AlignedRectilinear,
+            "monotonic" => Pattern::Monotonic,
+            "monotonicline" => Pattern::MonotonicLine,
+            "grid" => Pattern::Grid,
+            "triangles" => Pattern::Triangles,
+            "tri-hexagon" => Pattern::Stars,
+            "cubic" => Pattern::Cubic,
+            "crosshatch" => Pattern::CrossHatch,
+            other => return Err(ProfileError::new(key, format!("the pattern “{other}” is not made here"))),
+        })
+    }
+
+    fn regions(&self) -> RegionParams {
+        let mode = match self.choice("slicing_mode") {
+            "even_odd" => SlicingMode::EvenOdd,
+            "close_holes" => SlicingMode::Positive,
+            _ => SlicingMode::Regular,
+        };
+
+        RegionParams {
+            slice: SliceParams { mode, mode_below: mode, ..SliceParams::default() },
+            closing_radius: self.number("slice_closing_radius", 0) as f32,
+            extra_offset: 0.0,
+            resolution: if self.number("resolution", 0) <= 0.001 { 0.0 } else { 0.0025 },
+        }
+    }
+
+    fn infill(&self) -> Result<InfillParams, ProfileError> {
+        let first_layer = "initial_layer_line_width";
+        let nozzle = self.nozzle();
+        let bridge_width = self.amount_of("bridge_line_width", nozzle.into());
+
+        Ok(InfillParams {
+            scale: Scale::default(),
+            nozzle_diameter: nozzle,
+            first_layer_height: self.number("initial_layer_print_height", 0),
+            layer_height: self.number("layer_height", 0),
+            widths: LineWidths {
+                outer_wall: self.width(Line::Wall("outer_wall_line_width")),
+                inner_wall: self.width(Line::Wall("inner_wall_line_width")),
+                sparse: self.width(Line::Wall("sparse_infill_line_width")),
+                solid: self.width(Line::Wall("internal_solid_infill_line_width")),
+                top: self.width(Line::Top("top_surface_line_width")),
+                first_layer: (self.number(first_layer, 0) > 0.0).then(|| self.width(Line::Wall(first_layer))),
+            },
+            walls: self.count_of("wall_loops"),
+            top_layers: self.count_of("top_shell_layers"),
+            top_thickness: self.number("top_shell_thickness", 0),
+            bottom_layers: self.count_of("bottom_shell_layers"),
+            bottom_thickness: self.number("bottom_shell_thickness", 0),
+            sparse_pattern: self.pattern("sparse_infill_pattern")?,
+            top_pattern: self.pattern("top_surface_pattern")?,
+            bottom_pattern: self.pattern("bottom_surface_pattern")?,
+            solid_pattern: self.pattern("internal_solid_infill_pattern")?,
+            sparse_density: self.number("sparse_infill_density", 0),
+            top_density: self.number("top_surface_density", 0),
+            bottom_density: self.number("bottom_surface_density", 0),
+            sparse_direction: self.number("infill_direction", 0),
+            solid_direction: self.number("solid_infill_direction", 0),
+            anchor: self.length("infill_anchor"),
+            longest_anchor: self.length("infill_anchor_max"),
+            has_thick_bridges: self.is("thick_bridges"),
+            has_thick_internal_bridges: self.is("thick_internal_bridges"),
+            bridges: BridgeLines {
+                width: (bridge_width > 0.0).then_some(bridge_width),
+                ratio: self.number("bridge_flow", 0),
+            },
+            least_sparse_area: self.number("minimum_sparse_infill_area", 0),
+            bridge_density: self.number("bridge_density", 0),
+            internal_bridge_density: self.number("internal_bridge_density", 0),
+            is_vase: false,
+        })
+    }
+
+    fn surfaces(&self, infill: &InfillParams) -> SurfaceParams {
+        SurfaceParams {
+            scale: infill.scale,
+            outer_wall_width: infill.widths.outer_wall as f32,
+            inner_wall_width: infill.widths.inner_wall as f32,
+            first_layer_width: infill.widths.first_layer.map(|width| width as f32),
+            walls: infill.walls,
+            is_fully_supported: false,
+            has_second_bridge_layer: self.choice("enable_extra_bridge_layer") == "external_bridge_only",
+            vase_bottom_layers: None,
+        }
+    }
+
+    fn walls(&self, infill: &InfillParams) -> Result<WallParams, ToolpathError> {
+        let widths = &infill.widths;
+        let flows = |height: f64, first: Option<f64>| -> Result<Flows, ToolpathError> {
+            let line = |width: f64| Flow::new(first.unwrap_or(width) as f32, height as f32);
+            let inner = line(widths.inner_wall)?;
+
+            Ok(Flows {
+                outer: line(widths.outer_wall)?,
+                inner,
+                overhang: infill.bridges.flow(infill.nozzle_diameter, inner, infill.has_thick_bridges)?,
+                solid_infill: line(widths.solid)?,
+            })
+        };
+
+        Ok(WallParams {
+            scale: infill.scale,
+            flows: flows(infill.layer_height, None)?,
+            first_layer_flows: flows(infill.first_layer_height, widths.first_layer)?,
+            nozzle_diameter: self.number("nozzle_diameter", 0),
+            walls: infill.walls,
+            sequence: match self.choice("wall_sequence") {
+                "outer wall/inner wall" => WallSequence::OuterInner,
+                "inner-outer-inner wall" => WallSequence::InnerOuterInner,
+                _ => WallSequence::InnerOuter,
+            },
+            direction: match self.choice("wall_direction") {
+                "cw" => WallDirection::Clockwise,
+                _ => WallDirection::CounterClockwise,
+            },
+            is_outer_wall_precise: self.is("precise_outer_wall"),
+            finds_overhangs: self.is("detect_overhang_wall"),
+            overhang_reversal: self.is("overhang_reverse").then(|| OverhangReversal {
+                threshold: self.length("overhang_reverse_threshold"),
+                is_only_inside: self.is("overhang_reverse_internal_only"),
+            }),
+            has_alternate_extra_wall: self.is("alternate_extra_wall"),
+            has_one_wall_on_first_layer: self.is("only_one_wall_first_layer"),
+            one_wall_on_top: self.is("only_one_wall_top").then(|| self.length("min_width_top_surface")),
+            finds_gaps: self.number("gap_infill_speed", 0) > 0.0,
+            infill_width: self.amount("sparse_infill_line_width"),
+            infill_density: infill.sparse_density,
+            infill_overlap: self.number("infill_wall_overlap", 0),
+            top_bottom_infill_overlap: self.number("top_bottom_infill_wall_overlap", 0),
+            resolution: self.number("resolution", 0),
+            keeps_arcs: self.is("enable_arc_fitting"),
+            starts_outside_on_first_layer: false,
+            vase_bottom_layers: None,
+        })
+    }
+
+    fn flavor(&self) -> Result<Flavor, ProfileError> {
+        let key = "gcode_flavor";
+
+        Ok(match self.choice(key) {
+            "marlin" => Flavor::MarlinLegacy,
+            "marlin2" => Flavor::Marlin,
+            "klipper" => Flavor::Klipper,
+            "reprapfirmware" => Flavor::RepRapFirmware,
+            "repetier" => Flavor::Repetier,
+            other => return Err(ProfileError::new(key, format!("G-code for “{other}” is not made here"))),
+        })
+    }
+
+    fn gcode(&self) -> Result<GcodeParams, ProfileError> {
+        let flavor = self.flavor()?;
+        let number = |key: &str| self.number(key, 0);
+        let least = self.nozzle();
+        let bed = self.bed();
+        let line_width = number("line_width");
+        let survives = match self.choice("enable_power_loss_recovery") {
+            "enable" => Some(true),
+            "disable" => Some(false),
+            _ => None,
+        };
+        let deviations = [number("default_junction_deviation"), number("machine_max_junction_deviation")];
+        let middle = |axis: usize| Scale::default().scaled((bed.0[axis] + bed.1[axis]) / 2.0).round() as i64;
+
+        Ok(GcodeParams {
+            flavor,
+            speeds: self.speeds(),
+            accelerations: self.accelerations(flavor),
+            jerks: Jerks {
+                junction_deviation: if deviations[0] > 0.0 && deviations[1] > 0.0 {
+                    deviations[0].min(deviations[1])
+                } else {
+                    0.0
+                },
+                ..self.jerks(flavor)
+            },
+            limits: self.is("emit_machine_limits_to_gcode").then(|| self.limits()),
+            flow: self.flow_ratios(),
+            filament: Filament {
+                diameter: number("filament_diameter"),
+                flow_ratio: number("filament_flow_ratio"),
+                max_volume: number("filament_max_volumetric_speed"),
+                pressure_advance: Some(number("pressure_advance"))
+                    .filter(|seconds| self.is("enable_pressure_advance") && *seconds >= 0.0),
+            },
+            retraction: self.retraction(),
+            cooling: self.cooling(),
+            skirt: Skirt {
+                loops: self.count_of("skirt_loops"),
+                distance: number("skirt_distance"),
+                height: self.count_of("skirt_height"),
+                start_angle: number("skirt_start_angle"),
+                least_filament: number("min_skirt_length"),
+                width: (line_width > 0.0).then(|| self.amount_of("line_width", least.into())),
+            },
+            temperatures: Temperatures {
+                first_layer_nozzle: self.count_of("nozzle_temperature_initial_layer"),
+                nozzle: self.count_of("nozzle_temperature"),
+                first_layer_bed: self.count_of(self.bed_temperature_key(true)),
+                bed: self.count_of(self.bed_temperature_key(false)),
+                chamber: if self.is("activate_chamber_temp_control") {
+                    self.count_of("chamber_temperature")
+                } else {
+                    0
+                },
+            },
+            seam_gap: self.amount_of("seam_gap", number("nozzle_diameter")),
+            height_offset: number("z_offset"),
+            position: Point::new(middle(0), middle(1)),
+            resolution: number("resolution"),
+            is_filament_absolute: !self.is("use_relative_e_distances"),
+            survives_power_loss: survives,
+        })
+    }
+
+    fn speeds(&self) -> Speeds {
+        let number = |key: &str| self.number(key, 0);
+
+        Speeds {
+            outer_wall: number("outer_wall_speed"),
+            inner_wall: number("inner_wall_speed"),
+            bridge: number("bridge_speed"),
+            internal_bridge: self.amount("internal_bridge_speed"),
+            sparse: number("sparse_infill_speed"),
+            solid: number("internal_solid_infill_speed"),
+            top: number("top_surface_speed"),
+            first_layer: number("initial_layer_speed"),
+            first_layer_infill: number("initial_layer_infill_speed"),
+            travel: number("travel_speed"),
+            first_layer_travel: self.amount("initial_layer_travel_speed"),
+            vertical: number("travel_speed_z"),
+            skirt: number("skirt_speed"),
+            small_walls: self.amount("small_perimeter_speed"),
+            small_wall_radius: number("small_perimeter_threshold"),
+            slow_layers: self.count_of("slow_down_layers"),
+        }
+    }
+
+    fn accelerations(&self, flavor: Flavor) -> Accelerations {
+        let number = |key: &str| self.number(key, 0);
+        // To the nearest whole number, and to an even one when two are as near.
+        let whole = |key: &str| number(key).round_ties_even();
+        let extruding = whole("machine_max_acceleration_extruding");
+        let limit = match flavor {
+            Flavor::Repetier => 0.0,
+            // Klipper has one for all moves.
+            Flavor::Klipper => [whole("machine_max_acceleration_x"), whole("machine_max_acceleration_y")]
+                .into_iter()
+                .filter(|limit| *limit > 0.0)
+                .fold(extruding, f64::min),
+            _ => extruding,
+        };
+
+        Accelerations {
+            usual: number("default_acceleration"),
+            outer_wall: number("outer_wall_acceleration"),
+            inner_wall: number("inner_wall_acceleration"),
+            first_layer: number("initial_layer_acceleration"),
+            travel: number("travel_acceleration"),
+            first_layer_travel: self.amount("initial_layer_travel_acceleration"),
+            bridge: self.amount("bridge_acceleration"),
+            sparse: self.amount("sparse_infill_acceleration"),
+            solid: self.amount("internal_solid_infill_acceleration"),
+            top: number("top_surface_acceleration"),
+            limit,
+            travel_limit: match flavor {
+                Flavor::Marlin | Flavor::RepRapFirmware => number("machine_max_acceleration_travel").round(),
+                _ => 0.0,
+            },
+            in_short_moves: self.is("accel_to_decel_enable").then(|| number("accel_to_decel_factor")),
+        }
+    }
+
+    fn jerks(&self, flavor: Flavor) -> Jerks {
+        let number = |key: &str| self.number(key, 0);
+        let has_limits = flavor != Flavor::Repetier;
+        let limit = |key: &str| if has_limits { number(key).round_ties_even() } else { 0.0 };
+
+        Jerks {
+            usual: number("default_jerk"),
+            outer_wall: number("outer_wall_jerk"),
+            inner_wall: number("inner_wall_jerk"),
+            top: number("top_surface_jerk"),
+            infill: number("infill_jerk"),
+            first_layer: number("initial_layer_jerk"),
+            travel: number("travel_jerk"),
+            first_layer_travel: self.amount("initial_layer_travel_jerk"),
+            limits: [limit("machine_max_jerk_x"), limit("machine_max_jerk_y")],
+            junction_deviation: 0.0,
+        }
+    }
+
+    fn limits(&self) -> MachineLimits {
+        let number = |key: &str| self.number(key, 0);
+        let axes = |name: &str| ["x", "y", "z", "e"].map(|axis| number(&format!("machine_max_{name}_{axis}")));
+
+        MachineLimits {
+            accelerations: axes("acceleration"),
+            speeds: axes("speed"),
+            jerks: axes("jerk"),
+            printing: number("machine_max_acceleration_extruding"),
+            retracting: number("machine_max_acceleration_retracting"),
+            travel: number("machine_max_acceleration_travel"),
+            junction_deviation: number("machine_max_junction_deviation"),
+        }
+    }
+
+    fn flow_ratios(&self) -> FlowRatios {
+        let number = |key: &str| self.number(key, 0);
+
+        FlowRatios {
+            all: number("print_flow_ratio"),
+            top: number("top_solid_infill_flow_ratio"),
+            bottom: number("bottom_solid_infill_flow_ratio"),
+            internal_bridge: number("internal_bridge_flow"),
+            others: self.is("set_other_flow_ratios").then(|| OtherFlowRatios {
+                outer_wall: number("outer_wall_flow_ratio"),
+                inner_wall: number("inner_wall_flow_ratio"),
+                overhang: number("overhang_flow_ratio"),
+                sparse: number("sparse_infill_flow_ratio"),
+                solid: number("internal_solid_infill_flow_ratio"),
+                first_layer: number("first_layer_flow_ratio"),
+            }),
+        }
+    }
+
+    fn retraction(&self) -> Retraction {
+        let number = |key: &str| self.number(key, 0);
+
+        Retraction {
+            length: number("retraction_length"),
+            speed: number("retraction_speed"),
+            return_speed: number("deretraction_speed"),
+            least_travel: number("retraction_minimum_travel"),
+            on_layer_change: self.is("retract_when_changing_layer"),
+            before_wipe: number("retract_before_wipe"),
+            wipes: self.is("wipe"),
+            wipe_length: number("wipe_distance"),
+            wipe_speed: (!self.is("role_based_wipe_speed")).then(|| self.amount("wipe_speed")),
+            lift: number("z_hop"),
+            lift_kind: match self.choice("z_hop_types") {
+                "Normal Lift" => LiftKind::Straight,
+                "Spiral Lift" => LiftKind::Spiral,
+                _ => LiftKind::Slope,
+            },
+            lift_slope: number("travel_slope"),
+            lift_above: number("retract_lift_above"),
+            lift_below: number("retract_lift_below"),
+            return_extra: number("retract_restart_extra"),
+            is_by_firmware: self.is("use_firmware_retraction"),
+        }
+    }
+
+    fn cooling(&self) -> Cooling {
+        let number = |key: &str| self.number(key, 0);
+        let filters_air = self.is("support_air_filtration") && self.is("activate_air_filtration");
+        let exhaust = |is_on: &str, speed: &str| (filters_air && self.is(is_on)).then(|| self.count_of(speed));
+        let internal_bridge_fan = number("internal_bridge_fan_speed");
+
+        Cooling {
+            fan_min: number("fan_min_speed"),
+            fan_max: number("fan_max_speed"),
+            layers_without_fan: self.count_of("close_fan_the_first_x_layers"),
+            full_fan_layer: self.count_of("full_fan_speed_layer"),
+            fan_layer_time: number("fan_cooling_layer_time"),
+            overhang_fan: self.count_of("overhang_fan_speed"),
+            internal_bridge_fan: (internal_bridge_fan >= 0.0).then_some(internal_bridge_fan as u32),
+            slows_down: self.is("slow_down_for_layer_cooling"),
+            least_layer_time: number("slow_down_layer_time"),
+            least_speed: number("slow_down_min_speed"),
+            keeps_outer_wall_speed: self.is("dont_slow_down_outer_wall"),
+            keeps_fan_on: self.is("reduce_fan_stop_start_freq"),
+            weakest_fan: self.count_of("part_cooling_fan_min_pwm"),
+            knows_overhangs: self.is("enable_overhang_bridge_fan"),
+            cools_outer_walls: self.choice("overhang_fan_threshold") == "0%",
+            additional_fan: self.is("auxiliary_fan").then(|| self.count_of("additional_cooling_fan_speed")),
+            exhaust_fan: exhaust("activate_air_filtration_during_print", "during_print_exhaust_fan_speed"),
+            exhaust_fan_after: exhaust("activate_air_filtration_on_completion", "complete_print_exhaust_fan_speed"),
+        }
+    }
+}

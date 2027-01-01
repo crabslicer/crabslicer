@@ -285,7 +285,8 @@ impl Seams {
 
         // Until two points in a row agree.
         for &point in ring.0.iter().flat_map(|line| &line.points) {
-            let [x, y] = [point.x, point.y].map(|value| (value as f64 * self.scale.mm_per_unit()) as f32);
+            // In single precision all the way, which decides between walls that are as close.
+            let [x, y] = [point.x, point.y].map(|value| value as f32 * self.scale.mm_per_unit() as f32);
             let closest = layer.tree.closest([x, y, layer.height], |_| true)?;
             let wall = layer.candidates[closest].wall;
 

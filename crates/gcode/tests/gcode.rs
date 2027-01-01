@@ -3,7 +3,7 @@
 //! OrcaSlicer's tests of its export (test_printgcode.cpp and test_skirt_brim.cpp), as far as they are about what the
 //! port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
-use crabslicer_gcode::{Gcode, GcodeError, GcodeParams, make_gcode};
+use crabslicer_gcode::{CustomGcode, Gcode, GcodeError, GcodeParams, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{SurfaceParams, find_surfaces};
 use crabslicer_toolpaths::{InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
@@ -28,7 +28,7 @@ fn try_print(
     let areas = find_fill_areas(layers, &surfaces, &walls, print, &|| false).unwrap();
     let infill = make_infill(&areas, print, &|| false).unwrap();
 
-    make_gcode(layers, &walls, &infill, print, params, is_cancelled)
+    make_gcode(layers, &walls, &infill, print, params, &CustomGcode::default(), is_cancelled)
 }
 
 /// A cube of 20 mm, or its lowest layers.
@@ -220,5 +220,6 @@ fn stops_when_cancelled_or_given_other_layers() {
     let params = GcodeParams::usual(0.4);
 
     assert_eq!(try_print(&layers, &print, &params, &|| true), Err(GcodeError::Cancelled));
-    assert_eq!(make_gcode(&layers, &[], &[], &print, &params, &|| false), Err(GcodeError::LayersDiffer));
+    let custom = CustomGcode::default();
+    assert_eq!(make_gcode(&layers, &[], &[], &print, &params, &custom, &|| false), Err(GcodeError::LayersDiffer));
 }

@@ -1,0 +1,16 @@
+[package]
+name = "crabslicer-profiles"
+description = "Reads OrcaSlicer's printer, filament and quality profiles, and turns them into settings for slicing"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+crabslicer-gcode.workspace = true
+crabslicer-geometry.workspace = true
+crabslicer-mesh.workspace = true
+crabslicer-slicing.workspace = true
+crabslicer-toolpaths.workspace = true
+regex-lite = "0.1"
+serde_json = "1"

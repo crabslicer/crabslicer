@@ -18,6 +18,9 @@ bun install
 bun run dev
 ```
 
+The first time, this also fetches OrcaSlicer's source into `reference/src`, for its profiles. `web/pack-profiles.mjs`
+puts those of each brand in one file, and the page loads the one it needs.
+
 `bun run build` puts the finished page in `web/dist`. It is only files, so any web host will do, in any folder. Every
 push to `main` that passes the tests is published to [the demo's page](https://srs.github.io/crabslicer/).
 
@@ -32,6 +35,8 @@ brew install boost tbb eigen cereal
 ./reference/build.sh
 cargo run --release -p crabslicer-conformance -- compare reference/build/slice_mesh tests/data/*.obj tests/data/stl/*.stl
 cargo run --release -p crabslicer-conformance --features system-math -- clip reference/build/clip 400
+cargo run --release -p crabslicer-conformance -- profiles reference/build/profiles reference/src/resources/profiles
+cargo run --release -p crabslicer-conformance --features system-math -- whole reference/build/slice_mesh reference/src/resources/profiles tests/data/bridge.obj
 ```
 
 The script fetches OrcaSlicer 2.4.2 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
@@ -43,6 +48,9 @@ the libraries are; only macOS has been tried so far.
   all the way to G-code with 18 sets of settings.
 - **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, and finds the surfaces and
   walls of random layers, 5,000 a round.
+- **`profiles`** reads every profile, and fills in the G-code of each printer.
+- **`whole`** makes a print of the model with every printer, each with a quality and a filament that go with it, and
+  compares all of the G-code. `ONLY=Voron` takes only the printers with that in their name, and `EVERY=10` every tenth.
 
 The original is built with small changes, so that exact ties, and rounding on ARM, come out the same way every time.
 [porting.md](porting.md) explains those.

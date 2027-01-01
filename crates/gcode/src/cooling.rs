@@ -8,7 +8,7 @@ use std::fmt::Write;
 use std::ops::Range;
 
 use crate::params::{Cooling, GcodeParams};
-use crate::writer::{EPSILON, fan_command};
+use crate::writer::{EPSILON, additional_fan_command, fan_command};
 
 /// At the end of a line that sets the speed of what is printed next.
 pub const SET_SPEED: &str = ";_EXTRUDE_SET_SPEED";
@@ -59,6 +59,8 @@ impl Step {
 pub struct Cooler {
     params: Cooling,
     fan: Option<u32>,
+    additional_fan: Option<u32>,
+    is_filament_absolute: bool,
     head: Head,
 }
 
@@ -75,12 +77,18 @@ impl Cooler {
     pub fn new(params: &GcodeParams) -> Self {
         let head = Head { place: [0.0; 3], filament: 0.0, speed: params.speeds.travel as f32 };
 
-        Self { params: params.cooling, fan: None, head }
+        Self {
+            params: params.cooling,
+            fan: None,
+            additional_fan: None,
+            is_filament_absolute: params.is_filament_absolute,
+            head,
+        }
     }
 
     pub fn cool(&mut self, text: &str, layer: usize) -> String {
+        let mut steps = self.read(text);
         let least_speed = self.params.least_speed as f32;
-        let mut steps = read(text, &mut self.head, least_speed, self.params.keeps_outer_wall_speed);
         let time = if self.params.slows_down {
             slow_down(&mut steps, self.params.least_layer_time as f32, least_speed)
         } else {
@@ -124,13 +132,141 @@ impl Cooler {
         (usual, overhang, params.internal_bridge_fan.or(overhang))
     }
 
+    /// Finds everything that takes time or sets a speed.
+    fn read(&mut self, text: &str) -> Vec<Step> {
+        let least_speed = self.params.least_speed as f32;
+        let head = &mut self.head;
+        let mut steps: Vec<Step> = Vec::new();
+        // The step that set the speed of the line being printed, if that may change.
+        let mut adjusted: Option<usize> = None;
+        let mut has_printed = false;
+        let mut start = 0;
+
+        for line in text.split_inclusive('\n') {
+            let range = start..start + line.len();
+            start = range.end;
+            let content = line.trim_end_matches('\n');
+
+            let mut step = Step {
+                text: range,
+                marker: None,
+                // The profile's own G-code may have arcs.
+                is_move: ["G1 ", "G0 ", "G2 ", "G3 "].iter().any(|code| line.starts_with(code)),
+                has_speed: false,
+                is_outer_wall: false,
+                is_wipe: false,
+                may_slow: false,
+                length: 0.0,
+                speed: 0.0,
+                time: 0.0,
+                longest_time: 0.0,
+                is_slowed: false,
+            };
+
+            let sets_place = line.starts_with("G92 ");
+
+            if !step.is_move && !sets_place {
+                step.marker = match content {
+                    LINE_END => Some(Marker::LineEnd),
+                    OVERHANG_START => Some(Marker::OverhangStart),
+                    OVERHANG_END => Some(Marker::OverhangEnd),
+                    INTERNAL_BRIDGE_START => Some(Marker::InternalBridgeStart),
+                    INTERNAL_BRIDGE_END => Some(Marker::InternalBridgeEnd),
+                    _ => continue,
+                };
+
+                if step.marker == Some(Marker::LineEnd) {
+                    adjusted = None;
+                }
+
+                steps.push(step);
+                continue;
+            }
+
+            let mut new_place = head.place;
+            let mut filament = head.filament;
+
+            for word in content.split(';').next().unwrap_or_default().split([' ', '\t']).skip(1) {
+                let Some(value) = word.get(1..) else { continue };
+                let value = value.parse::<f64>().unwrap_or(0.0) as f32;
+
+                match word.as_bytes()[0] {
+                    b'X' => new_place[0] = value,
+                    b'Y' => new_place[1] = value,
+                    b'Z' => new_place[2] = value,
+                    b'E' => filament = value,
+                    b'F' => {
+                        head.speed = value / 60.0;
+                        step.has_speed = true;
+                    }
+                    _ => {}
+                }
+            }
+
+            // How much is fed, or where the filament was told to be.
+            let fed = if self.is_filament_absolute { filament - head.filament } else { filament };
+            head.filament = filament;
+
+            if sets_place {
+                head.place = new_place;
+                continue;
+            }
+
+            let sets_speed = line.contains(SET_SPEED);
+            step.is_outer_wall = line.contains(OUTER_WALL);
+            step.is_wipe = line.contains(WIPE);
+            step.may_slow = sets_speed && !step.is_wipe && !(self.params.keeps_outer_wall_speed && step.is_outer_wall);
+            has_printed |= sets_speed;
+
+            if step.may_slow {
+                adjusted = Some(steps.len());
+            }
+
+            let [dx, dy, dz] = [0, 1, 2].map(|axis| new_place[axis] - head.place[axis]);
+            let squared = dx * dx + dy * dy + dz * dz;
+            head.place = new_place;
+            // OrcaSlicer, too, takes the filament of the last command that had any, which keeps some lines that do nothing.
+            step.length = if squared > 0.0 { squared.sqrt() } else { fed.abs() };
+            step.speed = head.speed;
+
+            if has_printed {
+                step.time = if step.length > 0.0 { step.length / head.speed } else { 0.0 };
+                step.longest_time = step.time;
+
+                if adjusted.is_some() {
+                    step.longest_time = step.time.max(step.length / least_speed);
+                }
+            }
+
+            // What is printed counts towards the step that set its speed.
+            if let Some(active) = adjusted.and_then(|index| steps.get_mut(index)) {
+                active.length += step.length;
+                active.time += step.time;
+                active.longest_time += step.longest_time;
+            } else {
+                steps.push(step);
+            }
+        }
+
+        steps
+    }
+
     fn write(&mut self, text: &str, steps: &[Step], layer: usize, time: f32) -> String {
         let mut out = String::with_capacity(text.len());
         let (usual, overhang, internal_bridge) = self.fans(layer, time);
+        let weakest = self.params.weakest_fan;
 
         if self.fan != Some(usual) {
             self.fan = Some(usual);
-            out.push_str(&fan_command(usual));
+            out.push_str(&fan_command(usual, weakest));
+        }
+
+        if let Some(speed) = self.params.additional_fan {
+            let speed = if layer < self.params.layers_without_fan as usize { 0 } else { speed };
+
+            if self.additional_fan.replace(speed) != Some(speed) {
+                out.push_str(&additional_fan_command(speed));
+            }
         }
 
         let mut position = 0;
@@ -164,7 +300,7 @@ impl Cooler {
             if has_changed {
                 let over_nothing = overhang.filter(|_| is_over_nothing);
                 let over_sparse = internal_bridge.filter(|_| is_over_sparse);
-                out.push_str(&fan_command(over_nothing.or(over_sparse).unwrap_or(usual)));
+                out.push_str(&fan_command(over_nothing.or(over_sparse).unwrap_or(usual), weakest));
             }
         }
 
@@ -220,109 +356,6 @@ fn write_move(out: &mut String, line: &str, step: &Step, speed: &mut i64) {
 
         out.push_str(&comment);
     }
-}
-
-/// Finds everything that takes time or sets a speed.
-fn read(text: &str, head: &mut Head, least_speed: f32, keeps_outer_wall_speed: bool) -> Vec<Step> {
-    let mut steps: Vec<Step> = Vec::new();
-    // The step that set the speed of the line being printed, if that may change.
-    let mut adjusted: Option<usize> = None;
-    let mut has_printed = false;
-    let mut start = 0;
-
-    for line in text.split_inclusive('\n') {
-        let range = start..start + line.len();
-        start = range.end;
-        let content = line.trim_end_matches('\n');
-
-        let mut step = Step {
-            text: range,
-            marker: None,
-            is_move: line.starts_with("G1 ") || line.starts_with("G0 "),
-            has_speed: false,
-            is_outer_wall: false,
-            is_wipe: false,
-            may_slow: false,
-            length: 0.0,
-            speed: 0.0,
-            time: 0.0,
-            longest_time: 0.0,
-            is_slowed: false,
-        };
-
-        if !step.is_move {
-            step.marker = match content {
-                LINE_END => Some(Marker::LineEnd),
-                OVERHANG_START => Some(Marker::OverhangStart),
-                OVERHANG_END => Some(Marker::OverhangEnd),
-                INTERNAL_BRIDGE_START => Some(Marker::InternalBridgeStart),
-                INTERNAL_BRIDGE_END => Some(Marker::InternalBridgeEnd),
-                _ => continue,
-            };
-
-            if step.marker == Some(Marker::LineEnd) {
-                adjusted = None;
-            }
-
-            steps.push(step);
-            continue;
-        }
-
-        let mut new_place = head.place;
-
-        for word in content.split(';').next().unwrap_or_default().split(' ').skip(1).filter(|word| !word.is_empty()) {
-            let value = word[1..].parse::<f64>().unwrap_or(0.0) as f32;
-
-            match word.as_bytes()[0] {
-                b'X' => new_place[0] = value,
-                b'Y' => new_place[1] = value,
-                b'Z' => new_place[2] = value,
-                b'E' => head.filament = value,
-                b'F' => {
-                    head.speed = value / 60.0;
-                    step.has_speed = true;
-                }
-                _ => {}
-            }
-        }
-
-        let sets_speed = line.contains(SET_SPEED);
-        step.is_outer_wall = line.contains(OUTER_WALL);
-        step.is_wipe = line.contains(WIPE);
-        step.may_slow = sets_speed && !step.is_wipe && !(keeps_outer_wall_speed && step.is_outer_wall);
-        has_printed |= sets_speed;
-
-        if step.may_slow {
-            adjusted = Some(steps.len());
-        }
-
-        let [dx, dy, dz] = [0, 1, 2].map(|axis| new_place[axis] - head.place[axis]);
-        let squared = dx * dx + dy * dy + dz * dz;
-        head.place = new_place;
-        // OrcaSlicer, too, takes the filament of the last command that had any, which keeps some lines that do nothing.
-        step.length = if squared > 0.0 { squared.sqrt() } else { head.filament.abs() };
-        step.speed = head.speed;
-
-        if has_printed {
-            step.time = if step.length > 0.0 { step.length / head.speed } else { 0.0 };
-            step.longest_time = step.time;
-
-            if adjusted.is_some() {
-                step.longest_time = step.time.max(step.length / least_speed);
-            }
-        }
-
-        // What is printed counts towards the step that set its speed.
-        if let Some(active) = adjusted.and_then(|index| steps.get_mut(index)) {
-            active.length += step.length;
-            active.time += step.time;
-            active.longest_time += step.longest_time;
-        } else {
-            steps.push(step);
-        }
-    }
-
-    steps
 }
 
 fn total_time(steps: &[Step]) -> f32 {

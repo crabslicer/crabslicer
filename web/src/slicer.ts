@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import type { Printer, Request, Response, Sliced } from './messages';
+import type { Choice, Choices, Request, Response, Sliced } from './messages';
 
 export interface SlicerEvents {
   onBusy(): void;
+  /** What there is to choose from. The model is still to be sliced. */
+  onChosen(choices: Choices): void;
   onSliced(result: Sliced): void;
   onFailed(message: string): void;
   onGcode(name: string, text: string): void;
@@ -20,22 +22,22 @@ export class Slicer {
     this.worker = this.startWorker();
   }
 
-  open(name: string, bytes: ArrayBuffer, layerHeight: number): void {
+  open(name: string, bytes: ArrayBuffer, choice: Choice): void {
     this.hasModel = true;
     this.events.onBusy();
-    this.send({ type: 'open', id: ++this.latest, name, bytes, layerHeight }, [bytes]);
+    this.send({ type: 'open', id: ++this.latest, name, bytes, choice }, [bytes]);
   }
 
-  slice(layerHeight: number): void {
+  slice(choice: Choice): void {
     if (this.hasModel) {
       this.events.onBusy();
-      this.send({ type: 'slice', id: ++this.latest, layerHeight });
+      this.send({ type: 'slice', id: ++this.latest, choice });
     }
   }
 
-  makeGcode(layerHeight: number, printer: Printer): void {
+  makeGcode(choice: Choice): void {
     if (this.hasModel) {
-      this.send({ type: 'gcode', id: ++this.latest, layerHeight, printer });
+      this.send({ type: 'gcode', id: ++this.latest, choice });
     }
   }
 
@@ -54,6 +56,8 @@ export class Slicer {
         this.crashed(response.reason);
       } else if (response.id !== this.latest) {
         return;
+      } else if (response.type === 'chosen') {
+        this.events.onChosen(response.choices);
       } else if (response.type === 'sliced') {
         this.events.onSliced(response.result);
       } else if (response.type === 'gcode') {

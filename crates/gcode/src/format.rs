@@ -41,10 +41,13 @@ pub fn is_same_place(a: f64, b: f64) -> bool {
 
 /// Six digits that count, as C's `%g` writes them.
 pub fn general(value: f64) -> String {
-    const DIGITS: i32 = 6;
+    rounded_to(value, 6)
+}
 
+/// The same with another number of digits.
+pub fn rounded_to(value: f64, count: i32) -> String {
     if value == 0.0 || !value.is_finite() {
-        return if value == 0.0 { "0".to_owned() } else { value.to_string() };
+        return value.to_string();
     }
 
     let without_zeros = |text: &str| {
@@ -52,12 +55,12 @@ pub fn general(value: f64) -> String {
         if is_decimal { text.trim_end_matches('0').trim_end_matches('.').to_owned() } else { text.to_owned() }
     };
 
-    let scientific = format!("{value:.*e}", DIGITS as usize - 1);
+    let scientific = format!("{value:.*e}", count as usize - 1);
     let (digits, exponent) = scientific.split_once('e').expect("this format has an exponent");
     let exponent: i32 = exponent.parse().expect("the exponent is a whole number");
 
-    if (-4..DIGITS).contains(&exponent) {
-        return without_zeros(&format!("{value:.*}", (DIGITS - 1 - exponent) as usize));
+    if (-4..count).contains(&exponent) {
+        return without_zeros(&format!("{value:.*}", (count - 1 - exponent) as usize));
     }
 
     let sign = if exponent < 0 { '-' } else { '+' };
@@ -99,6 +102,7 @@ mod tests {
             (0.00001234, "1.234e-05"),
             (-7200.0, "-7200"),
             (0.0, "0"),
+            (-0.0, "-0"),
         ] {
             assert_eq!(general(value), expected);
         }

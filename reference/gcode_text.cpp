@@ -14,6 +14,7 @@
 #include "libslic3r/Utils.hpp"
 #include "gcode_text.hpp"
 #include "infill.hpp"
+#include "job.hpp"
 #include "walls.hpp"
 
 using namespace Slic3r;
@@ -21,7 +22,10 @@ using namespace Slic3r;
 // Defined where the reference does not go: brims, supports, painted seams, wipe towers, pictures of the print, and
 // travels that avoid walls.
 namespace Slic3r {
-[[noreturn]] static void not_here() { throw std::logic_error("the reference does not have this"); }
+[[noreturn]] static void not_here(int line = __builtin_LINE())
+{
+    throw std::logic_error("the reference does not have this, line " + std::to_string(line));
+}
 
 static ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPolygons &, const Print &, Polygons &)
 {
@@ -44,7 +48,7 @@ double SmallAreaInfillFlowCompensator::modify_flow(double, double, ExtrusionRole
 Point TimelapsePosPicker::pick_pos(const PosPickCtx &) { not_here(); }
 void its_short_edge_collpase(indexed_triangle_set &, size_t) { not_here(); }
 TriangleSetSamples sample_its_uniform_parallel(size_t, const indexed_triangle_set &) { not_here(); }
-size_t get_utf8_sequence_length(const char *, size_t) { not_here(); }
+#include "utf8_length.inc"
 
 using namespace ClipperLib;
 #include "make_skirt.inc"
@@ -147,6 +151,7 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
 
     print.curr_bed_type.value            = btPEI;
     print.gcode_label_objects.value      = false;
+    print.emit_machine_limits_to_gcode.value = false;
     print.exclude_object.value           = false;
     print.use_relative_e_distances.value = true;
     print.gcode_comments.value           = false;
@@ -162,7 +167,24 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     object.seam_position.value           = spRear;
     region.enable_overhang_speed.value   = false;
     region.wipe_on_loops.value           = false;
+    apply_job_settings(print);
+    apply_job_settings(object);
+    apply_job_settings(region);
+    print.machine_start_gcode.value = job_text.text("start");
+    print.machine_end_gcode.value = job_text.text("end");
+    print.time_lapse_gcode.value.clear();
+    print.layer_change_gcode.value.clear();
+    print.before_layer_change_gcode.value.clear();
+    print.filament_start_gcode.values.assign(1, job_text.text("filament_start"));
+    print.filament_end_gcode.values.assign(1, job_text.text("filament_end"));
     return Point(x, y);
+}
+
+// GCode.cpp keeps custom_gcode_sets_temperature() to itself.
+static bool sets_chamber_temperature(const std::string &start)
+{
+    static const std::regex code("(^|[\r\n])[ \t]*M(141|191)([^0-9]|$)");
+    return std::regex_search(start, code);
 }
 
 static void simplify(ExtrusionEntityCollection &collection, double resolution)
@@ -232,23 +254,43 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     gcode.m_config.apply(print.m_default_object_config);
     gcode.m_config.apply(print.m_default_region_config);
     gcode.set_extruders({ 0 });
+    gcode.m_pa_processor = std::make_unique<AdaptivePAProcessor>(gcode, std::vector<unsigned int>{ 0 });
     gcode.m_cooling_buffer = std::make_unique<CoolingBuffer>(gcode);
     gcode.m_cooling_buffer->set_current_extruder(0);
 
-    printf("%s", heading);
-    printf("%s", gcode.m_writer.set_bed_temperature(print.m_config.hot_plate_temp_initial_layer.get_at(0), true).c_str());
-    int nozzle = print.m_config.nozzle_temperature_initial_layer.get_at(0);
-    if (nozzle > 0) {
-        printf("%s", gcode.m_writer.set_temperature(nozzle, false, 0).c_str());
-        printf("%s", gcode.m_writer.set_temperature(nozzle, true, 0).c_str());
-    }
-    gcode.m_writer.set_current_position_clear(false);
-    gcode.m_writer.init_extruder(0);
-    printf("%s", gcode.preamble().c_str());
-    gcode.m_seam_placer.init(print, [] {});
-    printf("%s", gcode.set_extruder(0, 0.).c_str());
+    // Printed as it is, with nothing worked out from it.
+    fflush(stdout);
+    GCode::GCodeOutputStream &file = *new GCode::GCodeOutputStream(stdout, gcode.m_processor);
+    const PrintConfig        &config = print.m_config;
 
-    for (Layer *layer : object.m_layers) {
+    file.write(heading);
+    gcode.m_placeholder_parser_integration.init(gcode.m_writer);
+    gcode.print_machine_envelope(file, print);
+    if (config.auxiliary_fan.value && config.close_fan_the_first_x_layers.get_at(0)) {
+        file.write(gcode.m_writer.set_fan(0));
+        file.write(gcode.m_writer.set_additional_fan(0));
+    }
+    const std::string &start = config.machine_start_gcode.value;
+    if (config.gcode_flavor != gcfKlipper) {
+        gcode._print_first_layer_bed_temperature(file, print, start, 0, true);
+        gcode._print_first_layer_extruder_temperatures(file, print, start, 0, false);
+    }
+    file.write(";TYPE:Custom\n");
+    int  chamber       = config.chamber_temperature.get_at(0);
+    bool heats_chamber = config.activate_chamber_temp_control.get_at(0) && chamber > 0;
+    if (heats_chamber && !sets_chamber_temperature(start))
+        file.write(gcode.m_writer.set_chamber_temperature(chamber, true));
+    file.writeln(start);
+    gcode.m_writer.set_current_position_clear(false);
+    bool filters_air = config.support_air_filtration.value && config.activate_air_filtration.get_at(0);
+    if (filters_air && config.activate_air_filtration_during_print.get_at(0))
+        file.write(gcode.m_writer.set_exhaust_fan(config.during_print_exhaust_fan_speed.get_at(0)));
+    file.write(gcode.preamble());
+    gcode.m_seam_placer.init(print, [] {});
+    file.write(gcode.set_extruder(0, 0.));
+
+    for (size_t i = 0; i < object.m_layers.size(); ++ i) {
+        Layer     *layer = object.m_layers[i];
         LayerTools tools(layer->print_z);
         tools.extruders  = { 0 };
         tools.has_object = true;
@@ -256,15 +298,35 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
         GCode::LayerToPrint to_print;
         to_print.object_layer    = layer;
         to_print.original_object = &object;
+        for (auto *part : { &print.m_config, static_cast<PrintConfig*>(&gcode.m_config) }) {
+            part->before_layer_change_gcode.value = job_text.text("before", i);
+            part->time_lapse_gcode.value          = job_text.text("timelapse", i);
+            part->layer_change_gcode.value        = job_text.text("after", i);
+        }
         LayerResult result = gcode.process_layer(print, { to_print }, tools, layer == object.m_layers.back(), nullptr, 0);
-        printf("%s", heading);
-        if (getenv("BEFORE_COOLING"))
-            printf("%s", result.gcode.c_str());
-        else
-            printf("%s", gcode.m_cooling_buffer->process_layer(std::move(result.gcode), result.layer_id, true).c_str());
+        file.write(heading);
+        file.write(getenv("BEFORE_COOLING") ? result.gcode :
+                   gcode.m_cooling_buffer->process_layer(std::move(result.gcode), result.layer_id, true));
     }
 
-    printf("%s", heading);
-    printf("%s", gcode.retract(false, true).c_str());
-    printf("%s", gcode.m_writer.set_fan(0).c_str());
+    file.write(heading);
+    if (gcode.m_second_layer_things_done && config.enable_power_loss_recovery.value == PowerLossRecoveryMode::Enable)
+        file.write(gcode.m_writer.enable_power_loss_recovery(PowerLossRecoveryMode::Disable));
+    file.write(gcode.retract(false, true));
+    file.write(gcode.m_writer.set_fan(0));
+    if (config.auxiliary_fan.value)
+        file.write(gcode.m_writer.set_additional_fan(0));
+    file.write(";TYPE:Custom\n");
+    DynamicConfig facts;
+    facts.set_key_value("layer_num", new ConfigOptionInt(gcode.m_layer_index));
+    facts.set_key_value("layer_z", new ConfigOptionFloat(gcode.m_writer.get_position()(2) - config.z_offset.value));
+    facts.set_key_value("max_layer_z", new ConfigOptionFloat(gcode.m_max_layer_z));
+    facts.set_key_value("filament_extruder_id", new ConfigOptionInt(0));
+    file.writeln(gcode.placeholder_parser_process("filament_end_gcode", config.filament_end_gcode.get_at(0), 0, &facts));
+    file.writeln(gcode.placeholder_parser_process("machine_end_gcode", config.machine_end_gcode.value, 0, &facts));
+    if (heats_chamber)
+        file.write(gcode.m_writer.set_chamber_temperature(0, false));
+    if (filters_air && config.activate_air_filtration_on_completion.get_at(0))
+        file.write(gcode.m_writer.set_exhaust_fan(config.complete_print_exhaust_fan_speed.get_at(0)));
+    file.flush();
 }

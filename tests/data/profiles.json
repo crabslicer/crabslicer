@@ -1,0 +1,152 @@
+{
+ "Example.json": {
+  "name": "Example",
+  "version": "1.0.0.0",
+  "machine_model_list": [
+   {
+    "name": "Example",
+    "sub_path": "machine/Example.json"
+   }
+  ],
+  "process_list": [
+   {
+    "name": "0.20mm Standard @Example",
+    "sub_path": "process/standard.json"
+   },
+   {
+    "name": "0.12mm Fine @Example",
+    "sub_path": "process/fine.json"
+   }
+  ],
+  "filament_list": [
+   {
+    "name": "Example PLA",
+    "sub_path": "filament/pla.json"
+   }
+  ],
+  "machine_list": [
+   {
+    "name": "fdm_example",
+    "sub_path": "machine/fdm_example.json"
+   },
+   {
+    "name": "Example 0.4 nozzle",
+    "sub_path": "machine/Example 0.4 nozzle.json"
+   }
+  ]
+ },
+ "Example/machine/Example.json": {
+  "type": "machine_model",
+  "name": "Example",
+  "nozzle_diameter": "0.4"
+ },
+ "Example/machine/fdm_example.json": {
+  "type": "machine",
+  "name": "fdm_example",
+  "from": "system",
+  "instantiation": "false",
+  "gcode_flavor": "klipper",
+  "printable_area": [
+   "0x0",
+   "220x0",
+   "220x200",
+   "0x200"
+  ],
+  "printable_height": "180",
+  "nozzle_diameter": [
+   "0.4"
+  ],
+  "retraction_length": [
+   "0.8"
+  ],
+  "machine_max_acceleration_extruding": [
+   "5000",
+   "5000"
+  ],
+  "use_relative_e_distances": "1",
+  "machine_start_gcode": "G28\nM190 S[bed_temperature_initial_layer_single]\nM109 S[nozzle_temperature_initial_layer]\n; {first_layer_print_min[0]} to {first_layer_print_max[0]}",
+  "layer_change_gcode": "; layer {layer_num} at {layer_z}",
+  "before_layer_change_gcode": "G92 E0",
+  "machine_end_gcode": "; {max_layer_z} mm high\nTURN_OFF_HEATERS"
+ },
+ "Example/machine/Example 0.4 nozzle.json": {
+  "type": "machine",
+  "name": "Example 0.4 nozzle",
+  "from": "system",
+  "instantiation": "true",
+  "inherits": "fdm_example",
+  "printer_model": "Example",
+  "printer_variant": "0.4",
+  "default_print_profile": "0.20mm Standard @Example",
+  "default_filament_profile": [
+   "Example PLA"
+  ]
+ },
+ "Example/process/fine.json": {
+  "type": "process",
+  "name": "0.12mm Fine @Example",
+  "from": "system",
+  "instantiation": "true",
+  "layer_height": "0.12",
+  "initial_layer_print_height": "0.2",
+  "compatible_printers": [
+   "Example 0.4 nozzle"
+  ]
+ },
+ "Example/process/standard.json": {
+  "type": "process",
+  "name": "0.20mm Standard @Example",
+  "from": "system",
+  "instantiation": "true",
+  "layer_height": "0.2",
+  "initial_layer_print_height": "0.25",
+  "wall_generator": "arachne",
+  "enable_support": "1",
+  "bridge_flow": "0.9",
+  "default_acceleration": "6000",
+  "skirt_loops": "1",
+  "skirt_distance": "3",
+  "line_width": "0.45",
+  "outer_wall_speed": "120",
+  "compatible_printers": [
+   "Example 0.4 nozzle"
+  ]
+ },
+ "Example/filament/pla.json": {
+  "type": "filament",
+  "name": "Example PLA",
+  "from": "system",
+  "instantiation": "true",
+  "filament_id": "EX01",
+  "filament_type": [
+   "PLA"
+  ],
+  "nozzle_temperature": [
+   "215"
+  ],
+  "nozzle_temperature_initial_layer": [
+   "220"
+  ],
+  "cool_plate_temp": [
+   "55"
+  ],
+  "cool_plate_temp_initial_layer": [
+   "60"
+  ],
+  "hot_plate_temp": [
+   "55"
+  ],
+  "hot_plate_temp_initial_layer": [
+   "60"
+  ],
+  "enable_pressure_advance": [
+   "1"
+  ],
+  "pressure_advance": [
+   "0.04"
+  ],
+  "compatible_printers": [
+   "Example 0.4 nozzle"
+  ]
+ }
+}

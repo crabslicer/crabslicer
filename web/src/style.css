@@ -124,7 +124,6 @@ dt,
 }
 
 select,
-input[type='number'],
 #reset {
   font: inherit;
   color: inherit;
@@ -134,40 +133,39 @@ input[type='number'],
   padding: 0.35rem 0.6rem;
 }
 
-input[type='number'] {
-  width: 5.5rem;
-  text-align: right;
-}
-
 :focus-visible,
 .open:focus-within .button {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
-#bed-width,
-#bed-depth,
-#nozzle-temperature,
-#bed-temperature {
-  width: 4.4rem;
-}
-
-#printer .unit {
-  white-space: nowrap;
-}
-
-#printer {
+#profiles {
   display: grid;
-  gap: 0.6rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--rule);
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.6rem 1rem;
 }
 
-#printer .button {
-  margin-top: 0.4rem;
+#profiles select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+#download {
   border: 0;
   font: inherit;
   font-weight: 600;
+}
+
+#changes ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.3rem;
+}
+
+#changes summary {
+  cursor: pointer;
 }
 
 #gcode-status {

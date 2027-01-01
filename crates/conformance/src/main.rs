@@ -5,6 +5,8 @@
 //!     crabslicer-conformance compare <reference program> <model>...
 //!     crabslicer-conformance print <model>...
 //!     crabslicer-conformance clip <reference program> <rounds>
+//!     crabslicer-conformance profiles <reference program> <folder of profiles>
+//!     crabslicer-conformance whole <reference program> <folder of profiles> <model>
 //!
 //! With `ONLY=infill` in the environment, only the cases with that in their names are compared. With
 //! `DUMP=folder`, both sides of the first layer that differs are written there.
@@ -13,12 +15,14 @@ mod cases;
 mod clip;
 mod gcode;
 mod infill;
+mod profiles;
 mod walls;
+mod whole;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use crabslicer_gcode::make_gcode;
+use crabslicer_gcode::{CustomGcode, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
 use crabslicer_slicing::{SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces, slice_mesh, slice_regions};
@@ -41,9 +45,15 @@ fn main() -> ExitCode {
     let outcome = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["compare", reference, ref models @ ..] if !models.is_empty() => compare(Path::new(reference), models),
         ["print", ref models @ ..] if !models.is_empty() => print(models),
+        ["profiles", reference, folder] => {
+            profiles::compare_all(Path::new(reference), Path::new(folder))
+        }
+        ["whole", reference, folder, model] => {
+            whole::compare(Path::new(reference), Path::new(folder), Path::new(model))
+        }
         ["clip", reference, rounds] => clip::compare(Path::new(reference), rounds),
         _ => Err("usage: crabslicer-conformance compare <reference program> <model>... | print <model>... | \
-                  clip <reference program> <rounds>"
+                  clip <reference program> <rounds> | profiles <reference program> <folder> | whole <reference program> <folder> <model>"
             .into()),
     };
 
@@ -102,7 +112,15 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             let areas = find_fill_areas(&layers, &surfaces, &walls, &print.infill, &|| false)?;
             let infill = make_infill(&areas, &print.infill, &|| false)?;
 
-            Ok(named_gcode(make_gcode(&layers, &walls, &infill, &print.infill, params, &|| false)?))
+            Ok(named_gcode(make_gcode(
+                &layers,
+                &walls,
+                &infill,
+                &print.infill,
+                params,
+                &CustomGcode::default(),
+                &|| false,
+            )?))
         }
         _ => {
             let to_named = |layer: Vec<Region>| layer.into_iter().map(|region| (PLAIN.to_owned(), region)).collect();

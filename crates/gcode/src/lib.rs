@@ -4,7 +4,7 @@
 //!
 //! [`make_gcode`] puts the lines of [`crabslicer_toolpaths`] in order, opens the walls where their seams go, and adds
 //! travel, retraction, speeds, temperatures and cooling. What a printer needs before and after, such as finding its
-//! corner, is not part of it: see [`Gcode`].
+//! corner, is up to the caller: see [`CustomGcode`].
 
 mod cooling;
 mod export;
@@ -24,9 +24,11 @@ use std::fmt;
 use crabslicer_clipper::ClipError;
 use crabslicer_toolpaths::ToolpathError;
 
-pub use export::{Gcode, make_gcode};
+pub use export::{CustomGcode, Gcode, first_layer_outline, make_gcode};
+pub use format::general;
 pub use params::{
-    Accelerations, Cooling, Filament, Flavor, GcodeParams, LiftKind, Retraction, Skirt, Speeds, Temperatures,
+    Accelerations, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios,
+    Retraction, Skirt, Speeds, Temperatures,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

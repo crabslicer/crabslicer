@@ -3,25 +3,42 @@
 /** What the page and the slicing worker say to each other, and how to read it. */
 
 export type Request =
-  | { type: 'open'; id: number; name: string; bytes: ArrayBuffer; layerHeight: number }
-  | { type: 'slice'; id: number; layerHeight: number }
-  | { type: 'gcode'; id: number; layerHeight: number; printer: Printer };
+  | { type: 'open'; id: number; name: string; bytes: ArrayBuffer; choice: Choice }
+  | { type: 'slice'; id: number; choice: Choice }
+  | { type: 'gcode'; id: number; choice: Choice };
 
-/** What the G-code has to know of the printer. */
-export interface Printer {
-  /** In millimetres. */
-  bedWidth: number;
-  bedDepth: number;
-  /** In degrees Celsius. */
+/** The names of the profiles to print with. What is empty, or does not go with the rest, becomes what is usual. */
+export interface Choice {
+  brand: string;
+  printer: string;
+  process: string;
+  filament: string;
+}
+
+/** What can be chosen with a choice, which has no empty names. */
+export interface Choices {
+  choice: Choice;
+  printers: string[];
+  processes: string[];
+  filaments: string[];
+}
+
+/** The most important ones, in millimetres and degrees Celsius. */
+export interface Settings {
+  layerHeight: number;
+  firstLayerHeight: number;
   nozzleTemperature: number;
   bedTemperature: number;
+  firmware: string;
+  /** What is not done as the profile says, each in a sentence. */
+  changes: string[];
 }
 
 export interface Sliced {
-  /** The number of the request that opened the model, so that a new model can be told from a new layer height. */
+  /** The number of the request that opened the model, so that a new model can be told from other settings. */
   model: number;
   name: string;
-  layerHeight: number;
+  settings: Settings;
   /** Width, depth and height in millimetres. */
   size: [number, number, number];
   triangles: number;
@@ -87,6 +104,7 @@ export function outlineArea({ points, outlineEnds }: Outlines, outline: number):
 }
 
 export type Response =
+  | { type: 'chosen'; id: number; choices: Choices }
   | { type: 'sliced'; id: number; result: Sliced }
   | { type: 'gcode'; id: number; name: string; text: string }
   | { type: 'gcodeFailed'; id: number; message: string }

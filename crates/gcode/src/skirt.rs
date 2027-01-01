@@ -18,17 +18,24 @@ const TOLERANCE: f64 = 0.05;
 /// No skirt goes around more often than this, however much filament it should use.
 const MOST_LOOPS: usize = 10_000;
 
-/// The loops, from the outermost in. Each starts and ends in the same point.
+#[derive(Debug, Default)]
+pub struct SkirtLines {
+    /// From the outermost in. Each starts and ends in the same point.
+    pub loops: Vec<Vec<Point>>,
+    /// Around all of them, or nothing without any.
+    pub outline: Vec<Point>,
+}
+
 pub fn make_skirt(
     layers: &[Vec<Region>],
     flow: &Flow,
     params: &GcodeParams,
     scale: Scale,
-) -> Result<Vec<Vec<Point>>, ClipError> {
+) -> Result<SkirtLines, ClipError> {
     let skirt = &params.skirt;
 
     if skirt.loops == 0 || skirt.height == 0 {
-        return Ok(Vec::new());
+        return Ok(SkirtLines::default());
     }
 
     let around = &layers[..layers.len().min(skirt.height as usize)];
@@ -38,7 +45,7 @@ pub fn make_skirt(
     );
 
     if hull.points.len() < 3 {
-        return Ok(Vec::new());
+        return Ok(SkirtLines::default());
     }
 
     let filament = &params.filament;
@@ -70,7 +77,11 @@ pub fn make_skirt(
 
     loops.reverse();
 
-    Ok(loops)
+    let half = 0.5 * scale.scaled(spacing.into()) as f32;
+    let corner = Corner::Round((scale.scaled(ROUNDNESS) as f32).into());
+    let outline = offset_outline(&hull, distance + half, corner)?;
+
+    Ok(SkirtLines { loops, outline: outline.into_iter().flat_map(|outline| outline.points).collect() })
 }
 
 /// The corner of the smallest polygon without dents around the points, counter-clockwise (Andrew's monotone chain).
@@ -152,7 +163,7 @@ mod tests {
         let mut count = |loops, least_filament| {
             params.skirt.loops = loops;
             params.skirt.least_filament = least_filament;
-            make_skirt(&layers, &flow, &params, scale).unwrap().len()
+            make_skirt(&layers, &flow, &params, scale).unwrap().loops.len()
         };
 
         assert_eq!([count(0, 100.0), count(1, 0.0), count(3, 0.0)], [0, 1, 3]);

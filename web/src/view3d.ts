@@ -10,6 +10,7 @@ layout(location = 0) in vec4 segment;
 layout(location = 1) in float layer;
 uniform mat4 camera;
 uniform float layerHeight;
+uniform float firstLayerHeight;
 uniform int current;
 out vec3 position;
 out vec2 outward;
@@ -21,7 +22,9 @@ void main() {
   vec2 corner = vec2(gl_VertexID == 1 || gl_VertexID == 2 || gl_VertexID == 4,
                      gl_VertexID == 2 || gl_VertexID == 4 || gl_VertexID == 5);
   vec2 along = segment.zw - segment.xy;
-  position = vec3(mix(segment.xy, segment.zw, corner.x), (layer + corner.y) * layerHeight);
+  float below = layer + corner.y;
+  float height = below > 0.0 ? firstLayerHeight + (below - 1.0) * layerHeight : 0.0;
+  position = vec3(mix(segment.xy, segment.zw, corner.x), height);
   outward = vec2(along.y, -along.x);
   up = corner.y;
   isCurrent = int(int(layer) == current);
@@ -241,7 +244,9 @@ export class View3d {
 
     gl.useProgram(this.wall);
     gl.uniformMatrix4fv(gl.getUniformLocation(this.wall, 'camera'), false, camera);
-    gl.uniform1f(gl.getUniformLocation(this.wall, 'layerHeight'), this.sliced.layerHeight);
+    const { layerHeight, firstLayerHeight } = this.sliced.settings;
+    gl.uniform1f(gl.getUniformLocation(this.wall, 'layerHeight'), layerHeight);
+    gl.uniform1f(gl.getUniformLocation(this.wall, 'firstLayerHeight'), firstLayerHeight);
     gl.uniform1i(gl.getUniformLocation(this.wall, 'current'), this.layer);
     gl.uniform3fv(gl.getUniformLocation(this.wall, 'eye'), eye);
     gl.uniform3fv(gl.getUniformLocation(this.wall, 'body'), hexToRgb(theme.body));

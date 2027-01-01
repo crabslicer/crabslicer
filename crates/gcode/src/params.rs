@@ -13,6 +13,16 @@ pub enum Flavor {
     MarlinLegacy,
     /// Marlin 2, with an acceleration for travel of its own.
     Marlin,
+    Klipper,
+    RepRapFirmware,
+    Repetier,
+}
+
+impl Flavor {
+    /// Whether travel has an acceleration of its own, which stays while lines are printed.
+    pub(crate) fn has_travel_acceleration(self) -> bool {
+        matches!(self, Flavor::Marlin | Flavor::RepRapFirmware | Flavor::Repetier)
+    }
 }
 
 /// In millimetres a second. A line's speed of zero stands for as fast as the filament melts.
@@ -30,6 +40,9 @@ pub struct Speeds {
     pub first_layer_infill: f64,
     pub travel: f64,
     pub first_layer_travel: f64,
+    /// Of going straight up or down. Zero is as other travel.
+    pub vertical: f64,
+    /// Zero is as fast as the filament melts, as it is for walls and infill.
     pub skirt: f64,
     /// Of short walls. Zero is half the speed of the outer wall.
     pub small_walls: f64,
@@ -53,6 +66,64 @@ pub struct Accelerations {
     pub sparse: f64,
     pub solid: f64,
     pub top: f64,
+    /// The most that the printer takes while it prints, and while it travels where that differs. Zero is no limit.
+    pub limit: f64,
+    pub travel_limit: f64,
+    /// Klipper: how much of it is used where the head speeds up only to slow down again, in percent.
+    pub in_short_moves: Option<f64>,
+}
+
+/// How much the speed may change at once, as in a corner, in millimetres a second. Zero is as `usual`; when that is
+/// zero too, the printer's own is left as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Jerks {
+    pub usual: f64,
+    pub outer_wall: f64,
+    pub inner_wall: f64,
+    pub top: f64,
+    /// Of all infill but tops.
+    pub infill: f64,
+    pub first_layer: f64,
+    pub travel: f64,
+    pub first_layer_travel: f64,
+    /// The most that the printer takes, to the side and to the back. Zero is no limit.
+    pub limits: [f64; 2],
+    /// Marlin 2: how far corners may be rounded instead, in millimetres. Zero leaves it as it is.
+    pub junction_deviation: f64,
+}
+
+/// How much to feed for each kind of line, compared with what it should take.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlowRatios {
+    pub all: f64,
+    pub top: f64,
+    pub bottom: f64,
+    pub internal_bridge: f64,
+    /// Those below come on top of these.
+    pub others: Option<OtherFlowRatios>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OtherFlowRatios {
+    pub outer_wall: f64,
+    pub inner_wall: f64,
+    pub overhang: f64,
+    pub sparse: f64,
+    pub solid: f64,
+    /// Of every line of the first layer but the skirt.
+    pub first_layer: f64,
+}
+
+/// What the firmware is told never to exceed. The numbers of lists are for x, y, z and the filament.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MachineLimits {
+    pub accelerations: [f64; 4],
+    pub speeds: [f64; 4],
+    pub jerks: [f64; 4],
+    pub printing: f64,
+    pub retracting: f64,
+    pub travel: f64,
+    pub junction_deviation: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +134,8 @@ pub struct Filament {
     pub flow_ratio: f64,
     /// How many mm³ can be melted in a second. Zero is no limit, but then no speed may be zero.
     pub max_volume: f64,
+    /// How early the firmware feeds more or less before the speed changes, in seconds. `None` leaves it as it is.
+    pub pressure_advance: Option<f64>,
 }
 
 /// How the head is lifted while it travels.
@@ -98,6 +171,13 @@ pub struct Retraction {
     pub lift_kind: LiftKind,
     /// How steep it goes up, in degrees, unless it goes straight up.
     pub lift_slope: f64,
+    /// Lifts only between these heights. A `lift_below` of zero is no limit.
+    pub lift_above: f64,
+    pub lift_below: f64,
+    /// How much more is pushed forward than was pulled back, or less when negative.
+    pub return_extra: f64,
+    /// Leaves it to the firmware how far and how fast.
+    pub is_by_firmware: bool,
 }
 
 /// Fans are in percent, times in seconds.
@@ -122,6 +202,17 @@ pub struct Cooling {
     pub keeps_outer_wall_speed: bool,
     /// Never lets the fan stop, but runs it at the least speed.
     pub keeps_fan_on: bool,
+    /// The fan does not turn with less than this, so it gets this much instead. Zero is no limit.
+    pub weakest_fan: u32,
+    /// Whether overhangs and bridges have a fan speed of their own.
+    pub knows_overhangs: bool,
+    /// Treats all outer walls as overhangs.
+    pub cools_outer_walls: bool,
+    /// Of a second fan, where the printer has one.
+    pub additional_fan: Option<u32>,
+    /// Of one that cleans the air, while it prints and once it is done.
+    pub exhaust_fan: Option<u32>,
+    pub exhaust_fan_after: Option<u32>,
 }
 
 /// Lines around the print, not touching it, that get the filament to flow. Lengths are in millimetres.
@@ -135,6 +226,8 @@ pub struct Skirt {
     pub start_angle: f64,
     /// Goes around more often until this much filament is used. Zero is no more than `loops`.
     pub least_filament: f64,
+    /// Of its lines in millimetres, where the first layer has no width of its own. `None` is usual for the nozzle.
+    pub width: Option<f64>,
 }
 
 /// In degrees Celsius.
@@ -144,6 +237,8 @@ pub struct Temperatures {
     pub nozzle: u32,
     pub first_layer_bed: u32,
     pub bed: u32,
+    /// Of the air around the print, where the printer can heat it. Zero leaves it.
+    pub chamber: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +246,9 @@ pub struct GcodeParams {
     pub flavor: Flavor,
     pub speeds: Speeds,
     pub accelerations: Accelerations,
+    pub jerks: Jerks,
+    pub limits: Option<MachineLimits>,
+    pub flow: FlowRatios,
     pub filament: Filament,
     pub retraction: Retraction,
     pub cooling: Cooling,
@@ -162,6 +260,12 @@ pub struct GcodeParams {
     pub height_offset: f64,
     /// Where on the bed the model's own origin is.
     pub position: Point,
+    /// Lines may be off by this much, in millimetres, to need fewer commands.
+    pub resolution: f64,
+    /// Counts the filament from the last retraction, instead of from the last command.
+    pub is_filament_absolute: bool,
+    /// Marlin 2: whether the printer notes how far it is, to go on after the power was out. `None` leaves it as it is.
+    pub survives_power_loss: Option<bool>,
 }
 
 impl GcodeParams {
@@ -181,6 +285,7 @@ impl GcodeParams {
                 first_layer_infill: 60.0,
                 travel: 120.0,
                 first_layer_travel: 120.0,
+                vertical: 0.0,
                 skirt: 50.0,
                 small_walls: 30.0,
                 small_wall_radius: 0.0,
@@ -197,8 +302,14 @@ impl GcodeParams {
                 sparse: 500.0,
                 solid: 500.0,
                 top: 500.0,
+                limit: 0.0,
+                travel_limit: 0.0,
+                in_short_moves: None,
             },
-            filament: Filament { diameter: 1.75, flow_ratio: 1.0, max_volume: 2.0 },
+            jerks: Jerks::default(),
+            limits: None,
+            flow: FlowRatios { all: 1.0, top: 1.0, bottom: 1.0, internal_bridge: 1.0, others: None },
+            filament: Filament { diameter: 1.75, flow_ratio: 1.0, max_volume: 2.0, pressure_advance: None },
             retraction: Retraction {
                 length: 0.8,
                 speed: 30.0,
@@ -212,6 +323,10 @@ impl GcodeParams {
                 lift: 0.0,
                 lift_kind: LiftKind::Slope,
                 lift_slope: 3.0,
+                lift_above: 0.0,
+                lift_below: 0.0,
+                return_extra: 0.0,
+                is_by_firmware: false,
             },
             cooling: Cooling {
                 fan_min: 20.0,
@@ -226,12 +341,27 @@ impl GcodeParams {
                 least_speed: 10.0,
                 keeps_outer_wall_speed: false,
                 keeps_fan_on: false,
+                weakest_fan: 0,
+                knows_overhangs: true,
+                cools_outer_walls: false,
+                additional_fan: None,
+                exhaust_fan: None,
+                exhaust_fan_after: None,
             },
-            skirt: Skirt { loops: 1, distance: 2.0, height: 1, start_angle: -135.0, least_filament: 0.0 },
-            temperatures: Temperatures { first_layer_nozzle: 200, nozzle: 200, first_layer_bed: 45, bed: 45 },
+            skirt: Skirt { loops: 1, distance: 2.0, height: 1, start_angle: -135.0, least_filament: 0.0, width: None },
+            temperatures: Temperatures {
+                first_layer_nozzle: 200,
+                nozzle: 200,
+                first_layer_bed: 45,
+                bed: 45,
+                chamber: 0,
+            },
             seam_gap: 0.1 * nozzle_diameter,
             height_offset: 0.0,
             position: Point::default(),
+            resolution: 0.01,
+            is_filament_absolute: false,
+            survives_power_loss: None,
         }
     }
 
@@ -246,7 +376,7 @@ impl GcodeParams {
         /// In units: more than any bed, also of the coarser scale.
         const FURTHEST: u64 = 1_000_000_000_000;
 
-        let Self { speeds, accelerations, filament, retraction, cooling, skirt, temperatures, .. } = self;
+        let Self { speeds, accelerations, jerks, flow, filament, retraction, cooling, skirt, temperatures, .. } = self;
         let is_usable = |value: f64| (0.0..=MOST).contains(&value);
         let is_speed = |speed: f64| (LEAST_SPEED..=MOST).contains(&speed);
         let is_speed_or_none = |speed: f64| speed == 0.0 || is_speed(speed);
@@ -259,14 +389,23 @@ impl GcodeParams {
         let always = [speeds.first_layer, speeds.first_layer_infill, speeds.travel, speeds.first_layer_travel];
 
         let are_speeds_usable = from_line.iter().all(|&speed| is_speed(speed) || speed == 0.0 && is_limited)
-            && always.into_iter().chain([speeds.skirt, retraction.speed]).all(is_speed)
-            && [speeds.small_walls, retraction.return_speed].into_iter().all(is_speed_or_none)
+            && always.into_iter().chain([retraction.speed]).all(is_speed)
+            && [speeds.small_walls, speeds.vertical, speeds.skirt, retraction.return_speed]
+                .into_iter()
+                .all(is_speed_or_none)
             && retraction.wipe_speed.is_none_or(is_speed)
             && is_speed(cooling.least_speed);
 
         let Accelerations { usual, outer_wall, inner_wall, first_layer, travel, first_layer_travel, .. } =
             *accelerations;
-        let Accelerations { bridge, sparse, solid, top, .. } = *accelerations;
+        let Accelerations { bridge, sparse, solid, top, limit, travel_limit, .. } = *accelerations;
+        let corners = [jerks.usual, jerks.outer_wall, jerks.inner_wall, jerks.top, jerks.infill, jerks.first_layer];
+        let limits = self.limits.map(|limits| [limits.accelerations, limits.speeds, limits.jerks].concat());
+        let limits = limits.into_iter().flatten().chain(
+            self.limits
+                .into_iter()
+                .flat_map(|limits| [limits.printing, limits.retracting, limits.travel, limits.junction_deviation]),
+        );
         let lengths = [
             speeds.small_wall_radius,
             retraction.length,
@@ -278,27 +417,48 @@ impl GcodeParams {
             skirt.distance,
             skirt.least_filament,
             self.seam_gap,
+            self.resolution,
+            retraction.lift_above,
+            retraction.lift_below,
+            retraction.return_extra.abs(),
+            jerks.travel,
+            jerks.first_layer_travel,
+            jerks.limits[0],
+            jerks.limits[1],
+            jerks.junction_deviation,
+            accelerations.in_short_moves.unwrap_or(0.0),
+            filament.pressure_advance.unwrap_or(0.0),
         ];
+        let is_ratio = |ratio: f64| (0.01..=100.0).contains(&ratio);
+        let ratios = [filament.flow_ratio, flow.all, flow.top, flow.bottom, flow.internal_bridge];
+        let others = flow.others.map(|others| {
+            let OtherFlowRatios { outer_wall, inner_wall, overhang, sparse, solid, first_layer } = others;
+            [outer_wall, inner_wall, overhang, sparse, solid, first_layer]
+        });
 
         let is_every_number_usable =
             [usual, outer_wall, inner_wall, first_layer, travel, first_layer_travel, bridge, sparse, solid, top]
                 .into_iter()
                 .chain(lengths)
-                .chain([filament.max_volume])
+                .chain(corners)
+                .chain(limits)
+                .chain([filament.max_volume, limit, travel_limit])
                 .all(is_usable)
                 && (0.1..=100.0).contains(&filament.diameter)
-                && (0.01..=100.0).contains(&filament.flow_ratio);
+                && ratios.into_iter().chain(others.into_iter().flatten()).all(is_ratio);
 
+        let fans =
+            [cooling.internal_bridge_fan, cooling.additional_fan, cooling.exhaust_fan, cooling.exhaust_fan_after];
         let is_rest_usable = [retraction.before_wipe, cooling.fan_min, cooling.fan_max].into_iter().all(is_percent)
             && (0.1..=89.0).contains(&retraction.lift_slope)
             && (-360.0..=360.0).contains(&skirt.start_angle)
-            && is_fan(cooling.overhang_fan)
-            && cooling.internal_bridge_fan.is_none_or(is_fan)
+            && [cooling.overhang_fan, cooling.weakest_fan].into_iter().all(is_fan)
+            && fans.into_iter().flatten().all(is_fan)
             && skirt.loops <= 1000
             && self.height_offset.abs() <= 100.0
             && self.position.x.unsigned_abs().max(self.position.y.unsigned_abs()) <= FURTHEST;
-        let hottest =
-            [temperatures.first_layer_nozzle, temperatures.nozzle, temperatures.first_layer_bed, temperatures.bed];
+        let Temperatures { first_layer_nozzle, nozzle, first_layer_bed, bed, chamber } = *temperatures;
+        let hottest = [first_layer_nozzle, nozzle, first_layer_bed, bed, chamber];
 
         if are_speeds_usable
             && is_every_number_usable

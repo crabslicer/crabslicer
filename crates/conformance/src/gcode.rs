@@ -22,7 +22,7 @@ fn lines(text: &str) -> Vec<(String, Region)> {
 }
 
 pub fn decode(text: &str) -> Layers {
-    text.split("layer\n").skip(1).map(lines).collect()
+    text.split("=== part ===\n").skip(1).map(lines).collect()
 }
 
 pub fn named_gcode(gcode: Gcode) -> Layers {
@@ -121,7 +121,7 @@ pub fn printed() -> Vec<(&'static str, Print, GcodeParams)> {
             top: 2_000.0,
             ..plain.accelerations
         },
-        filament: Filament { diameter: 1.75, flow_ratio: 0.98, max_volume: 21.0 },
+        filament: Filament { diameter: 1.75, flow_ratio: 0.98, max_volume: 21.0, pressure_advance: None },
         retraction: Retraction {
             wipes: true,
             before_wipe: 70.0,
@@ -132,7 +132,7 @@ pub fn printed() -> Vec<(&'static str, Print, GcodeParams)> {
             on_layer_change: true,
             ..plain.retraction
         },
-        temperatures: Temperatures { first_layer_nozzle: 220, nozzle: 215, first_layer_bed: 60, bed: 55 },
+        temperatures: Temperatures { first_layer_nozzle: 220, nozzle: 215, first_layer_bed: 60, bed: 55, chamber: 0 },
         ..on_bed
     };
     let with_retraction = |params: GcodeParams, retraction| GcodeParams { retraction, ..params };
@@ -214,7 +214,10 @@ pub fn printed() -> Vec<(&'static str, Print, GcodeParams)> {
         (
             "gcode, skirts",
             print(uneven),
-            with_skirt(on_bed, Skirt { loops: 3, distance: 5.5, height: 4, start_angle: 20.0, least_filament: 60.0 }),
+            with_skirt(
+                on_bed,
+                Skirt { loops: 3, distance: 5.5, height: 4, start_angle: 20.0, least_filament: 60.0, width: None },
+            ),
         ),
         ("gcode, no skirt", print(usual), with_skirt(plain, Skirt { loops: 0, ..plain.skirt })),
         (

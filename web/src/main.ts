@@ -6,7 +6,7 @@ import frogLegs from '../../tests/data/frog_legs.obj?url';
 import idler from '../../tests/data/extruder_idler.obj?url';
 import slopingHole from '../../tests/data/sloping_hole.obj?url';
 
-import { outlineArea, outlinesOf, type Sliced } from './messages';
+import { type Choice, type Choices, outlineArea, outlinesOf, type Sliced } from './messages';
 import { Slicer } from './slicer';
 import { readTheme } from './theme';
 import { View2d } from './view2d';
@@ -27,14 +27,35 @@ function element<T extends Element>(selector: string): T {
 
 const fileInput = element<HTMLInputElement>('#file');
 const sampleSelect = element<HTMLSelectElement>('#sample');
-const heightInput = element<HTMLInputElement>('#layer-height');
 const layerSlider = element<HTMLInputElement>('#layer');
-const printerForm = element<HTMLFormElement>('#printer');
+const profilesForm = element<HTMLFormElement>('#profiles');
 const downloadButton = element<HTMLButtonElement>('#download');
 const gcodeStatus = element<HTMLElement>('#gcode-status');
 const status = element<HTMLElement>('#status');
 
+const selects: Record<keyof Choice, HTMLSelectElement> = {
+  brand: element('#brand'),
+  printer: element('#printer'),
+  process: element('#process'),
+  filament: element('#filament'),
+};
+
+/** For firmware that is made for no brand in particular. */
+const USUAL_BRAND = 'Custom';
+
+/** What was chosen the last time, on this computer. */
+const REMEMBERED = 'crabslicer-choice';
+
+const FIRMWARES: Record<string, string> = {
+  marlin: 'Marlin (legacy)',
+  marlin2: 'Marlin 2',
+  klipper: 'Klipper',
+  reprapfirmware: 'RepRapFirmware',
+  repetier: 'Repetier',
+};
+
 let sliced: Sliced | undefined;
+let choice: Choice = { brand: USUAL_BRAND, printer: '', process: '', filament: '' };
 
 function start(): void {
   const view3d = new View3d(element('#view3d'), readTheme());
@@ -47,8 +68,13 @@ function start(): void {
       downloadButton.disabled = true;
       gcodeStatus.textContent = '';
     },
+    onChosen(choices) {
+      choice = choices.choice;
+      remember(choice);
+      showChoices(choices);
+    },
     onSliced(result) {
-      // A new model opens cut a little above the middle; another layer height stays as far up as it was.
+      // A new model opens cut a little above the middle; with other settings it stays as far up as it was.
       const layers = result.regions.layerEnds.length;
       const isNewModel = result.model !== sliced?.model;
       const howFarUp = isNewModel || !sliced ? 0.6 : Number(layerSlider.value) / sliced.regions.layerEnds.length;
@@ -76,7 +102,7 @@ function start(): void {
     onGcode(name, text) {
       downloadButton.disabled = false;
       gcodeStatus.textContent = '';
-      save(`${name.replace(/\.[^.]+$/, '')}.gcode`, text);
+      save(name, text);
     },
     onGcodeFailed(message) {
       downloadButton.disabled = false;
@@ -91,7 +117,7 @@ function start(): void {
     const bytes = await file.arrayBuffer();
 
     // Something else may have been chosen while this was read.
-    if (opening === openings) slicer.open(name, bytes, Number(heightInput.value));
+    if (opening === openings) slicer.open(name, bytes, choice);
   }
 
   async function openSample(key: string): Promise<void> {
@@ -127,24 +153,18 @@ function start(): void {
 
   sampleSelect.addEventListener('change', () => void openSample(sampleSelect.value));
 
-  heightInput.addEventListener('change', () => {
-    if (heightInput.reportValidity()) slicer.slice(Number(heightInput.value));
+  profilesForm.addEventListener('change', (event) => {
+    const { id, value } = event.target as HTMLSelectElement;
+
+    // The rest of the choice may not go with it. The engine then says what does.
+    choice = { ...choice, [id]: value };
+    slicer.slice(choice);
   });
 
-  printerForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    if (!sliced) return;
-
-    const value = (selector: string) => Number(element<HTMLInputElement>(selector).value);
-
+  downloadButton.addEventListener('click', () => {
     downloadButton.disabled = true;
     gcodeStatus.textContent = 'Making the G-code…';
-    slicer.makeGcode(sliced.layerHeight, {
-      bedWidth: value('#bed-width'),
-      bedDepth: value('#bed-depth'),
-      nozzleTemperature: value('#nozzle-temperature'),
-      bedTemperature: value('#bed-temperature'),
-    });
+    slicer.makeGcode(choice);
   });
 
   function selectLayer(result: Sliced, layer: number): void {
@@ -166,7 +186,70 @@ function start(): void {
     view2d.setTheme(readTheme());
   });
 
-  void openSample(sampleSelect.value || 'idler');
+  void showBrands().then(() => openSample(sampleSelect.value || 'idler'));
+}
+
+async function showBrands(): Promise<void> {
+  try {
+    const response = await fetch('profiles/index.json');
+    if (!response.ok) throw new Error(`they answered ${response.status}`);
+
+    const brands = (await response.json()) as { id: string; name: string }[];
+    const remembered = recall();
+    if (remembered && brands.some(({ id }) => id === remembered.brand)) choice = remembered;
+
+    fill(selects.brand, brands.map(({ id, name }) => [id, name]), choice.brand);
+  } catch (error) {
+    // The model then says that there are no profiles for it.
+    console.error('The brands could not be loaded:', error);
+  }
+}
+
+function showChoices({ choice, printers, processes, filaments }: Choices): void {
+  selects.brand.value = choice.brand;
+  fill(selects.printer, sorted(printers.map((name) => [name, name])), choice.printer);
+  fill(selects.process, sorted(shortNames(processes)), choice.process);
+  fill(selects.filament, sorted(shortNames(filaments)), choice.filament);
+}
+
+type Labelled = [value: string, text: string];
+
+function sorted(options: Labelled[]): Labelled[] {
+  return options.sort(([, a], [, b]) => a.localeCompare(b, 'en', { numeric: true }));
+}
+
+function fill(select: HTMLSelectElement, options: Labelled[], chosen: string): void {
+  select.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
+  select.value = chosen;
+  select.disabled = false;
+}
+
+/** Without the printer they are for, unless that is what tells two of them apart. */
+function shortNames(names: string[]): Labelled[] {
+  const short = (name: string) => name.replace(/(.)@.*/, '$1').trim();
+  const count = (text: string) => names.filter((name) => short(name) === text).length;
+
+  return names.map((name) => [name, count(short(name)) > 1 ? name : short(name)]);
+}
+
+function remember(choice: Choice): void {
+  try {
+    localStorage.setItem(REMEMBERED, JSON.stringify(choice));
+  } catch {
+    // Some browsers keep nothing for this page. It then starts with what is usual.
+  }
+}
+
+function recall(): Choice | undefined {
+  try {
+    const found = JSON.parse(localStorage.getItem(REMEMBERED) ?? 'null') as Partial<Choice> | null;
+    const { brand, printer, process, filament } = found ?? {};
+    const isWhole = [brand, printer, process, filament].every((name) => typeof name === 'string');
+
+    return isWhole ? (found as Choice) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function save(name: string, text: string): void {
@@ -182,17 +265,30 @@ function save(name: string, text: string): void {
 
 function showFacts(result: Sliced): void {
   const number = new Intl.NumberFormat('en');
+  const { settings } = result;
   const facts: Record<string, string> = {
     '#name': result.name,
     '#size': `${result.size.map((length) => length.toFixed(1)).join(' × ')} mm`,
     '#triangles': number.format(result.triangles),
     '#layers': number.format(result.regions.layerEnds.length),
-    '#outlines': number.format(result.regions.outlineEnds.length),
+    '#layer-height': `${settings.layerHeight} mm, first ${settings.firstLayerHeight} mm`,
+    '#temperatures': `${settings.nozzleTemperature} °C, bed ${settings.bedTemperature} °C`,
+    '#firmware': FIRMWARES[settings.firmware] ?? settings.firmware,
   };
 
   for (const [selector, text] of Object.entries(facts)) {
     element(selector).textContent = text;
   }
+
+  element<HTMLElement>('#changes').hidden = settings.changes.length === 0;
+  element('#changes ul').replaceChildren(
+    ...settings.changes.map((change) => {
+      const item = document.createElement('li');
+      item.textContent = change;
+
+      return item;
+    }),
+  );
 
   status.textContent = `Sliced in ${number.format(Math.max(1, Math.round(result.milliseconds)))} ms, on this computer.`;
 }
@@ -210,7 +306,8 @@ function showLayer(result: Sliced, layer: number): void {
   }
 
   const count = (number: number, one: string) => `${number} ${one}${number === 1 ? '' : 's'}`;
-  const height = ((layer + 0.5) * result.layerHeight).toFixed(2);
+  const { layerHeight, firstLayerHeight } = result.settings;
+  const height = (layer ? firstLayerHeight + (layer - 0.5) * layerHeight : firstLayerHeight / 2).toFixed(2);
 
   element('#layer-number').textContent = `${layer + 1}`;
   element('#layer-detail').textContent =

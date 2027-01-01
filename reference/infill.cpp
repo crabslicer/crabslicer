@@ -9,6 +9,7 @@
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
 #include "infill.hpp"
+#include "job.hpp"
 #include "settings.hpp"
 #include "walls.hpp"
 
@@ -16,7 +17,10 @@ using namespace Slic3r;
 
 // Defined where the reference does not go: in the drawing of the window, and in patterns that the port does not have.
 namespace Slic3r {
-[[noreturn]] static void not_here() { throw std::logic_error("the reference does not have this"); }
+[[noreturn]] static void not_here(int line = __builtin_LINE())
+{
+    throw std::logic_error("the reference does not have this, line " + std::to_string(line));
+}
 
 bool PrintObject::infill_only_where_needed = false;
 I18N::translate_fn_type I18N::translate_fn = nullptr;
@@ -136,6 +140,10 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     object.detect_narrow_internal_solid_infill.value = false;
     object.wall_generator.value                      = PerimeterGeneratorType::Classic;
 
+    apply_job_settings(settings.print);
+    apply_job_settings(object);
+    apply_job_settings(region);
+
     // Print and PrintObject can only be made from a whole Model, and need all of OrcaSlicer to be destroyed. The steps
     // below use nothing but these members of theirs; the rest is empty, which is all zeros.
     Print       &print_job    = *static_cast<Print*>(calloc(1, sizeof(Print)));
@@ -150,6 +158,7 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     const PrintRegion &print_region = *print_object.m_shared_regions->all_regions.front();
 
     for (size_t i = 0; i < layers.size(); ++ i) {
+        first_layer_height = settings.print.initial_layer_print_height.value;
         double height = i == 0 ? first_layer_height : object.layer_height.value;
         double top    = first_layer_height + double(i) * object.layer_height.value;
         Layer *layer  = new Layer(i, &print_object, height, top, top - 0.5 * height);

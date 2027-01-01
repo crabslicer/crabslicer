@@ -19,7 +19,7 @@ use crabslicer_geometry::{Region, Scale};
 use crabslicer_slicing::Surface;
 
 use crate::solid::{Exposed, FillArea, add_shells, grow_exposed, inside_walls};
-use crate::{Flow, LayerWalls, Length, ToolpathError, for_each_layer};
+use crate::{BridgeLines, Flow, LayerWalls, Length, ToolpathError, for_each_layer};
 
 pub use fills::{Infill, make_infill};
 
@@ -91,6 +91,7 @@ pub struct InfillParams {
     /// Prints bridges with round threads as thick as the nozzle, rather than with lines as high as the layer.
     pub has_thick_bridges: bool,
     pub has_thick_internal_bridges: bool,
+    pub bridges: BridgeLines,
     /// In mm². Sparse areas up to this size are filled up.
     pub least_sparse_area: f64,
     pub bridge_density: f64,
@@ -154,6 +155,7 @@ impl InfillParams {
             longest_anchor: Length::Millimetres(20.0),
             has_thick_bridges: false,
             has_thick_internal_bridges: true,
+            bridges: BridgeLines::usual(nozzle_diameter),
             least_sparse_area: 15.0,
             bridge_density: 100.0,
             internal_bridge_density: 100.0,
@@ -200,11 +202,23 @@ impl InfillParams {
             }
         }
 
-        if self.has_thick_bridges && self.has_thick_internal_bridges {
-            return Ok(());
+        if !(0.01..=100.0).contains(&self.bridges.ratio) {
+            return Err(ToolpathError::OutOfRange);
         }
 
-        Flow::new(self.nozzle_diameter, self.layer_height as f32).map(|_| ())
+        for (is_thick, layer) in [(true, 1), (self.has_thick_bridges, 1), (self.has_thick_internal_bridges, 1)] {
+            let flow = self.try_bridge_flow(is_thick, layer)?;
+
+            if flow.scaled_spacing(self.scale) < LEAST_SPACING {
+                return Err(ToolpathError::LineTooNarrow);
+            }
+
+            if !is_usable(flow.width().into()) || !is_usable(flow.height().into()) {
+                return Err(ToolpathError::OutOfRange);
+            }
+        }
+
+        Ok(())
     }
 
     fn try_flow(&self, kind: LineKind, layer: usize) -> Result<Flow, ToolpathError> {
@@ -226,15 +240,13 @@ impl InfillParams {
         self.try_flow(kind, layer).expect("the widths of the lines were checked")
     }
 
-    /// As wide as the nozzle, since nothing below presses the line wider.
-    fn bridge_flow(&self, is_thick: bool, layer: usize) -> Flow {
-        let flow = if is_thick {
-            Flow::bridge(self.nozzle_diameter)
-        } else {
-            Flow::new(self.nozzle_diameter, self.height_of(layer) as f32)
-        };
+    fn try_bridge_flow(&self, is_thick: bool, layer: usize) -> Result<Flow, ToolpathError> {
+        self.bridges.flow(self.nozzle_diameter, self.try_flow(LineKind::Solid, layer)?, is_thick)
+    }
 
-        flow.expect("the diameter of the nozzle was checked")
+    /// The first layer lies on the bed and has none.
+    fn bridge_flow(&self, is_thick: bool, layer: usize) -> Flow {
+        self.try_bridge_flow(is_thick, layer.max(1)).expect("the lines of bridges were checked")
     }
 
     /// Of all layers but the first.

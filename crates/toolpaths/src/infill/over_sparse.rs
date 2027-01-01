@@ -67,7 +67,7 @@ pub(super) fn add_bridges(
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Vec<FillArea>>, ToolpathError> {
     let go_on = || if is_cancelled() { Err(ToolpathError::Cancelled) } else { Ok(()) };
-    let thread = Flow::bridge(params.nozzle_diameter)?;
+    let thread = params.bridge_flow(true, 1);
     let spacing = thread.scaled_spacing(params.scale) as f64;
     let layers = Layers { areas: &areas, walls, params, thread, spacing };
 

@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! What this slicer does not do yet. Profiles ask for it all the same, so here is what they get instead.
+
+use crate::definitions::definition;
+use crate::value::{Settings, Value};
+
+/// A setting, what it may be, what it becomes when it is something else, and what that means for the print. Nothing is
+/// said of what nobody would notice.
+struct Rule {
+    key: &'static str,
+    supported: &'static [&'static str],
+    instead: &'static str,
+    meaning: &'static str,
+}
+
+const fn rule(
+    key: &'static str,
+    supported: &'static [&'static str],
+    instead: &'static str,
+    meaning: &'static str,
+) -> Rule {
+    Rule { key, supported, instead, meaning }
+}
+
+const PATTERNS: &[&str] = &[
+    "rectilinear",
+    "alignedrectilinear",
+    "monotonic",
+    "monotonicline",
+    "grid",
+    "triangles",
+    "tri-hexagon",
+    "cubic",
+    "crosshatch",
+];
+const SOLID_PATTERNS: &[&str] = &["rectilinear", "alignedrectilinear", "monotonic", "monotonicline"];
+
+/// Of the same words, only one gets through.
+const HOLES: &str = "Holes, corners and shrinking material are not corrected for";
+const SOLID: &str = "Solid areas are filled with straight lines, not with the pattern of the profile";
+const TURNED: &str = "Infill keeps the same direction, without the turns of the profile";
+const FANS: &str = "The fan is not started early";
+const WIPES: &str = "The nozzle does not wipe inwards at the end of a wall";
+const LIFTS: &str = "The nozzle is lifted everywhere, along a slope";
+const PARTS: &str = "The outside is neither roughened, ironed nor interlocked";
+const OVERHANGS: &str = "Walls that partly hang over are not slowed down or made stronger";
+
+#[rustfmt::skip]
+const RULES: &[Rule] = &[
+    rule("wall_generator", &["classic"], "classic", "All walls are as wide as set (the Classic walls of OrcaSlicer, not Arachne)"),
+    rule("detect_thin_wall", &["0"], "0", "Parts thinner than a line are left out"),
+    rule("gap_infill_speed", &["0"], "0", "Gaps between walls that are narrower than a line stay open"),
+    rule("gap_fill_target", &["nowhere"], "nowhere", ""),
+    rule("enable_support", &["0"], "0", "No supports are made"),
+    rule("enforce_support_layers", &["0"], "0", "No supports are made"),
+    rule("raft_layers", &["0"], "0", "No raft is made"),
+    rule("brim_type", &["no_brim"], "no_brim", "No brim is made"),
+    rule("draft_shield", &["disabled"], "disabled", "No draft shield is made"),
+    rule("skirt_type", &["combined"], "combined", ""),
+    rule("seam_position", &["back"], "back", "Seams are at the back"),
+    rule("seam_slope_type", &["none"], "none", "Seams are plain, not scarfed"),
+    rule("staggered_inner_seams", &["0"], "0", ""),
+    rule("enable_overhang_speed", &["0"], "0", OVERHANGS),
+    rule("slowdown_for_curled_perimeters", &["0"], "0", ""),
+    rule("extra_perimeters_on_overhangs", &["0"], "0", OVERHANGS),
+    rule("make_overhang_printable", &["0"], "0", OVERHANGS),
+    rule("counterbore_hole_bridging", &["none"], "none", OVERHANGS),
+    rule("sparse_infill_pattern", PATTERNS, "crosshatch", "Sparse infill is cross hatch, not the pattern of the profile"),
+    rule("top_surface_pattern", SOLID_PATTERNS, "monotonicline", SOLID),
+    rule("bottom_surface_pattern", SOLID_PATTERNS, "monotonic", SOLID),
+    rule("internal_solid_infill_pattern", SOLID_PATTERNS, "monotonic", SOLID),
+    rule("sparse_infill_rotate_template", &[""], "", TURNED),
+    rule("solid_infill_rotate_template", &[""], "", TURNED),
+    rule("align_infill_direction_to_model", &["0"], "0", ""),
+    rule("bridge_angle", &["0"], "0", TURNED),
+    rule("internal_bridge_angle", &["0"], "0", TURNED),
+    rule("fill_multiline", &["1"], "1", "Sparse infill is made of single lines"),
+    rule("infill_combination", &["0"], "0", "Sparse infill is printed in every layer"),
+    rule("is_infill_first", &["0"], "0", "Walls are printed before infill"),
+    rule("detect_narrow_internal_solid_infill", &["0"], "0", ""),
+    rule("ensure_vertical_shell_thickness", &["ensure_all"], "ensure_all", ""),
+    rule("extra_solid_infills", &[""], "", "No extra solid layers are made"),
+    rule("enable_extra_bridge_layer", &["disabled", "external_bridge_only", "apply_to_all"], "disabled", ""),
+    rule("enable_extra_bridge_layer", &["disabled", "external_bridge_only"], "external_bridge_only", ""),
+    rule("dont_filter_internal_bridges", &["disabled"], "disabled", ""),
+    rule("elefant_foot_compensation", &["0"], "0", HOLES),
+    rule("xy_hole_compensation", &["0"], "0", HOLES),
+    rule("xy_contour_compensation", &["0"], "0", HOLES),
+    rule("hole_to_polyhole", &["0"], "0", HOLES),
+    rule("filament_shrink", &["100%"], "100%", HOLES),
+    rule("filament_shrinkage_compensation_z", &["100%"], "100%", HOLES),
+    rule("precise_z_height", &["0"], "0", ""),
+    rule("zaa_enabled", &["0"], "0", "Layers are flat, also at the top"),
+    rule("spiral_mode", &["0"], "0", "A vase is printed layer by layer, with a seam"),
+    rule("print_sequence", &["by layer"], "by layer", ""),
+    rule("ironing_type", &["no ironing"], "no ironing", PARTS),
+    rule("fuzzy_skin", &["none", "disabled_fuzzy"], "none", PARTS),
+    rule("interlocking_beam", &["0"], "0", PARTS),
+    rule("reduce_crossing_wall", &["0"], "0", "Travel goes straight to where it is going, also across walls"),
+    rule("reduce_infill_retraction", &["0"], "0", ""),
+    rule("wipe_on_loops", &["0"], "0", WIPES),
+    rule("wipe_before_external_loop", &["0"], "0", WIPES),
+    rule("z_hop_types", &["Normal Lift", "Slope Lift", "Spiral Lift"], "Slope Lift", LIFTS),
+    rule("retract_lift_enforce", &["All Surfaces"], "All Surfaces", LIFTS),
+    rule("enable_arc_fitting", &["0"], "0", "Curves are short straight lines, not arcs"),
+    rule("max_volumetric_extrusion_rate_slope", &["0"], "0", ""),
+    rule("small_area_infill_flow_compensation", &["0"], "0", ""),
+    rule("filament_adaptive_volumetric_speed", &["0"], "0", ""),
+    rule("resonance_avoidance", &["0"], "0", "Speeds at which the printer resonates are not avoided"),
+    rule("adaptive_pressure_advance", &["0"], "0", "Pressure advance is the same at every speed"),
+    rule("input_shaping_emit", &["0"], "0", "Input shaping stays as the printer has it"),
+    rule("fan_speedup_time", &["0"], "0", FANS),
+    rule("fan_kickstart", &["0"], "0", FANS),
+    rule("change_extrusion_role_gcode", &[""], "", "The profile's G-code between kinds of lines is left out"),
+    rule("filament_change_extrusion_role_gcode", &[""], "", "The profile's G-code between kinds of lines is left out"),
+    rule("process_change_extrusion_role_gcode", &[""], "", "The profile's G-code between kinds of lines is left out"),
+    rule("exclude_object", &["0"], "0", ""),
+    rule("gcode_label_objects", &["0"], "0", ""),
+    rule("extruder_offset", &["0x0"], "0x0", ""),
+];
+
+impl Settings {
+    /// Changes what this slicer does not do to what it does, and says in plain words what that means for the print.
+    pub fn keep_to_supported(&mut self) -> Vec<&'static str> {
+        let mut meanings = Vec::new();
+
+        for Rule { key, supported, instead, meaning } in RULES {
+            let Some(definition) = definition(key) else { continue };
+            let Some(value) = self.get(key) else { continue };
+
+            // Some are a list, with one for each extruder.
+            if value.items().iter().all(|item| supported.contains(&&item.to_text(definition)[..])) {
+                continue;
+            }
+
+            let count = value.items().len();
+            let Some(mut value) = Value::parse(instead, definition) else { continue };
+            value.resize(count, &definition.usual);
+
+            self.put(definition, value);
+
+            if !meaning.is_empty() && !meanings.contains(meaning) {
+                meanings.push(*meaning);
+            }
+        }
+
+        meanings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_rule_is_about_a_setting_and_ends_with_something_supported() {
+        for Rule { key, supported, instead, .. } in RULES {
+            let definition = definition(key).unwrap_or_else(|| panic!("there is no {key}"));
+            let value = Value::parse(instead, definition).unwrap();
+            assert!(supported.contains(instead), "{key}");
+
+            for item in value.items() {
+                assert_eq!(item.to_text(definition), *instead, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn says_what_changes_once() {
+        let mut settings = Settings::default();
+
+        for (key, text) in [
+            ("wall_generator", "arachne"),
+            ("xy_hole_compensation", "0.1"),
+            ("xy_contour_compensation", "0.1"),
+            ("z_hop_types", "Auto Lift,Spiral Lift"),
+            ("enable_extra_bridge_layer", "apply_to_all"),
+            ("sparse_infill_pattern", "gyroid"),
+        ] {
+            settings.set(key, text).unwrap();
+        }
+
+        let meanings = settings.keep_to_supported();
+
+        assert_eq!(meanings.len(), 4, "{meanings:?}");
+        assert_eq!(settings.choice("enable_extra_bridge_layer"), "external_bridge_only");
+        assert_eq!(settings.choice("sparse_infill_pattern"), "crosshatch");
+        assert_eq!(settings.get("z_hop_types").unwrap().items().len(), 2);
+        assert!(settings.keep_to_supported().is_empty());
+    }
+}
