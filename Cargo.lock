@@ -811,7 +811,7 @@ dependencies = [
 [[package]]
 name = "crabprint"
 version = "0.0.0"
-source = "git+https://github.com/crabslicer/crabprint?rev=558ff01#558ff011a9398c4665fb94187ee05587edf087ac"
+source = "git+https://github.com/crabslicer/crabprint?rev=cd382c5#cd382c57fc054f50dae5f43d81cf219d4978dae6"
 dependencies = [
  "bytes",
  "futures-util",

@@ -85,11 +85,20 @@ overlap are both printed in full, so there is too much plastic where they meet.
 ## Printers
 
 The desktop app has a third tab, **Printer**, for printers on your network that run Klipper with Moonraker, or OctoPrint.
-So far it keeps a list of them and tests the connection. Sending prints is
-[on its way](https://github.com/crabslicer/crabslicer/issues/24).
+So far it shows what they are doing. Sending prints is [on its way](https://github.com/crabslicer/crabslicer/issues/24).
 
-- **Add** asks for the address, and a key if the printer wants one. Each printer has its own printer profile.
-- **Test** asks the printer who it is and whether it can print. It changes nothing there.
+- **Add** asks for the address, and a key if the printer wants one. Each printer has its own printer profile. **Test**
+  there asks the printer who it is, and changes nothing.
+- **Each printer** is asked every 2 seconds for its state, progress and temperatures, for as long as the app is open. One
+  that does not answer is asked every 10 seconds. The graph goes back 10 minutes, and starts anew with the app.
+- **All printers** are shown at once when there is more than one.
+- **The print** of the chosen printer is shown in 3D, as far as it is. The app gets the G-code from the printer for that,
+  so it also works for prints that were started elsewhere. Files over 256 MB are not shown. The printer reads a little
+  ahead, so the view can be some seconds early. The size of the bed comes from the G-code, or else from the printer's
+  profile.
+- **The tab** itself tells how far a print is, also from Prepare and Preview, and gets a red dot when a print has failed
+  or a printer needs attention.
+- **Reconnect** reads the key from the keychain again, which the app does not do by itself after a refusal.
 - **The key** is in the system's keychain, and the rest is with the app's other settings. On Linux that takes a program
   such as GNOME Keyring or KWallet. Without one, only printers without a key can be added.
 

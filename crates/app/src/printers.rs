@@ -51,6 +51,22 @@ pub struct Machine {
 }
 
 impl Machine {
+    /// The address of the page that the printer shows to a browser.
+    pub fn page(&self) -> Option<String> {
+        let (scheme, rest) = self.address.split_once("://").unwrap_or(("http", &self.address));
+
+        // Anything else is not meant to be opened.
+        if !["http", "https"].contains(&scheme) || rest.contains('@') {
+            return None;
+        }
+
+        // Moonraker itself has no page. Mainsail and Fluidd are at the usual port.
+        let rest = rest.trim_end_matches('/');
+        let rest = if self.kind == Kind::Moonraker { rest.strip_suffix(":7125").unwrap_or(rest) } else { rest };
+
+        Some(format!("{scheme}://{rest}/"))
+    }
+
     fn read(value: &Value) -> Option<Self> {
         let text = |name: &str| value[name].as_str().map(str::to_owned);
 
@@ -202,7 +218,7 @@ pub fn keep(way: &Way, id: &str, had_key: bool, keys: &dyn Keys) -> Result<(), S
 }
 
 /// With a capital and a full stop.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     let mut letters = text.trim_end_matches('.').chars();
     let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
 
@@ -214,11 +230,18 @@ pub struct Job<T>(Receiver<T>);
 
 impl<T: Send + 'static> Job<T> {
     pub fn start(context: &Context, keys: &Arc<dyn Keys>, work: impl FnOnce(&dyn Keys) -> T + Send + 'static) -> Self {
+        let keys = keys.clone();
+
+        Self::run(context, move || work(&*keys))
+    }
+
+    /// For work that needs no keys.
+    pub fn run(context: &Context, work: impl FnOnce() -> T + Send + 'static) -> Self {
         let (sender, result) = channel();
-        let (context, keys) = (context.clone(), keys.clone());
+        let context = context.clone();
 
         std::thread::spawn(move || {
-            let _ = sender.send(work(&*keys));
+            let _ = sender.send(work());
             context.request_repaint();
         });
 
@@ -275,16 +298,64 @@ pub mod tests {
         }
     }
 
-    /// Answers as Moonraker does, for as long as the test runs. Gives its address.
+    /// What the stand-in prints.
+    const GCODE: &str = "G28\nM83\n;LAYER_CHANGE\nG1 Z0.2\nG1 X100 Y100 F6000\n;TYPE:Outer wall\nG1 X120 E1\n\
+                         ;LAYER_CHANGE\nG1 Z0.4\n;TYPE:Outer wall\nG1 X100 E1\n";
+
+    /// What the stand-in for a printer says.
+    #[derive(Debug)]
+    pub struct Stand {
+        pub state: &'static str,
+        pub progress: f64,
+        pub nozzle: f64,
+        pub is_broken: bool,
+
+        /// How often it was asked for its status.
+        pub asked: usize,
+    }
+
+    impl Default for Stand {
+        fn default() -> Self {
+            Self { state: "standby", progress: 0.0, nozzle: 21.5, is_broken: false, asked: 0 }
+        }
+    }
+
+    impl Stand {
+        fn status(&self) -> String {
+            json!({ "result": { "status": {
+                "webhooks": { "state": "ready", "state_message": "" },
+                "print_stats": {
+                    "state": self.state,
+                    "filename": if self.state == "standby" { "" } else { "crab.gcode" },
+                    "print_duration": 1200.0,
+                    "message": if self.state == "error" { "Move out of range" } else { "" },
+                },
+                "virtual_sdcard": { "progress": self.progress, "file_position": (self.progress * GCODE.len() as f64) as u64 },
+                "extruder": { "temperature": self.nozzle, "target": 210.0 },
+                "heater_bed": { "temperature": 60.1, "target": 0.0 },
+            }}})
+            .to_string()
+        }
+    }
+
+    /// Answers as an idle Moonraker does, for as long as the test runs. Gives its address.
     pub fn moonraker(key: &'static str) -> String {
+        stand(key).0
+    }
+
+    /// The same, and what it says can be changed.
+    pub fn stand(key: &'static str) -> (String, Arc<Mutex<Stand>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
+        let shelf = Arc::<Mutex<Stand>>::default();
+        let shared = shelf.clone();
 
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let (mut stream, mut asked, mut piece) = (stream.unwrap(), Vec::new(), [0; 1024]);
 
-                while !asked.windows(4).any(|end| end == b"\r\n\r\n") {
+                // With what comes after the headers, or the answer may be lost.
+                while !is_whole(&asked) {
                     match stream.read(&mut piece) {
                         Ok(size) if size > 0 => asked.extend_from_slice(&piece[..size]),
                         _ => break,
@@ -293,14 +364,22 @@ pub mod tests {
 
                 let asked = String::from_utf8_lossy(&asked).to_lowercase();
                 let may = key.is_empty() || asked.contains(&format!("x-api-key: {key}\r\n"));
+                let mut stand = shared.lock().unwrap();
 
                 let (status, body) = match may {
-                    false => ("401 Unauthorized", r#"{"error": {"code": 401, "message": "Unauthorized"}}"#),
+                    false => ("401 Unauthorized", r#"{"error": {"code": 401, "message": "Unauthorized"}}"#.into()),
+                    true if stand.is_broken => ("200 OK", "<html>A router</html>".into()),
                     true if asked.starts_with("get /server/info") => {
-                        ("200 OK", r#"{"result": {"klippy_state": "ready", "moonraker_version": "v0.9.3"}}"#)
+                        ("200 OK", r#"{"result": {"klippy_state": "ready", "moonraker_version": "v0.9.3"}}"#.into())
                     }
-                    true => ("200 OK", r#"{"result": {"state": "ready", "hostname": "voron"}}"#),
+                    true if asked.starts_with("get /server/files/gcodes/crab.gcode") => ("200 OK", GCODE.into()),
+                    true if asked.starts_with("post /printer/objects/query") => {
+                        stand.asked += 1;
+                        ("200 OK", stand.status())
+                    }
+                    true => ("200 OK", r#"{"result": {"state": "ready", "hostname": "voron"}}"#.into()),
                 };
+                drop(stand);
 
                 let length = body.len();
                 let _ =
@@ -308,7 +387,15 @@ pub mod tests {
             }
         });
 
-        address
+        (address, shelf)
+    }
+
+    fn is_whole(asked: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(asked).to_lowercase();
+        let Some((headers, body)) = text.split_once("\r\n\r\n") else { return false };
+        let length = headers.lines().find_map(|line| line.strip_prefix("content-length: ")?.parse().ok());
+
+        body.len() >= length.unwrap_or(0)
     }
 
     pub fn machine() -> Machine {
@@ -374,6 +461,22 @@ pub mod tests {
         keep(&way("voron.local", Key::None), "a", true, &keys).unwrap();
 
         assert!(keys.keys.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn knows_the_page_of_a_printer() {
+        let page = |kind, address: &str| Machine { kind, address: address.into(), ..machine() }.page();
+
+        for (kind, address, expected) in [
+            (Kind::Moonraker, "voron.local", Some("http://voron.local/")),
+            (Kind::Moonraker, "192.168.1.20:7125", Some("http://192.168.1.20/")),
+            (Kind::Moonraker, "https://voron.local/", Some("https://voron.local/")),
+            (Kind::OctoPrint, "octopi.local:5000", Some("http://octopi.local:5000/")),
+            (Kind::OctoPrint, "file:///etc/passwd", None),
+            (Kind::OctoPrint, "me:secret@octopi.local", None),
+        ] {
+            assert_eq!(page(kind, address).as_deref(), expected, "{address}");
+        }
     }
 
     #[test]

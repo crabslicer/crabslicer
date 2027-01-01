@@ -9,8 +9,8 @@ use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, FontId, Key, KeyboardShortcut, Layout, Modifiers,
-    PointerButton, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui, UiBuilder,
-    pos2, vec2,
+    PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui,
+    UiBuilder, Vec2, pos2, vec2,
 };
 use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
@@ -130,7 +130,12 @@ const REMOVE: Icon = &[
     &[[6.0, 7.0], [7.0, 20.0], [17.0, 20.0], [18.0, 7.0]],
 ];
 #[cfg(not(target_arch = "wasm32"))]
-const TEST: Icon = &[&[[4.0, 13.0], [9.5, 18.5], [20.0, 6.0]]];
+const RECONNECT: Icon = &[
+    &[[19.5, 10.0], [17.5, 6.5], [14.0, 4.5], [10.0, 4.5], [6.5, 6.5], [4.5, 9.5]],
+    &[[20.0, 4.5], [19.5, 10.0], [14.0, 9.5]],
+    &[[4.5, 14.0], [6.5, 17.5], [10.0, 19.5], [14.0, 19.5], [17.5, 17.5], [19.5, 14.5]],
+    &[[4.0, 19.5], [4.5, 14.0], [10.0, 14.5]],
+];
 const FOLD: Icon = &[&[[5.0, 15.0], [12.0, 8.0], [19.0, 15.0]]];
 const UNFOLD: Icon = &[&[[5.0, 9.0], [12.0, 16.0], [19.0, 9.0]]];
 const LINES: Icon = &[&[[4.0, 6.0], [20.0, 6.0]], &[[4.0, 12.0], [20.0, 12.0]], &[[4.0, 18.0], [14.0, 18.0]]];
@@ -359,6 +364,76 @@ pub struct App {
 
     #[cfg(not(target_arch = "wasm32"))]
     printers: Printers,
+}
+
+/// Of the buttons to look from a side.
+const SIDES: Vec2 = vec2(244.0, 38.0);
+
+/// Buttons to look from a side, above a place. Gives the turn and the tilt of the camera, when one is clicked.
+pub fn show_sides(ui: &mut Ui, look: &Look, bottom: Pos2) -> Option<[f32; 2]> {
+    use std::f32::consts::FRAC_PI_2;
+
+    let rect = Rect::from_center_size(bottom - vec2(0.0, SIDES.y / 2.0), SIDES);
+    let mut clicked = None;
+
+    theme::panel(ui, look, "cameras", rect, vec2(5.0, 5.0), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+
+            for (name, side) in
+                [("Home", [0.72, 0.56]), ("Top", [0.0, FRAC_PI_2]), ("Front", [0.0, 0.0]), ("Right", [FRAC_PI_2, 0.0])]
+            {
+                if ui.add_sized([57.0, 28.0], egui::Button::new(name).frame_when_inactive(false)).clicked() {
+                    clicked = Some(side);
+                }
+            }
+        });
+    });
+
+    clicked
+}
+
+/// With the pointer over a 3D view of this height.
+pub fn move_camera(ui: &Ui, response: &egui::Response, camera: &mut Camera, height: f32) {
+    let moved = response.drag_delta();
+    let moved = Flat::new(moved.x, moved.y);
+
+    if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
+        camera.orbit(moved);
+    } else if response.dragged() {
+        camera.pan(moved, height);
+    }
+
+    zoom_camera(ui, response, camera);
+}
+
+fn zoom_camera(ui: &Ui, response: &egui::Response, camera: &mut Camera) {
+    if response.hovered() {
+        let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta().y, input.zoom_delta()));
+
+        camera.zoom((scroll * 0.003).exp() * pinch);
+    }
+}
+
+/// Makes what a view has drawn ready for the interface. `before` is the size of the last one.
+pub fn to_texture(
+    graphics: &RenderState,
+    view: &View,
+    before: Option<crabslicer_view::wgpu::Extent3d>,
+    kept: &mut Option<TextureId>,
+) {
+    let Some(texture) = view.texture().filter(|texture| kept.is_none() || before != Some(texture.size())) else {
+        return;
+    };
+
+    let part = texture.create_view(&Default::default());
+    let filter = crabslicer_view::wgpu::FilterMode::Linear;
+    let mut renderer = graphics.renderer.write();
+
+    match *kept {
+        Some(id) => renderer.update_egui_texture_from_wgpu_texture(&graphics.device, &part, filter, id),
+        None => *kept = Some(renderer.register_native_texture(&graphics.device, &part, filter)),
+    }
 }
 
 impl App {
@@ -925,20 +1000,11 @@ impl App {
         self.use_rings(ui, &response, rect, &picture);
         let face = self.use_tool(ui, &response, rect, &picture);
 
-        let moved = response.drag_delta();
-        let moved = Flat::new(moved.x, moved.y);
-
         if self.grabbed.is_some() || self.turning.is_some() {
             // The models move, and not the camera.
-        } else if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
-            self.camera.orbit(moved);
-        } else if response.dragged() {
-            self.camera.pan(moved, rect.height());
-        }
-
-        if response.hovered() {
-            let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta().y, input.zoom_delta()));
-            self.camera.zoom((scroll * 0.003).exp() * pinch);
+            zoom_camera(ui, &response, &mut self.camera);
+        } else {
+            move_camera(ui, &response, &mut self.camera, rect.height());
         }
 
         picture.camera = self.camera;
@@ -955,20 +1021,7 @@ impl App {
         let before = self.view.texture().map(|texture| texture.size());
         self.view.draw(&self.graphics.device, &self.graphics.queue, &picture);
 
-        let Some(texture) = self.view.texture() else { return };
-
-        if self.texture.is_none() || before != Some(texture.size()) {
-            let part = texture.create_view(&Default::default());
-            let filter = crabslicer_view::wgpu::FilterMode::Linear;
-            let mut renderer = self.graphics.renderer.write();
-
-            match self.texture {
-                Some(id) => {
-                    renderer.update_egui_texture_from_wgpu_texture(&self.graphics.device, &part, filter, id);
-                }
-                None => self.texture = Some(renderer.register_native_texture(&self.graphics.device, &part, filter)),
-            }
-        }
+        to_texture(&self.graphics, &self.view, before, &mut self.texture);
 
         if let Some(texture) = self.texture {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -1262,10 +1315,21 @@ impl App {
                     ui.painter().rect_filled(rect, 6.0, look.hover);
                 }
 
-                theme::draw_icon(ui, icon, rect.center() - vec2(0.0, 12.0), 25.0, look.ink);
-                let place = rect.center() + vec2(0.0, 18.0);
+                // Makes room for how far a print is.
+                #[cfg(not(target_arch = "wasm32"))]
+                let lift = if mode == Mode::Printer && self.printers.progress().is_some() { 6.0 } else { 0.0 };
+                #[cfg(target_arch = "wasm32")]
+                let lift = 0.0;
+
+                theme::draw_icon(ui, icon, rect.center() - vec2(0.0, 12.0 + lift), 25.0, look.ink);
+                let place = rect.center() + vec2(0.0, 18.0 - lift);
                 ui.painter().text(place, Align2::CENTER_CENTER, name, FontId::proportional(15.0), look.ink);
                 theme::focus_ring(ui, look, &response);
+
+                #[cfg(not(target_arch = "wasm32"))]
+                if mode == Mode::Printer {
+                    self.show_progress(ui, look, rect, &response);
+                }
 
                 if response.clicked() {
                     if mode != Mode::Preview || self.finished.is_some() {
@@ -1435,8 +1499,8 @@ impl App {
                         self.printers.add(ui.ctx(), &self.brand, &self.choice.printer);
                     }
 
-                    if theme::tool(ui, look, TEST, "Test", false, is_chosen).clicked() {
-                        self.printers.test(ui.ctx());
+                    if theme::tool(ui, look, RECONNECT, "Reconnect", false, is_chosen).clicked() {
+                        self.printers.reconnect();
                     }
 
                     if theme::tool(ui, look, CHANGE, "Change", false, is_chosen).clicked() {
@@ -1451,9 +1515,37 @@ impl App {
         });
     }
 
+    /// On the tab of the printers, to see from the others.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_progress(&self, ui: &Ui, look: &Look, rect: Rect, tab: &egui::Response) {
+        let font = TextStyle::Small.resolve(ui.style());
+
+        if let Some(progress) = self.printers.progress() {
+            let place = rect.center_bottom() - vec2(0.0, 5.0);
+            ui.painter().text(place, Align2::CENTER_BOTTOM, progress, font, look.dim);
+        }
+
+        if self.printers.needs_help() {
+            ui.painter().circle_filled(rect.center() + vec2(18.0, -22.0), 4.5, look.error);
+        }
+
+        let summary = self.printers.summary(look);
+
+        if !summary.is_empty() {
+            tab.clone().on_hover_text(summary);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn show_printers(&mut self, ui: &mut Ui, look: &Look, side: Rect, free: Rect, frame: &mut eframe::Frame) {
-        self.printers.show(ui, look, [side, free], &self.brands, [&self.brand, &self.choice.printer]);
+        self.printers.show(
+            ui,
+            look,
+            [side, free],
+            Some(&self.graphics),
+            &self.brands,
+            [&self.brand, &self.choice.printer],
+        );
 
         // At once, as the keychain already has the key.
         if let (Some(printers), Some(storage)) = (self.printers.take_changed(), frame.storage_mut()) {
@@ -2017,26 +2109,13 @@ impl App {
     }
 
     fn show_cameras(&mut self, ui: &mut Ui, look: &Look, free: Rect) {
-        use std::f32::consts::FRAC_PI_2;
-        let size = vec2(244.0, 38.0);
         // Beside the legend and the move, which may reach as far down.
         let most = free.right() - if self.mode == Mode::Preview { LEGEND + GAP } else { 0.0 };
-        let middle = free.center().x.min(most - size.x / 2.0);
-        let rect = Rect::from_center_size(pos2(middle, free.bottom() - size.y / 2.0), size);
+        let middle = free.center().x.min(most - SIDES.x / 2.0);
 
-        theme::panel(ui, look, "cameras", rect, vec2(5.0, 5.0), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-
-                for (name, turn, tilt) in
-                    [("Home", 0.72, 0.56), ("Top", 0.0, FRAC_PI_2), ("Front", 0.0, 0.0), ("Right", FRAC_PI_2, 0.0)]
-                {
-                    if ui.add_sized([57.0, 28.0], egui::Button::new(name).frame_when_inactive(false)).clicked() {
-                        self.look_from(turn, tilt);
-                    }
-                }
-            });
-        });
+        if let Some([turn, tilt]) = show_sides(ui, look, pos2(middle, free.bottom())) {
+            self.look_from(turn, tilt);
+        }
     }
 
     fn show_footer(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
@@ -2320,6 +2399,8 @@ impl eframe::App for App {
         let context = ui.ctx().clone();
         let look = Look::of(context.theme());
         self.receive(&context);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.printers.follow(&context);
         self.use_playback_keys(&context);
         self.play(&context);
 

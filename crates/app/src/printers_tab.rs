@@ -5,16 +5,21 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use crabprint::Info;
 use eframe::egui::{
     self, Align, Align2, ComboBox, Key as Press, Layout, Rect, RichText, ScrollArea, Sense, TextEdit, TextStyle, Ui,
     pos2, vec2,
 };
+use eframe::egui_wgpu::RenderState;
 
 use crate::app::{OpenList, show_list};
 use crate::choice::Profiles;
 use crate::files::{self, Arrived};
+use crate::follow::{EVERY, Followed};
+use crate::live;
+use crate::print_view::PrintView;
 use crate::printers::{Job, Key, Keychain, Keys, Kind, Machine, Way, from_text, keep, new_id, to_text};
 use crate::theme::{self, Look};
 
@@ -22,9 +27,16 @@ use crate::theme::{self, Look};
 const NAMES: f32 = 56.0;
 const EDITOR: f32 = 400.0;
 
+/// Between the boxes.
+const GAP: f32 = 8.0;
+
+/// How high the boxes are that say how the print goes, and how the printer is reached.
+const PRINT: f32 = 176.0;
+const CONNECTION: f32 = 204.0;
+
 type Answer = Result<Info, String>;
 
-/// A test of the connection.
+/// A test of a connection that is not kept yet.
 enum Check {
     Running(Job<Answer>),
     Done(Answer),
@@ -181,12 +193,17 @@ enum Wish {
 pub struct Printers {
     machines: Vec<Machine>,
 
-    /// The id of the one that is shown.
+    /// The id of the one that is shown. None shows all of them, if there are more.
     chosen: Option<String>,
     keys: Arc<dyn Keys>,
 
-    /// The last test of each, by its id.
-    checks: HashMap<String, Check>,
+    /// What each is doing, by its id.
+    followed: HashMap<String, Followed>,
+
+    print_view: PrintView,
+
+    /// How often each is looked at.
+    every: Duration,
     editor: Option<Editor>,
 
     /// The id of the one that may be removed, once that is confirmed.
@@ -207,13 +224,13 @@ impl Printers {
     }
 
     fn with_keys(kept: &str, keys: Arc<dyn Keys>) -> Self {
-        let machines = from_text(kept);
-
         Self {
-            chosen: machines.first().map(|machine| machine.id.clone()),
-            machines,
+            chosen: None,
+            machines: from_text(kept),
             keys,
-            checks: HashMap::new(),
+            followed: HashMap::new(),
+            print_view: PrintView::default(),
+            every: EVERY,
             editor: None,
             removes: None,
             removing: Vec::new(),
@@ -228,7 +245,10 @@ impl Printers {
     }
 
     fn machine(&self) -> Option<&Machine> {
-        self.machines.iter().find(|machine| Some(&machine.id) == self.chosen.as_ref())
+        match &self.machines[..] {
+            [only] => Some(only),
+            machines => machines.iter().find(|machine| Some(&machine.id) == self.chosen.as_ref()),
+        }
     }
 
     pub fn has_chosen(&self) -> bool {
@@ -248,14 +268,50 @@ impl Printers {
         }
     }
 
-    pub fn test(&mut self, context: &egui::Context) {
-        if let Some(machine) = self.machine().cloned() {
-            self.checks.insert(machine.id.clone(), Check::start(context, &self.keys, Way::to(&machine)));
+    /// Starts to follow the chosen one anew, which also reads its key again.
+    pub fn reconnect(&mut self) {
+        if let Some(id) = self.machine().map(|machine| machine.id.clone()) {
+            self.followed.remove(&id);
         }
     }
 
     pub fn ask_to_remove(&mut self) {
-        self.removes = self.chosen.clone();
+        self.removes = self.machine().map(|machine| machine.id.clone());
+    }
+
+    /// Goes on following all printers, also while another tab is shown.
+    pub fn follow(&mut self, context: &egui::Context) {
+        self.receive();
+
+        for machine in &self.machines {
+            let start = || Followed::start(context, &self.keys, Way::to(machine), self.every);
+
+            self.followed.entry(machine.id.clone()).or_insert_with(start).receive();
+        }
+    }
+
+    /// How far the print is, or how many there are, also those that are paused. None when nothing prints.
+    pub fn progress(&self) -> Option<String> {
+        let mut busy = self.followed.values().filter_map(Followed::percent);
+
+        match (busy.next(), busy.count()) {
+            (None, _) => None,
+            (Some(percent), 0) => Some(format!("{percent} %")),
+            (Some(_), more) => Some(format!("{} prints", more + 1)),
+        }
+    }
+
+    /// Whether somebody should go and look at a printer.
+    pub fn needs_help(&self) -> bool {
+        self.followed.values().any(Followed::needs_help)
+    }
+
+    /// A line for each printer.
+    pub fn summary(&self, look: &Look) -> String {
+        let line =
+            |machine: &Machine| format!("{}: {}", machine.name, live::summary(look, self.followed.get(&machine.id)).1);
+
+        self.machines.iter().map(line).collect::<Vec<_>>().join("\n")
     }
 
     fn remove(&mut self, context: &egui::Context, id: &str) {
@@ -268,16 +324,14 @@ impl Printers {
             }));
         }
 
-        self.checks.remove(id);
-        self.chosen = self.machines.get(index).or(self.machines.last()).map(|machine| machine.id.clone());
+        self.followed.remove(id);
+        self.chosen = None;
         self.error = None;
         self.is_changed = true;
     }
 
     /// Takes what has come since the last picture.
-    fn receive(&mut self, context: &egui::Context) {
-        self.checks.values_mut().for_each(Check::receive);
-
+    fn receive(&mut self) {
         self.removing.retain(|job| match job.result() {
             Some(Err(error)) => {
                 self.error = Some(error);
@@ -293,7 +347,7 @@ impl Printers {
         }
 
         match editor.saving.as_ref().and_then(|(_, job)| job.result()) {
-            Some(Ok(())) => self.take_saved(context),
+            Some(Ok(())) => self.take_saved(),
             Some(Err(error)) => {
                 editor.saving = None;
                 editor.error = Some(error);
@@ -302,18 +356,11 @@ impl Printers {
         }
     }
 
-    fn take_saved(&mut self, context: &egui::Context) {
-        let Some(mut editor) = self.editor.take() else { return };
-        let is_tested = editor.answer().is_some();
-        let Some((machine, _)) = editor.saving.take() else { return };
+    fn take_saved(&mut self) {
+        let Some((machine, _)) = self.editor.take().and_then(|editor| editor.saving) else { return };
 
-        // It need not be tested twice.
-        let check = match editor.check.take() {
-            Some((_, check)) if is_tested => check,
-            _ => Check::start(context, &self.keys, Way::to(&machine)),
-        };
-
-        self.checks.insert(machine.id.clone(), check);
+        // It may have another address or key now.
+        self.followed.remove(&machine.id);
         self.chosen = Some(machine.id.clone());
         self.is_changed = true;
 
@@ -329,18 +376,25 @@ impl Printers {
         ui: &mut Ui,
         look: &Look,
         [side, free]: [Rect; 2],
+        graphics: Option<&RenderState>,
         brands: &[(String, String)],
         usual: [&str; 2],
     ) {
         let context = ui.ctx().clone();
-        self.receive(&context);
-
         theme::panel(ui, look, "printers", side, vec2(12.0, 12.0), |ui| self.show_machines(ui, look));
 
         if let Some(machine) = self.machine().cloned() {
-            let size = vec2(free.width().min(560.0), free.height().min(330.0));
-            let rect = Rect::from_min_size(free.min, size);
-            theme::panel(ui, look, "printer", rect, vec2(18.0, 14.0), |ui| self.show_machine(ui, look, &machine));
+            self.show_machine(ui, look, free, graphics, &machine);
+        } else if !self.machines.is_empty() {
+            let printers = self.machines.iter().map(|machine| (machine, self.followed.get(&machine.id)));
+
+            let clicked = ui
+                .scope_builder(egui::UiBuilder::new().id_salt("overview").max_rect(free), |ui| {
+                    ScrollArea::vertical().show(ui, |ui| live::show_overview(ui, look, printers)).inner
+                })
+                .inner;
+
+            self.chosen = clicked.or(self.chosen.take());
         } else {
             let size = vec2(420.0, 160.0);
             let rect = Align2::CENTER_CENTER.align_size_within_rect(size, free);
@@ -383,61 +437,56 @@ impl Printers {
             ui.add_space(4.0);
         }
 
+        let chosen = self.machine().map(|machine| machine.id.clone());
+        let mut clicked = None;
+
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.machines.len() > 1 && show_entry(ui, look, chosen.is_none(), "All printers", None) {
+                clicked = Some(None);
+            }
+
             for machine in &self.machines {
-                let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
-                let is_chosen = self.chosen.as_ref() == Some(&machine.id);
-                let (color, state) = state(look, self.checks.get(&machine.id));
-                let name = format!("{}, {state}", machine.name);
+                let state = live::summary(look, self.followed.get(&machine.id));
 
-                row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_chosen, &name));
-
-                if is_chosen {
-                    ui.painter().rect_filled(rect, 6.0, look.chosen);
-                } else if row.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, look.hover);
-                }
-
-                ui.painter().circle_filled(rect.left_center() + vec2(15.0, 0.0), 4.5, color);
-
-                let text = |style: TextStyle| style.resolve(ui.style());
-                let clipped = ui.painter().with_clip_rect(rect.shrink2(vec2(8.0, 0.0)));
-                let left = rect.left() + 30.0;
-                let (upper, lower) = (pos2(left, rect.top() + 8.0), pos2(left, rect.bottom() - 7.0));
-                clipped.text(upper, Align2::LEFT_TOP, &machine.name, text(TextStyle::Body), look.ink);
-                clipped.text(lower, Align2::LEFT_BOTTOM, state, text(TextStyle::Small), look.dim);
-                theme::focus_ring(ui, look, &row);
-
-                if row.clicked() {
-                    self.chosen = Some(machine.id.clone());
+                if show_entry(ui, look, chosen.as_ref() == Some(&machine.id), &machine.name, Some(state)) {
+                    clicked = Some(Some(machine.id.clone()));
                 }
             }
         });
+
+        if let Some(clicked) = clicked {
+            self.chosen = clicked;
+        }
     }
 
-    fn show_machine(&self, ui: &mut Ui, look: &Look, machine: &Machine) {
-        ui.add(egui::Label::new(RichText::new(&machine.name).heading().size(19.0)).truncate());
-        ui.add_space(8.0);
+    fn show_machine(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        free: Rect,
+        graphics: Option<&RenderState>,
+        machine: &Machine,
+    ) {
+        let followed = self.followed.get(&machine.id);
+        let margin = vec2(18.0, 14.0);
+        let width = (free.width() * 0.32).clamp(270.0, 420.0);
+        let (left, right) = free.split_left_right_at_x(free.right() - width - GAP);
+        let right = right.with_min_x(right.left() + GAP);
+        let (upper, lower) = left.split_top_bottom_at_y(left.bottom() - PRINT - GAP);
+        let (warm, connection) = right.split_top_bottom_at_y(right.bottom() - CONNECTION - GAP);
 
-        let key = if machine.has_key { "In the system's keychain" } else { "None" };
-        let profile = if machine.profile.is_empty() { "None" } else { &machine.profile };
+        self.print_view.show(ui, look, upper, graphics, machine, followed);
 
-        for (name, value) in
-            [("Type", machine.kind.name()), ("Address", &machine.address), ("Key", key), ("Profile", profile)]
-        {
-            row(ui, look, name, |ui| ui.add(egui::Label::new(value).truncate()));
-        }
+        theme::panel(ui, look, "print", lower.with_min_y(lower.top() + GAP), margin, |ui| {
+            ui.add(egui::Label::new(RichText::new(&machine.name).heading().size(19.0)).truncate());
+            ui.add_space(4.0);
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| live::show_status(ui, look, followed));
+        });
 
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
+        theme::panel(ui, look, "temperatures", warm, margin, |ui| live::show_temperatures(ui, look, followed));
 
-        match self.checks.get(&machine.id) {
-            Some(check) => show_check(ui, look, check),
-            None => {
-                ui.label(RichText::new("Not tested since CrabSlicer was started.").color(look.dim));
-            }
-        }
+        let connection = connection.with_min_y(connection.top() + GAP);
+        theme::panel(ui, look, "connection", connection, margin, |ui| show_connection(ui, look, machine));
     }
 
     fn show_editor(&mut self, context: &egui::Context, look: &Look, brands: &[(String, String)]) {
@@ -531,6 +580,58 @@ impl Printers {
         if removes.is_some() || modal.should_close() {
             self.removes = None;
         }
+    }
+}
+
+/// A line of the list, with its state if it has one. Gives whether it was clicked.
+fn show_entry(ui: &mut Ui, look: &Look, is_chosen: bool, name: &str, state: Option<(egui::Color32, String)>) -> bool {
+    let height = if state.is_some() { 50.0 } else { 34.0 };
+    let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let text = state.as_ref().map_or_else(|| name.to_owned(), |(_, state)| format!("{name}, {state}"));
+
+    row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_chosen, &text));
+
+    if is_chosen {
+        ui.painter().rect_filled(rect, 6.0, look.chosen);
+    } else if row.hovered() {
+        ui.painter().rect_filled(rect, 6.0, look.hover);
+    }
+
+    let font = |style: TextStyle| style.resolve(ui.style());
+    let clipped = ui.painter().with_clip_rect(rect.shrink2(vec2(8.0, 0.0)).intersect(ui.clip_rect()));
+    let left = rect.left() + 30.0;
+
+    match state {
+        Some((color, state)) => {
+            clipped.circle_filled(rect.left_center() + vec2(15.0, 0.0), 4.5, color);
+            clipped.text(pos2(left, rect.top() + 8.0), Align2::LEFT_TOP, name, font(TextStyle::Body), look.ink);
+            let lower = pos2(left, rect.bottom() - 7.0);
+            clipped.text(lower, Align2::LEFT_BOTTOM, state, font(TextStyle::Small), look.dim);
+        }
+        None => {
+            let middle = pos2(rect.left() + 10.0, rect.center().y);
+            clipped.text(middle, Align2::LEFT_CENTER, name, font(TextStyle::Body), look.ink);
+        }
+    }
+
+    theme::focus_ring(ui, look, &row);
+
+    row.clicked()
+}
+
+fn show_connection(ui: &mut Ui, look: &Look, machine: &Machine) {
+    let key = if machine.has_key { "In the system's keychain" } else { "None" };
+    let profile = if machine.profile.is_empty() { "None" } else { &machine.profile };
+
+    for (name, value) in
+        [("Type", machine.kind.name()), ("Address", &machine.address), ("Key", key), ("Profile", profile)]
+    {
+        row(ui, look, name, |ui| ui.add(egui::Label::new(value).truncate()));
+    }
+
+    if let Some(page) = machine.page() {
+        ui.add_space(4.0);
+        ui.hyperlink_to("Open the printer's own page", page);
     }
 }
 
@@ -643,37 +744,29 @@ fn show_check(ui: &mut Ui, look: &Look, check: &Check) {
     }
 }
 
-fn state(look: &Look, check: Option<&Check>) -> (egui::Color32, &'static str) {
-    match check {
-        None => (look.dim, "Not tested"),
-        Some(Check::Running(_)) => (look.accent, "Testing"),
-        Some(Check::Done(Ok(info))) if info.ready => (theme::good(look), "Ready"),
-        Some(Check::Done(Ok(_))) => (look.error, "Not ready"),
-        Some(Check::Done(Err(_))) => (look.error, "No connection"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use eframe::egui::{Theme, accesskit::Role};
     use egui_kittest::{Harness, kittest::Queryable};
 
     use super::*;
-    use crate::printers::tests::{Pocket, machine, moonraker};
+    use crate::printers::tests::{Pocket, Stand, machine, moonraker, stand};
 
     type Window = Harness<'static, Printers>;
 
     fn window(kept: &[Machine], keys: Arc<Pocket>) -> Window {
-        let printers = Printers::with_keys(&to_text(kept), keys);
+        let mut printers = Printers::with_keys(&to_text(kept), keys);
+        printers.every = Duration::from_millis(20);
         let brands = [(Profiles::GENERIC.to_owned(), Profiles::GENERIC.to_owned())];
 
         let show = move |ui: &mut Ui, printers: &mut Printers| {
             let whole = ui.max_rect();
             let (side, free) = whole.split_left_right_at_x(whole.left() + 320.0);
 
-            printers.show(ui, Look::of(Theme::Dark), [side, free], &brands, [Profiles::GENERIC, ""]);
+            printers.follow(ui.ctx());
+            printers.show(ui, Look::of(Theme::Dark), [side, free], None, &brands, [Profiles::GENERIC, ""]);
         };
 
         let mut window = Harness::builder().with_size([1200.0, 800.0]).build_ui_state(show, printers);
@@ -789,8 +882,10 @@ mod tests {
         keys.set("printer-1", "s3cret").unwrap();
         keys.set("printer-2", "other").unwrap();
 
-        let second = Machine { id: "printer-2".into(), name: "Second".into(), ..machine() };
-        let mut window = window(&[machine(), second], keys.clone());
+        let first = Machine { address: "127.0.0.1:9".into(), ..machine() };
+        let second = Machine { id: "printer-2".into(), name: "Second".into(), ..first.clone() };
+        let mut window = window(&[first, second], keys.clone());
+        window.state_mut().chosen = Some("printer-1".into());
         window.state_mut().ask_to_remove();
         window.step();
         window.step();
@@ -809,12 +904,13 @@ mod tests {
 
         assert!(keys.get("printer-1").is_err() && keys.get("printer-2").is_ok());
         assert_eq!(from_text(&window.state_mut().take_changed().unwrap())[0].name, "Second");
-        assert!(window.state().has_chosen(), "the next one is shown");
+        assert!(window.state().has_chosen(), "the only one is shown");
     }
 
     #[test]
     fn says_when_a_key_stays_behind() {
-        let mut window = window(&[machine()], Arc::new(Pocket { is_locked: true, ..Pocket::default() }));
+        let old = Machine { address: "127.0.0.1:9".into(), ..machine() };
+        let mut window = window(&[old], Arc::new(Pocket { is_locked: true, ..Pocket::default() }));
         window.state_mut().ask_to_remove();
         window.step();
         window.step();
@@ -822,5 +918,42 @@ mod tests {
         wait_for(&mut window, "is still kept");
 
         assert!(window.state().machines.is_empty());
+    }
+
+    #[test]
+    fn shows_all_printers_and_then_one() {
+        let (address, shelf) = stand("");
+        *shelf.lock().unwrap() = Stand { state: "printing", progress: 0.42, ..Stand::default() };
+
+        let printing = Machine { kind: Kind::Moonraker, name: "Voron".into(), address, has_key: false, ..machine() };
+        let (address, other) = stand("");
+        let second = Machine { id: "printer-2".into(), name: "Second".into(), address, ..printing.clone() };
+        let mut window = window(&[printing, second], Arc::new(Pocket::default()));
+        wait_for(&mut window, "Show Voron, Printing, 42 %");
+        wait_for(&mut window, "Show Second, Ready");
+
+        assert!(!window.state().has_chosen());
+        assert_eq!(window.state().progress().as_deref(), Some("42 %"));
+        assert!(window.state().summary(Look::of(Theme::Dark)).contains("Voron: Printing, 42 %\nSecond: Ready"));
+
+        window.get_by_label_contains("Show Voron").click();
+        wait_for(&mut window, "About 28 min left");
+        wait_for(&mut window, "22 of 210 °C");
+        wait_for(&mut window, "60 °C, off");
+
+        assert!(window.state().has_chosen() && window.query_by_label_contains("Show Second").is_none());
+
+        *other.lock().unwrap() = Stand { state: "printing", ..Stand::default() };
+        click(&mut window, "All printers");
+        wait_for(&mut window, "Show Second, Printing, 0 %");
+
+        assert_eq!(window.state().progress().as_deref(), Some("2 prints"));
+        assert!(!window.state().needs_help());
+
+        *other.lock().unwrap() = Stand { state: "error", ..Stand::default() };
+        wait_for(&mut window, "Show Second, Failed");
+        wait_for(&mut window, "Move out of range");
+
+        assert!(window.state().needs_help());
     }
 }
