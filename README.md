@@ -72,12 +72,15 @@ printed, `find_fill_areas` finds what to fill solid and what sparsely, and `make
 The settings for each of these steps come from a `Plan`, which `crabslicer-profiles` makes of a printer, a quality and a
 filament from OrcaSlicer's profiles.
 
-## The same result as OrcaSlicer
+## The same result as OrcaSlicer, for what is ported
 
 You don't have to trust a rewrite. OrcaSlicer's own C++ code is built beside the port, both get the same input, and
 their output is compared point by point.
 
-| | Compared | Identical to OrcaSlicer 2.5.5 |
+The numbers below are for what is ported. Supports, brims and [other features](#where-it-stands) are still missing. Where
+a profile asks for one of them, both slicers get the nearest setting that CrabSlicer has.
+
+| What is ported, against OrcaSlicer 2.5.5 | Compared | Identical |
 |---|---|---|
 | **Layers**, from 27 models sliced 264 ways, 96 of them all the way to G-code | 818,400 | 818,400 |
 | **Random polygons**, united, cut, offset, split into surfaces and given walls | 1,999,383 | 1,999,383 |
