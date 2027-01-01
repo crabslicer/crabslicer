@@ -368,10 +368,6 @@ fn slow_down(steps: &mut [Step], least_time: f32, least_speed: f32) -> f32 {
     // A little more, since speeds are rounded later.
     let limit = least_time * 1.001;
 
-    if time > limit {
-        return time;
-    }
-
     let longest =
         steps.iter().fold(0.0, |sum, step| sum + if step.is_adjustable() { step.longest_time } else { step.time });
 
@@ -383,7 +379,9 @@ fn slow_down(steps: &mut [Step], least_time: f32, least_speed: f32) -> f32 {
     });
     let adjustable: Vec<usize> = order.iter().copied().filter(|&index| steps[index].is_adjustable()).collect();
 
-    if longest > limit {
+    if time > limit {
+        // It is slow enough as it is.
+    } else if longest > limit {
         stretch(steps, &adjustable, limit - time, least_speed);
     } else {
         for &index in &adjustable {
@@ -397,6 +395,7 @@ fn slow_down(steps: &mut [Step], least_time: f32, least_speed: f32) -> f32 {
         }
     }
 
+    // In this order even if nothing got slower, as the last digit can depend on it, and the fan on that.
     order.iter().fold(0.0, |sum, &index| sum + steps[index].time)
 }
 
