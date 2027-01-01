@@ -16,18 +16,17 @@ fi
 
 cargo build --release --lib --target wasm32-unknown-unknown -p crabslicer-app
 rm -rf "$OUT"
-mkdir -p "$OUT/samples"
-wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$OUT/engine" \
+mkdir -p "$OUT/app/samples"
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$OUT/app" \
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/crabslicer_app.wasm"
-cp crates/app/web/worker.js "$OUT/engine/"
+cp crates/app/web/worker.js "$OUT/app/"
+cp -R target/profiles "$OUT/app/"
+for model in $(sed -n 's/.*sample!("[^"]*", "\([^"]*\)").*/\1/p' crates/app/src/files.rs); do
+    cp "tests/data/$model" "$OUT/app/samples/"
+done
 
 # A browser may keep files for a while. With a new address for each build, it never mixes those of two.
-ENGINE=engine-$(cat "$OUT"/engine/* | cksum | cut -d ' ' -f 1)
-mv "$OUT/engine" "$OUT/$ENGINE"
-sed "s/ENGINE/$ENGINE/g" crates/app/web/index.html > "$OUT/index.html"
-
+APP=app-$(find "$OUT/app" -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | cksum | cut -d ' ' -f 1)
+mv "$OUT/app" "$OUT/$APP"
+sed "s/FOLDER/$APP/g" crates/app/web/index.html > "$OUT/index.html"
 cp docs/logo-simple.svg "$OUT/icon.svg"
-cp -R target/profiles "$OUT/"
-for model in $(sed -n 's/.*sample!("[^"]*", "\([^"]*\)").*/\1/p' crates/app/src/files.rs); do
-    cp "tests/data/$model" "$OUT/samples/"
-done

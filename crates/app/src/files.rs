@@ -86,13 +86,23 @@ pub fn load_profiles(context: &Context, name: String, sender: Sender<Arrived>) {
     });
 }
 
-/// Gets a file from beside the page.
+#[cfg(target_arch = "wasm32")]
+static FOLDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Where the profiles and the samples are.
+#[cfg(target_arch = "wasm32")]
+pub fn set_folder(address: String) {
+    let _ = FOLDER.set(address);
+}
+
+/// Gets a file from the app's folder.
 #[cfg(target_arch = "wasm32")]
 fn fetch(context: &Context, address: String, done: impl FnOnce(Result<Vec<u8>, String>) + 'static) {
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;
 
     let context = context.clone();
+    let address = format!("{}{address}", FOLDER.get().map_or("", |folder| folder));
 
     wasm_bindgen_futures::spawn_local(async move {
         let bytes = async {

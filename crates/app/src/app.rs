@@ -367,7 +367,11 @@ impl App {
 
         if self.slices_soon && self.model.is_some() && self.arriving.is_none() {
             self.slices_soon = false;
-            self.slice(context);
+
+            // Slicing would hide what went wrong.
+            if self.error.is_none() {
+                self.slice(context);
+            }
         }
 
         let Some(result) = self.running.as_ref().and_then(|running| running.task.result()) else { return };

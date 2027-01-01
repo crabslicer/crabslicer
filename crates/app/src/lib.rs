@@ -32,11 +32,12 @@ pub fn run(file: Option<&std::path::Path>) -> eframe::Result {
     eframe::run_native("CrabSlicer", options, Box::new(|context| Ok(Box::new(app::App::new(context, file)?))))
 }
 
-/// Fills the canvas with the app. `worker` is the address of worker.js.
+/// Fills the canvas with the app. `folder` is the address of the folder with the app's other files.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn start(canvas: web_sys::HtmlCanvasElement, worker: String) -> Result<(), wasm_bindgen::JsValue> {
-    task::set_worker(worker);
+pub async fn start(canvas: web_sys::HtmlCanvasElement, folder: String) -> Result<(), wasm_bindgen::JsValue> {
+    task::set_worker(format!("{folder}worker.js"));
+    files::set_folder(folder);
     let options = eframe::WebOptions::default();
     eframe::WebRunner::new()
         .start(canvas, options, Box::new(|context| Ok(Box::new(app::App::new(context, None)?))))

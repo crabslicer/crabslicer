@@ -24,9 +24,9 @@
       const status = document.getElementById('status');
 
       try {
-        const { default: init, start } = await import('./ENGINE/crabslicer_app.js');
+        const { default: init, start } = await import('./FOLDER/crabslicer_app.js');
         await init();
-        await start(document.getElementById('app'), new URL('./ENGINE/worker.js', document.baseURI).href);
+        await start(document.getElementById('app'), new URL('./FOLDER/', document.baseURI).href);
         status.remove();
       } catch (error) {
         console.error(error);
