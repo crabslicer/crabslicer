@@ -2,6 +2,8 @@
 
 //! Slicing beside the interface, which keeps responding: on a thread of its own, or in a worker of its own in a browser.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use crabslicer_profiles::{LocalTime, Plan};
@@ -12,8 +14,10 @@ use crate::job::{Object, Sliced, slice};
 /// Stops when it is dropped.
 pub struct Task {
     result: Receiver<Result<Sliced, String>>,
+    /// In percent.
+    done: Arc<AtomicU8>,
     #[cfg(not(target_arch = "wasm32"))]
-    is_cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    is_cancelled: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(target_arch = "wasm32")]
     worker: web::Worker,
 }
@@ -23,30 +27,38 @@ impl Task {
     pub fn result(&self) -> Option<Result<Sliced, String>> {
         self.result.try_recv().ok()
     }
+
+    /// About how much is done, in percent.
+    pub fn done(&self) -> u8 {
+        self.done.load(Ordering::Relaxed)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Task {
     pub fn start(context: &Context, objects: Vec<Object>, plan: &Plan) -> Self {
-        use std::sync::atomic::Ordering;
-
         let (sender, result) = channel();
-        let is_cancelled = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
-        let (cancelled, context, plan) = (is_cancelled.clone(), context.clone(), plan.clone());
+        let is_cancelled = Arc::<std::sync::atomic::AtomicBool>::default();
+        let done = Arc::<AtomicU8>::default();
+        let (cancelled, percent, context, plan) = (is_cancelled.clone(), done.clone(), context.clone(), plan.clone());
 
         std::thread::spawn(move || {
-            let _ = sender.send(slice(&objects, &plan, now(), &|| cancelled.load(Ordering::Relaxed)));
+            let watch = |done| {
+                percent.fetch_max(to_percent(done), Ordering::Relaxed);
+                cancelled.load(Ordering::Relaxed)
+            };
+            let _ = sender.send(slice(&objects, &plan, now(), &watch));
             context.request_repaint();
         });
 
-        Self { result, is_cancelled }
+        Self { result, done, is_cancelled }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Task {
     fn drop(&mut self) {
-        self.is_cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.is_cancelled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -55,12 +67,13 @@ impl Task {
     pub fn start(context: &Context, objects: Vec<Object>, plan: &Plan) -> Self {
         let (sender, result) = channel();
         let context = context.clone();
-        let worker = web::Worker::start(&objects, plan, move |answer| {
+        let done = Arc::<AtomicU8>::default();
+        let worker = web::Worker::start(&objects, plan, done.clone(), move |answer| {
             let _ = sender.send(answer);
             context.request_repaint();
         });
 
-        Self { result, worker }
+        Self { result, done, worker }
     }
 }
 
@@ -69,6 +82,10 @@ impl Drop for Task {
     fn drop(&mut self) {
         self.worker.stop();
     }
+}
+
+fn to_percent(done: f32) -> u8 {
+    (done * 100.0) as u8
 }
 
 fn now() -> LocalTime {
@@ -116,7 +133,12 @@ mod web {
     }
 
     impl Worker {
-        pub fn start(objects: &[Object], plan: &Plan, answer: impl Fn(Result<Sliced, String>) + 'static) -> Self {
+        pub fn start(
+            objects: &[Object],
+            plan: &Plan,
+            done: Arc<AtomicU8>,
+            answer: impl Fn(Result<Sliced, String>) + 'static,
+        ) -> Self {
             let options = WorkerOptions::new();
             options.set_type(WorkerType::Module);
 
@@ -129,7 +151,10 @@ mod web {
             let answer = Rc::new(answer);
             let failed = answer.clone();
             let middle = middle_of_bed(plan);
-            let on_message = Closure::new(move |event: MessageEvent| answer(read(&event.data(), middle)));
+            let on_message = Closure::new(move |event: MessageEvent| match event.data().as_f64() {
+                Some(percent) => done.store(percent as u8, Ordering::Relaxed),
+                None => answer(read(&event.data(), middle)),
+            });
             let on_error = Closure::new(move |_: Event| {
                 failed(Err("the engine did not start, or ran out of memory".into()));
             });
@@ -184,15 +209,26 @@ mod web {
         Object { model, places: floats(4).as_chunks().0.to_vec() }
     }
 
-    /// Runs in the worker. Gives what went wrong in words, or what `read` takes.
+    /// Runs in the worker. Sends how many percent are done. Gives what went wrong in words, or what `read` takes.
     #[wasm_bindgen]
     pub fn slice_in_worker(objects: Array, settings: Vec<String>) -> JsValue {
         let objects: Vec<Object> = objects.iter().map(|parts| from_parts(parts.unchecked_ref())).collect();
 
-        // Stopping the worker is how it is cancelled.
+        let told = AtomicU8::new(0);
+        let watch = |done| {
+            let percent = to_percent(done);
+
+            if percent > told.fetch_max(percent, Ordering::Relaxed) {
+                let page: web_sys::DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
+                let _ = page.post_message(&percent.into());
+            }
+
+            // Stopping the worker is how it is cancelled.
+            false
+        };
         let sliced = Plan::from_settings(Settings::from_texts(&settings))
             .map_err(crate::choice::in_words)
-            .and_then(|plan| slice(&objects, &plan, now(), &|| false));
+            .and_then(|plan| slice(&objects, &plan, now(), &watch));
 
         match sliced {
             Ok(sliced) => Array::<JsValue>::of(&[

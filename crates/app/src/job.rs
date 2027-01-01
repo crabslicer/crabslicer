@@ -3,6 +3,7 @@
 //! From a file to G-code, with nothing of the interface.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crabslicer_gcode::{Solid, make_gcode};
 use crabslicer_geometry::{Point, Region, Scale};
@@ -108,6 +109,35 @@ impl Object {
     }
 }
 
+/// Is told how much is done, from 0 to 1, from any thread and not always in order. Slicing stops when it gives true.
+pub type Watch<'a> = &'a (dyn Fn(f32) -> bool + Sync);
+
+/// A part of the work that is watched.
+#[derive(Clone, Copy)]
+struct Share<'a> {
+    watch: Watch<'a>,
+    /// What is done when it begins and when it ends.
+    from: f32,
+    to: f32,
+}
+
+impl<'a> Share<'a> {
+    fn part(self, from: f32, to: f32) -> Self {
+        let at = |part: f32| self.from + (self.to - self.from) * part;
+        Self { watch: self.watch, from: at(from), to: at(to) }
+    }
+
+    /// Each step asks a number of times whether to stop, which shows how far it is. `times` is how many are usual.
+    fn steps(self, times: usize) -> impl Fn() -> bool + Sync + 'a {
+        let asked = AtomicUsize::new(0);
+
+        move || {
+            let done = asked.fetch_add(1, Ordering::Relaxed) as f32 / times.max(1) as f32;
+            (self.watch)(self.part(0.0, done.min(1.0)).to)
+        }
+    }
+}
+
 /// An object with its lines.
 struct Made {
     layers: Vec<Vec<Region>>,
@@ -118,7 +148,7 @@ struct Made {
 }
 
 impl Made {
-    fn new(object: &Object, plan: &Plan, is_cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Self, String> {
+    fn new(object: &Object, plan: &Plan, share: Share) -> Result<Self, String> {
         let Object { model, places } = object;
         let height = f64::from(model.size[2]);
 
@@ -127,17 +157,21 @@ impl Made {
         }
 
         let heights: Vec<f32> = plan.layer_middles(height).collect();
-        let layers = slice_regions(&model.mesh, &heights, &plan.regions_of(Transform::IDENTITY), is_cancelled);
+        // How long a step takes, and how often it asks in each layer, as measured on models that take long.
+        let step = |from, to, times: usize| share.part(from, to).steps(times * heights.len());
+        let regions = plan.regions_of(Transform::IDENTITY);
+        let layers = slice_regions(&model.mesh, &heights, &regions, &step(0.0, 0.05, 2));
         let layers = layers.map_err(words)?;
-        let surfaces = find_surfaces(&layers, &plan.surfaces, is_cancelled).map_err(words)?;
-        let walls = make_walls(&layers, &plan.walls, is_cancelled).map_err(words)?;
+        let surfaces = find_surfaces(&layers, &plan.surfaces, &step(0.05, 0.1, 1)).map_err(words)?;
+        let walls = make_walls(&layers, &plan.walls, &step(0.1, 0.2, 4)).map_err(words)?;
 
         if walls.iter().all(|layer| layer.islands.iter().all(Vec::is_empty)) {
             return Err(format!("all of {} is thinner than a line", model.name));
         }
 
-        let areas = find_fill_areas(&layers, &surfaces, &walls, &plan.infill, is_cancelled).map_err(words)?;
-        let infill = make_infill(&areas, &plan.infill, is_cancelled).map_err(words)?;
+        let is_cancelled = step(0.2, 0.75, 5);
+        let areas = find_fill_areas(&layers, &surfaces, &walls, &plan.infill, &is_cancelled).map_err(words)?;
+        let infill = make_infill(&areas, &plan.infill, &step(0.75, 1.0, 1)).map_err(words)?;
         let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
         let copies = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
 
@@ -184,15 +218,12 @@ fn words(error: impl std::fmt::Display) -> String {
 }
 
 /// Everything the printer needs to print the objects where they are on the bed, and the lines to show. `time` is now.
-pub fn slice(
-    objects: &[Object],
-    plan: &Plan,
-    time: LocalTime,
-    is_cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<Sliced, String> {
+pub fn slice(objects: &[Object], plan: &Plan, time: LocalTime, watch: Watch) -> Result<Sliced, String> {
     let name = objects.first().map_or("", |object| &object.model.name);
-    let made: Vec<Made> =
-        objects.iter().map(|object| Made::new(object, plan, is_cancelled)).collect::<Result<_, _>>()?;
+    let all = Share { watch, from: 0.0, to: 1.0 };
+    let each = |index: usize| index as f32 / objects.len() as f32;
+    let make = |(index, object)| Made::new(object, plan, all.part(0.0, 0.8).part(each(index), each(index + 1)));
+    let made: Vec<Made> = objects.iter().enumerate().map(make).collect::<Result<_, _>>()?;
     let solids: Vec<Solid> = made.iter().map(Made::solid).collect();
 
     let facts = plan.facts(name, time, &solids).map_err(in_words)?;
@@ -202,7 +233,8 @@ pub fn slice(
         .iter()
         .map(|made| crabslicer_gcode::Object { solid: made.solid(), walls: &made.walls, infill: &made.infill })
         .collect();
-    let gcode = make_gcode(&printed, &plan.infill, &plan.gcode, &custom, is_cancelled).map_err(words)?;
+    let is_cancelled = all.part(0.8, 0.9).steps(2 * facts.layer_count);
+    let gcode = make_gcode(&printed, &plan.infill, &plan.gcode, &custom, &is_cancelled).map_err(words)?;
     let header = format!("; generated by CrabSlicer {}\n", env!("CARGO_PKG_VERSION"));
     let names = ["printer_settings_id", "print_settings_id", "filament_settings_id"];
     let profiles = format!("; for {}\n", names.map(|key| plan.settings.text(key)).join(", "));
@@ -218,7 +250,9 @@ pub fn slice(
         bottom = top;
     }
 
-    let simulation = simulate(&gcode, &plan.printer(), is_cancelled).map_err(words)?;
+    // It asks after so many lines, and not for each layer.
+    let is_cancelled = all.part(0.9, 1.0).steps(gcode.lines().count() / 4096);
+    let simulation = simulate(&gcode, &plan.printer(), &is_cancelled).map_err(words)?;
     let playback = Playback::new(&simulation, layer_tops.len(), middle_of_bed(plan));
 
     Ok(Sliced { lines, layer_tops, gcode, playback })
@@ -258,7 +292,7 @@ mod tests {
     }
 
     fn slice_alone(model: &Model, plan: &Plan) -> Result<Sliced, String> {
-        slice(&[Object::alone(model.clone())], plan, TIME, &|| false)
+        slice(&[Object::alone(model.clone())], plan, TIME, &|_| false)
     }
 
     #[test]
@@ -408,7 +442,7 @@ mod tests {
     #[test]
     fn a_model_is_printed_where_it_was_moved_to() {
         let plan = example().plan.unwrap();
-        let printed = |at| slice(&[Object { model: cube(), places: vec![at] }], &plan, TIME, &|| false);
+        let printed = |at| slice(&[Object { model: cube(), places: vec![at] }], &plan, TIME, &|_| false);
         let middle = |sliced: &Sliced| {
             let lines = sliced.gcode.lines().skip_while(|line| *line != ";LAYER_CHANGE");
             let words =
@@ -456,12 +490,28 @@ mod tests {
     }
 
     #[test]
+    fn slicing_tells_how_far_it_is() {
+        let told = std::sync::Mutex::new(Vec::new());
+        let watch = |done| {
+            told.lock().unwrap().push(done);
+            false
+        };
+        slice(&plate(&[(20.0, -50.0), (10.0, 50.0)]), &generic(), TIME, &watch).unwrap();
+
+        let mut told = told.into_inner().unwrap();
+        told.sort_by(f32::total_cmp);
+        assert!(told[0] >= 0.0 && told[told.len() - 1] <= 1.0 && told[told.len() - 1] > 0.85);
+        // Without large leaps.
+        assert!(told.windows(2).all(|pair| pair[1] - pair[0] < 0.1), "{told:?}");
+    }
+
+    #[test]
     fn each_model_is_finished_before_the_next_in_a_layer() {
         let objects = plate(&[(20.0, -50.0), (20.0, 0.0), (10.0, 50.0)]);
         // The first two are one object, which is sliced once.
         assert_eq!(objects.iter().map(|object| object.places.len()).collect::<Vec<_>>(), [2, 1]);
 
-        let sliced = slice(&objects, &generic(), TIME, &|| false).unwrap();
+        let sliced = slice(&objects, &generic(), TIME, &|_| false).unwrap();
         let visits = visits(&sliced, &[-50.0, 0.0, 50.0]);
         assert_eq!(visits.len(), 100);
 
@@ -475,7 +525,7 @@ mod tests {
     #[test]
     fn a_model_is_the_same_whatever_else_is_on_the_bed() {
         let filament = |cubes: &[(f32, f32)]| {
-            let sliced = slice(&plate(cubes), &generic(), TIME, &|| false).unwrap();
+            let sliced = slice(&plate(cubes), &generic(), TIME, &|_| false).unwrap();
             // After the first layer, which has the skirt.
             let layers = sliced.gcode.split(";LAYER_CHANGE").skip(2).flat_map(str::lines);
             let moves = layers.filter(|line| line.starts_with("G1 X"));
@@ -498,6 +548,6 @@ mod tests {
 
     #[test]
     fn can_be_stopped() {
-        assert!(slice(&[Object::alone(cube())], &generic(), TIME, &|| true).is_err());
+        assert!(slice(&[Object::alone(cube())], &generic(), TIME, &|_| true).is_err());
     }
 }

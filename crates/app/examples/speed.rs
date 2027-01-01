@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ]);
     let plan = change(&Profiles::generic().choose(&Choice::default())?.plan?, &changes)?;
     let start = Instant::now();
-    let sliced = slice(&[Object::alone(model.clone())], &plan, Default::default(), &|| false)?;
+    let sliced = slice(&[Object::alone(model.clone())], &plan, Default::default(), &|_| false)?;
     let (layers, count) = (sliced.lines.layer_count(), sliced.lines.len());
 
     println!("{:.0?} mm, {layers} layers, {count} lines, {} MB of G-code", model.size, sliced.gcode.len() / 1_000_000);

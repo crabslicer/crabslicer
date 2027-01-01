@@ -1991,21 +1991,30 @@ impl App {
                     return;
                 }
 
-                let (text, color) = match (&self.running, &self.error, self.plate.items().len()) {
-                    (Some(running), ..) => {
-                        let seconds = running.since.elapsed().as_secs();
-                        ui.ctx().request_repaint_after(Duration::from_millis(250));
-                        (if seconds > 0 { format!("Slicing, {seconds} s") } else { "Slicing".into() }, look.ink)
-                    }
-                    (_, Some(error), _) => (error.clone(), look.error),
-                    (_, _, count) if self.plate.outside(self.bed.size).contains(&true) => {
+                if let Some(running) = &self.running {
+                    let (done, seconds) = (running.task.done(), running.since.elapsed().as_secs());
+                    ui.ctx().request_repaint_after(Duration::from_millis(50));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Spinner::new().size(20.0).color(look.accent));
+                        // So that the bar does not move with the number.
+                        let text = egui::Label::new(format!("Slicing, {done} %")).halign(Align::LEFT);
+                        ui.add_sized([96.0, 28.0], text).on_hover_text(format!("{seconds} s"));
+                        let bar = egui::ProgressBar::new(f32::from(done) / 100.0).desired_height(8.0);
+                        ui.add(bar.desired_width(ui.available_width() - 14.0).fill(look.accent));
+                    });
+                    return;
+                }
+
+                let (text, color) = match (&self.error, self.plate.items().len()) {
+                    (Some(error), _) => (error.clone(), look.error),
+                    (_, count) if self.plate.outside(self.bed.size).contains(&true) => {
                         let which = if count == 1 { "the model" } else { "a model" };
                         (format!("Part of {which} is outside the bed"), look.error)
                     }
                     _ if self.plate.overlapping().contains(&true) => ("Some models may overlap".into(), look.error),
-                    (_, _, 0) => ("Nothing on the plate".into(), look.dim),
-                    (_, _, 1) => ("One object on the plate".into(), look.dim),
-                    (_, _, count) => (format!("{count} objects on the plate"), look.dim),
+                    (_, 0) => ("Nothing on the plate".into(), look.dim),
+                    (_, 1) => ("One object on the plate".into(), look.dim),
+                    (_, count) => (format!("{count} objects on the plate"), look.dim),
                 };
 
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
