@@ -79,3 +79,21 @@ the libraries are; only macOS has been tried so far.
 
 The original is built with small changes, so that exact ties, and rounding on ARM, come out the same way every time.
 [porting.md](porting.md) explains those.
+
+## See what a new OrcaSlicer changes
+
+This tells what changed since the version that the port is of, in what is ported: functions, settings, tests and
+profiles. It is the first step of [following a new release](https://github.com/crabslicer/crabslicer/issues/21).
+
+```sh
+./reference/changes.py v2.5.5 > target/changes.md
+./reference/changes.py v2.5.5 --diff make_expolygons
+```
+
+The first writes a report, and the second shows the changes in the functions with that in their name. `--since` compares
+with another version than the usual one. It needs Python 3.9 or newer, and the first time it fetches both versions, about
+150 MB each.
+
+It knows what is ported from the `Ported from OrcaSlicer` lines at the top of the Rust files. So name the file there, and
+the functions if it is only some of them. Comments, spaces and `#include`s do not count as changes. What a function calls
+in files that no line names is not looked at, and neither is the other branch of an `#if`.
