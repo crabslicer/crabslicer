@@ -2,6 +2,8 @@
 
 //! Draws on the computer's own graphics card. Where there is none, as on most build servers, nothing is tested.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use crabslicer_view::glam::{Vec2, Vec3};
 use crabslicer_view::{Camera, LineKind, Lines, Mark, Moment, Palette, Picture, Print, Shown, Standing, Stroke, View};
 
@@ -20,11 +22,18 @@ const PALETTE: Palette = Palette {
     nozzle: [[0.0, 1.0, 1.0]; 2],
 };
 
-fn graphics() -> Option<(wgpu::Device, wgpu::Queue)> {
+/// Windows' own drawing, which build servers have in place of a graphics card, sometimes crashes when two tests draw at the
+/// same time. The app never does, as it has one window.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// The turn comes first, so that it is given back last.
+fn graphics() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
 
-    pollster::block_on(adapter.request_device(&Default::default())).ok()
+    Some((turn, device, queue))
 }
 
 fn standing(at: Vec2) -> Standing {
@@ -70,7 +79,7 @@ fn middle(device: &wgpu::Device, queue: &wgpu::Queue, view: &View) -> [u8; 3] {
 
 #[test]
 fn shows_the_model_or_its_lines() {
-    let Some((device, queue)) = graphics() else {
+    let Some((_turn, device, queue)) = graphics() else {
         eprintln!("no graphics card: nothing was tested");
 
         return;
@@ -137,7 +146,7 @@ fn shows_the_model_or_its_lines() {
 
 #[test]
 fn shows_a_print_up_to_a_moment() {
-    let Some((device, queue)) = graphics() else {
+    let Some((_turn, device, queue)) = graphics() else {
         eprintln!("no graphics card: nothing was tested");
 
         return;
