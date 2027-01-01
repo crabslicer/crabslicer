@@ -22,6 +22,7 @@ use crate::job::Model;
 use crate::place::{self, Placement};
 use crate::plate::{Hit, Plate};
 use crate::playback::{At, Extras, Group, Playback, Text, clock};
+use crate::rings::{Rings, Screen, Turning};
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
@@ -278,6 +279,7 @@ pub struct App {
     bed: Bed,
     tool: Option<Tool>,
     grabbed: Option<Grabbed>,
+    turning: Option<Turning>,
     tab: Tab,
     search: String,
     list: Option<OpenList>,
@@ -349,6 +351,7 @@ impl App {
             bed: Bed { middle: [110.0; 2], size: [220.0; 2] },
             tool: None,
             grabbed: None,
+            turning: None,
             tab: Tab::Strength,
             search: String::new(),
             list: None,
@@ -412,6 +415,11 @@ impl App {
         let Some(item) = self.plate.items().iter().find(|item| item.id == id) else { return };
         let (before, height) = (item.placement, item.model.size[2]);
         self.plate.place(id, placement);
+
+        // Under a pointer that turns the model, nothing else moves.
+        if self.turning.is_some() {
+            return;
+        }
 
         // The camera goes with a model that is on its own.
         let [item] = self.plate.items() else { return };
@@ -829,12 +837,13 @@ impl App {
             shown,
             models: self.standing(look),
         };
+        self.use_rings(ui, &response, rect, &picture);
         let face = self.use_tool(ui, &response, rect, &picture);
 
         let moved = response.drag_delta();
         let moved = Flat::new(moved.x, moved.y);
 
-        if self.grabbed.is_some() {
+        if self.grabbed.is_some() || self.turning.is_some() {
             // The models move, and not the camera.
         } else if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
             self.camera.orbit(moved);
@@ -899,9 +908,89 @@ impl App {
             ui.painter().add(mesh);
         }
 
+        self.draw_rings(ui, look, &response, rect, &picture);
+
         if self.plate.is_empty() {
             let (text, font) = ("Open a model, or drop an STL or OBJ file here", FontId::proportional(17.0));
             ui.painter().text(free.center(), Align2::CENTER_CENTER, text, font, look.dim);
+        }
+    }
+
+    /// Around the model that the Rotate tool turns.
+    fn rings(&self) -> Option<Rings> {
+        if self.mode != Mode::Prepare || self.tool != Some(Tool::Rotate) {
+            return None;
+        }
+
+        let item = self.plate.only_selected()?;
+        let turning = self.turning.as_ref().filter(|turning| turning.id == item.id);
+        Some(turning.map_or_else(|| Rings::around(item.at(), item.model.size), |turning| turning.rings))
+    }
+
+    /// Turns the model whose ring is dragged.
+    fn use_rings(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture) {
+        let (Some(rings), Some(item)) = (self.rings(), self.plate.only_selected()) else {
+            self.turning = None;
+            return;
+        };
+        let (id, placement) = (item.id, item.placement);
+        let screen = screen(rect, picture);
+
+        if response.drag_started_by(PointerButton::Primary) {
+            let pressed = ui.input(|input| input.pointer.press_origin());
+            self.turning =
+                pressed.and_then(|pointer| Turning::start(id, placement, rings, screen, from_middle(rect, pointer)));
+        } else if !response.dragged_by(PointerButton::Primary) {
+            self.turning = None;
+        }
+
+        if let (Some(turning), Some(pointer)) = (&mut self.turning, response.interact_pointer_pos()) {
+            let step = if ui.input(|input| input.modifiers.shift) { 1.0 } else { 5.0 };
+            let turned = turning.turn(screen, from_middle(rect, pointer), step);
+
+            if turned != placement {
+                self.place(id, turned);
+            }
+
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn draw_rings(&self, ui: &Ui, look: &Look, response: &egui::Response, rect: Rect, picture: &Picture) {
+        let Some(rings) = self.rings() else { return };
+        let screen = screen(rect, picture);
+        let chosen = match &self.turning {
+            Some(turning) => Some(turning.axis),
+            // Not while the camera turns.
+            None => response
+                .hover_pos()
+                .filter(|_| !response.dragged())
+                .and_then(|pointer| rings.find(screen, from_middle(rect, pointer))),
+        };
+        let on_screen = |place: Flat| rect.center() + vec2(place.x, -place.y);
+
+        for (axis, color) in theme::AXES.into_iter().enumerate() {
+            let is_chosen = chosen == Some(axis);
+            // While one is used, the others step back.
+            let strength = if self.turning.is_some() && !is_chosen { 0.3 } else { 1.0 };
+
+            for (line, is_near) in rings.lines(axis, screen) {
+                let color = color.gamma_multiply(if is_near { strength } else { strength * 0.35 });
+                let stroke = egui::Stroke::new(if is_chosen { 4.0 } else { 2.5 }, color);
+                ui.painter().line_segment(line.map(on_screen), stroke);
+            }
+        }
+
+        if chosen.is_some() {
+            ui.set_cursor_icon(if self.turning.is_some() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+        }
+
+        if let (Some(turning), Some(pointer)) = (&self.turning, response.interact_pointer_pos()) {
+            let text = format!("{} {:.0}°", ["X", "Y", "Z"][turning.axis], turning.degrees);
+            let text = ui.painter().layout_no_wrap(text, FontId::proportional(15.0), look.ink);
+            let place = Rect::from_min_size(pointer + vec2(18.0, -34.0), text.size());
+            ui.painter().rect_filled(place.expand2(vec2(8.0, 4.0)), 6.0, look.panel);
+            ui.painter().galley(place.min, text, look.ink);
         }
     }
 
@@ -958,8 +1047,17 @@ impl App {
         let is_more = ui.input(|input| input.modifiers.shift || input.modifiers.command);
 
         if response.clicked() {
-            let found = response.interact_pointer_pos().and_then(|pointer| pick(&self.plate, pointer));
-            self.plate.select(found.map(|(hit, _)| hit.id), is_more);
+            let pointer = response.interact_pointer_pos();
+            let is_on_ring = pointer.is_some_and(|pointer| {
+                let rings = self.rings();
+                rings.is_some_and(|rings| rings.find(screen(rect, picture), from_middle(rect, pointer)).is_some())
+            });
+
+            // A ring may be beside the model that it is for.
+            if !is_on_ring {
+                let found = pointer.and_then(|pointer| pick(&self.plate, pointer));
+                self.plate.select(found.map(|(hit, _)| hit.id), is_more);
+            }
         }
 
         if self.tool != Some(Tool::Move) {
@@ -1411,8 +1509,11 @@ impl App {
                     self.place(id, placement);
                 }
             } else {
-                let text =
-                    if selected == 0 { "Click a model to select it".into() } else { format!("{selected} selected") };
+                let text = match (selected, self.tool) {
+                    (0, _) => "Click a model to select it".into(),
+                    (_, Some(Tool::Rotate)) => "Select one model to rotate it".into(),
+                    _ => format!("{selected} selected"),
+                };
                 row(ui, &text, &mut |_| {});
             }
 
@@ -1853,6 +1954,7 @@ impl App {
                     (more.into(), "Select more, or one less"),
                     (command(Key::A), "Select all"),
                     ("Drag, with Move chosen".into(), "Move what is selected"),
+                    ("Drag a ring, with Rotate chosen".into(), "Rotate in steps of 5°, or 1° with Shift"),
                     (command(Key::D), "Clone"),
                     ("Delete or Backspace".into(), "Delete"),
                     (command(Key::Z), "Undo"),
@@ -1995,6 +2097,16 @@ impl eframe::App for App {
             storage.set_string(REMEMBERED, [&self.brand, printer, process, filament].map(|name| &name[..]).join("\n"));
         }
     }
+}
+
+fn screen(rect: Rect, picture: &Picture) -> Screen<'_> {
+    Screen { picture, size: Flat::new(rect.width(), rect.height()) }
+}
+
+/// To the right and up.
+fn from_middle(rect: Rect, place: egui::Pos2) -> Flat {
+    let place = place - rect.center();
+    Flat::new(place.x, -place.y)
 }
 
 fn pressed_keys(events: &[egui::Event]) -> Vec<(Key, Modifiers)> {

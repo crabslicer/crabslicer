@@ -64,7 +64,8 @@ timed there.
   are arranged anew, unless that does not help either.
 - **Arrange** spreads the models over the bed, 5 mm apart. It sees each as a rectangle, and does not turn them.
 - **Move** drags what is selected over the bed, or takes the X and Y of a model's middle as the printer counts them.
-- **Rotate** turns a model around the axes of the bed, which it goes on standing on.
+- **Rotate** turns a model around the axes of the bed, which it goes on standing on. Drag one of the three rings around
+  it, which turns in steps of 5°, or 1° with Shift, or type the angles.
 - **Lay flat** shows the side under the pointer, and puts it on the bed with a click. A side that another part sticks out
   past cannot be chosen.
 - **Undo** and **Redo** go through the last 100 changes to the models. Settings are not among them.

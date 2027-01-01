@@ -45,8 +45,9 @@ impl Placement {
 
     fn with_rotation(self, rotation: Mat3) -> Self {
         let (z, y, x) = rotation.to_euler(EulerRot::ZYX);
-        // A quarter turn stays exactly that.
-        let exact = |degrees: f32| if (degrees - degrees.round()).abs() < 1e-3 { degrees.round() } else { degrees };
+        // A quarter turn stays exactly that, and zero has no sign.
+        let exact =
+            |degrees: f32| if (degrees - degrees.round()).abs() < 1e-3 { degrees.round() + 0.0 } else { degrees };
 
         Self { turn: [x, y, z].map(|angle| exact(angle.to_degrees())), ..self }
     }
@@ -142,6 +143,7 @@ mod tests {
 
         assert_eq!(block().placed(&Placement { scale: 200.0, ..usual }).size, [20.0, 40.0, 60.0]);
         assert_eq!(usual.turned(1, 90.0).turned(2, 90.0).turned(2, -90.0).turned(1, -90.0), usual);
+        assert!(usual.turned(2, 25.0).turn.iter().all(|angle| angle.is_sign_positive()));
     }
 
     #[test]

@@ -94,6 +94,10 @@ const LINES: [Color32; LineKind::ALL.len()] = [
     Color32::from_rgb(0x8d, 0x95, 0xa3),
 ];
 
+/// Of the axes: x, y and z.
+pub const AXES: [Color32; 3] =
+    [Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0x3f, 0xa8, 0x5a), Color32::from_rgb(0x3d, 0x8b, 0xe8)];
+
 /// From slow to fast.
 pub const SPEEDS: [Color32; 3] =
     [Color32::from_rgb(0x3a, 0x7a, 0xbe), Color32::from_rgb(0xd6, 0xc4, 0x78), Color32::from_rgb(0xe8, 0x56, 0x2c)];

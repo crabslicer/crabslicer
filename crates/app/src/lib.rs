@@ -9,6 +9,7 @@ mod job;
 mod place;
 mod plate;
 mod playback;
+mod rings;
 mod settings;
 mod task;
 mod theme;
