@@ -3,6 +3,7 @@
 
 //! Turns the solid regions of each layer into the lines a printer draws.
 
+mod arachne;
 mod bridges;
 mod expansion;
 mod flow;
@@ -17,6 +18,7 @@ use std::fmt;
 use crabslicer_clipper::{ClipError, Corner, FillRule, Operation, clip_to_regions, offset_contours};
 use crabslicer_geometry::{Polygon, Region};
 
+pub use arachne::VariableWidth;
 pub use flow::{BridgeLines, Flow};
 pub use infill::{Infill, InfillParams, LineWidths, Pattern, find_fill_areas, make_infill};
 pub use order::{order_by_distance, order_with_directions};

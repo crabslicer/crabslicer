@@ -66,10 +66,12 @@ fn says_what_it_does_not_do() {
     let plan = plan();
 
     assert!(plan.changes.iter().any(|change| change.contains("supports")));
-    assert!(plan.changes.iter().any(|change| change.contains("Arachne")));
+    // Arachne's walls are what is usual.
+    assert!(plan.walls.variable_width.is_some());
+    assert!(!plan.changes.iter().any(|change| change.contains("Arachne")));
     assert!(!plan.settings.is("enable_support"));
 
-    // The other quality asks for neither, but Arachne is what is usual.
+    // The other quality does not ask for them.
     let fine = Plan::from_settings(settings("0.12mm Fine")).unwrap();
     assert!(!fine.changes.iter().any(|change| change.contains("supports")));
 }

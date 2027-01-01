@@ -270,7 +270,7 @@ impl Seams {
         let position = wall.aligned.unwrap_or(layer.candidates[wall.seam].position);
         let mut seam = self.to_point(position);
 
-        if ring.0[0].role == Role::InnerWall {
+        if ring.lines[0].role == Role::InnerWall {
             seam = self.behind_corner(layer, wall, position, seam, ring);
         }
 
@@ -284,7 +284,7 @@ impl Seams {
         let mut found = None;
 
         // Until two points in a row agree.
-        for &point in ring.0.iter().flat_map(|line| &line.points) {
+        for &point in ring.lines.iter().flat_map(|line| &line.points) {
             // In single precision all the way, which decides between walls that are as close.
             let [x, y] = [point.x, point.y].map(|value| value as f32 * self.scale.mm_per_unit() as f32);
             let closest = layer.tree.closest([x, y, layer.height], |_| true)?;
@@ -342,8 +342,12 @@ impl Layer {
         let mut has_outline = false;
 
         for island in input.islands {
-            let points_of = |ring: &Loop| ring.0.iter().flat_map(|line| line.points.clone()).collect();
-            let outer = island.iter().filter(|ring| ring.0.iter().any(|line| line.role == Role::OuterWall));
+            let points_of = |ring: &Loop| ring.lines.iter().flat_map(|line| line.points.clone()).collect();
+            let outer = island.iter().filter(|ring| {
+                // An open wall counts as what its first line is.
+                let count = if ring.is_closed { ring.lines.len() } else { 1 };
+                ring.lines.iter().take(count).any(|line| line.role == Role::OuterWall)
+            });
             let mut outlines: Vec<Vec<Point>> = outer.map(points_of).collect();
 
             // Where everything is an overhang, it all counts as one wall.

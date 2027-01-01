@@ -94,6 +94,7 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-geometry`](crates/geometry)** | Points, polygons and the coordinate scale. |
 | **[`crabslicer-mesh`](crates/mesh)** | Reads STL and OBJ files into triangle meshes. |
 | **[`crabslicer-clipper`](crates/clipper)** | Unites, intersects, subtracts and offsets polygons. |
+| **[`crabslicer-voronoi`](crates/voronoi)** | Divides the plane by which line segment is nearest, for the walls. |
 | **[`crabslicer-slicing`](crates/slicing)** | Cuts a mesh into contours and solid regions, and finds tops, bottoms and bridges. |
 | **[`crabslicer-toolpaths`](crates/toolpaths)** | Lays the walls and the infill of each layer. |
 | **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
@@ -112,6 +113,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Cut a mesh into contours
 - [x] Turn contours into solid regions with holes
 - [x] Find top, bottom and bridge surfaces
+- [x] Arachne walls, whose width varies ([#4](https://github.com/crabslicer/crabslicer/issues/4))
 - [x] Classic walls, but for [the thinnest parts](docs/porting.md#stages)
 - [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
 - [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
@@ -121,7 +123,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] The first cube from a real printer ([#1](https://github.com/crabslicer/crabslicer/issues/1))
 - [x] [Several models on the bed](docs/app.md#placing-the-models), in the same order as OrcaSlicer prints them
 - [ ] Several models one after the other ([#2](https://github.com/crabslicer/crabslicer/issues/2)), each from bottom to top
-- [ ] Lines in thin walls and gaps ([#3](https://github.com/crabslicer/crabslicer/issues/3)), Arachne walls ([#4](https://github.com/crabslicer/crabslicer/issues/4))
+- [ ] Lines in the gaps of classic walls and of solid areas ([#3](https://github.com/crabslicer/crabslicer/issues/3))
 - [ ] The other infill patterns ([#5](https://github.com/crabslicer/crabslicer/issues/5))
 - [ ] Supports ([#6](https://github.com/crabslicer/crabslicer/issues/6)), brims ([#7](https://github.com/crabslicer/crabslicer/issues/7)), seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
 - [ ] OrcaSlicer's project files ([#9](https://github.com/crabslicer/crabslicer/issues/9)), and profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))

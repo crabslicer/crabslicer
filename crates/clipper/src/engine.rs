@@ -97,8 +97,7 @@ impl<M: Mark> Spot<M> {
         Self { x, y, mark: M::default() }
     }
 
-    /// Whether both are in the same place. The original compares marks only where it asks whether points differ, and
-    /// there `!=` is used here too.
+    /// Whether both are in the same place, whatever their marks.
     fn is_at(self, other: Self) -> bool {
         (self.x, self.y) == (other.x, other.y)
     }
@@ -114,14 +113,14 @@ impl<M> From<Spot<M>> for Point {
 pub trait Mark: Copy + Default + Eq {
     const IS_USED: bool;
 
-    /// The mark of a point where edges with these marks at their ends cross.
-    fn of_crossing(ends: [Self; 4], crossings: &mut Vec<(Self, Self)>) -> Self;
+    /// The mark of `point`, where an edge between the first two ends crosses one between the others.
+    fn of_crossing(ends: [Spot<Self>; 4], point: Spot<Self>, crossings: &mut Vec<(Self, Self)>) -> Self;
 }
 
 impl Mark for () {
     const IS_USED: bool = false;
 
-    fn of_crossing(_: [Self; 4], _: &mut Vec<(Self, Self)>) {}
+    fn of_crossing(_: [Spot<Self>; 4], _: Spot<Self>, _: &mut Vec<(Self, Self)>) {}
 }
 
 impl Mark for i64 {
@@ -129,7 +128,8 @@ impl Mark for i64 {
 
     /// Where a contour crosses itself, its own. For two contours, their marks are added to `crossings`, and the mark
     /// is that place counted from -1 downwards.
-    fn of_crossing(mut ends: [Self; 4], crossings: &mut Vec<(Self, Self)>) -> Self {
+    fn of_crossing(ends: [Spot<Self>; 4], _: Spot<Self>, crossings: &mut Vec<(Self, Self)>) -> Self {
+        let mut ends = ends.map(|end| end.mark);
         ends.sort_unstable();
         let first = ends[0];
 
@@ -139,6 +139,35 @@ impl Mark for i64 {
 
         crossings.push((first, second));
         -(crossings.len() as i64)
+    }
+}
+
+/// How wide a line is at a point. What cuts it has no width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Width(pub i64);
+
+impl Mark for Width {
+    const IS_USED: bool = true;
+
+    /// Between those at the ends of the line.
+    fn of_crossing(
+        [start, end, other_start, other_end]: [Spot<Self>; 4],
+        point: Spot<Self>,
+        _: &mut Vec<(Self, Self)>,
+    ) -> Self {
+        let is_line = start.mark.0 > 0 || end.mark.0 > 0;
+        let (start, end) = if is_line { (start, end) } else { (other_start, other_end) };
+
+        // The original takes the width for a third dimension, in which the point is at zero.
+        let squared_distance = |spot: Spot<Self>| {
+            [spot.x - start.x, spot.y - start.y, spot.mark.0 - start.mark.0]
+                .map(|side| side as f64 * side as f64)
+                .iter()
+                .fold(0.0, |sum, square| sum + square)
+        };
+        let share = (squared_distance(point) / squared_distance(end)).sqrt();
+
+        Self(start.mark.0 + ((end.mark.0 - start.mark.0) as f64 * share) as i64)
     }
 }
 
@@ -514,6 +543,11 @@ impl<M: Mark> Sweep<M> {
     // ---- Input ----
 
     pub(crate) fn add_path(&mut self, path: &[Point], mark: M, role: Role, is_closed: bool) {
+        self.add_marked(path, |_| mark, role, is_closed);
+    }
+
+    /// Adds a path with a mark for each of its points.
+    pub(crate) fn add_marked(&mut self, path: &[Point], mark: impl Fn(usize) -> M, role: Role, is_closed: bool) {
         let mut count = path.len();
 
         while is_closed && count > 1 && path[count - 1] == path[0] {
@@ -539,6 +573,7 @@ impl<M: Mark> Sweep<M> {
         let last = count as Id - 1;
 
         for (index, &point) in (0..).zip(path) {
+            let mark = mark(index as usize);
             let next = if index == last { 0 } else { index + 1 };
             let prev = if index == 0 { last } else { index - 1 };
             let point = Spot { x: point.x, y: point.y, mark };
@@ -724,7 +759,9 @@ impl<M: Mark> Sweep<M> {
         let is_horizontal = |edge: Id| edges[edge].is_horizontal();
 
         loop {
-            while edges[edge].bottom != edges[edges[edge].prev].bottom || edges[edge].current.is_at(edges[edge].top) {
+            while !edges[edge].bottom.is_at(edges[edges[edge].prev].bottom)
+                || edges[edge].current.is_at(edges[edge].top)
+            {
                 edge = edges[edge].next;
             }
 
@@ -1377,7 +1414,7 @@ impl<M: Mark> Sweep<M> {
 
             point.mark = match ends.iter().find(|end| end.is_at(point)) {
                 Some(end) => end.mark,
-                None => M::of_crossing(ends.map(|end| end.mark), &mut self.marked_crossings),
+                None => M::of_crossing(ends, point, &mut self.marked_crossings),
             };
         }
 
@@ -2178,7 +2215,7 @@ impl<M: Mark> Sweep<M> {
 
                 same = points[same].next;
 
-                while points[same].point != points[best].point {
+                while !points[same].point.is_at(points[best].point) {
                     same = points[same].next;
                 }
             }
@@ -2529,7 +2566,7 @@ impl<M: Mark> Sweep<M> {
         let after = discards_left != to_right;
         let mut copy = self.duplicate(id, after);
 
-        if self.points[copy].point != at {
+        if !self.points[copy].point.is_at(at) {
             id = copy;
             self.points[id].point = at;
             copy = self.duplicate(id, after);

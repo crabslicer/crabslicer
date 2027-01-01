@@ -6,8 +6,8 @@ use crabslicer_geometry::{Polygon, Region};
 use crabslicer_toolpaths::{Flows, LayerWalls, Length, LoopKind, WallDirection, WallKind, WallParams, WallSequence};
 
 /// How many numbers the settings of walls may take, and those of any stage.
-pub const WALL_NUMBERS: usize = 40;
-pub const NUMBERS: usize = 160;
+pub const WALL_NUMBERS: usize = 51;
+pub const NUMBERS: usize = 171;
 
 /// What reference/walls.cpp reads.
 pub fn wall_numbers(params: &WallParams) -> Vec<f64> {
@@ -54,13 +54,29 @@ pub fn wall_numbers(params: &WallParams) -> Vec<f64> {
     numbers.push(yes(params.keeps_arcs));
     numbers.push(yes(params.starts_outside_on_first_layer));
     numbers.push(params.vase_bottom_layers.map_or(-1.0, |count| count as f64));
+
+    let variable = params.variable_width.unwrap_or_default();
+    numbers.extend([
+        yes(params.variable_width.is_some()),
+        variable.transition_length,
+        variable.transition_margin,
+        variable.least_width,
+        variable.first_layer_least_width,
+        variable.least_feature,
+        variable.transition_angle,
+        variable.least_length,
+        variable.resolution,
+        variable.deviation,
+        variable.spread.into(),
+    ]);
     numbers.resize(WALL_NUMBERS, 0.0);
 
     numbers
 }
 
-/// Every path by its place, kind, size and points, and the areas that are left.
-pub fn named_walls(layer: LayerWalls) -> Vec<(String, Region)> {
+/// Every path by its place, kind, size and points, and the areas that are left. OrcaSlicer forgets the depth of walls of
+/// varying width.
+pub fn named_walls(layer: LayerWalls, has_depths: bool) -> Vec<(String, Region)> {
     let mut result = Vec::new();
 
     for island in layer.islands {
@@ -71,7 +87,9 @@ pub fn named_walls(layer: LayerWalls) -> Vec<(String, Region)> {
                 LoopKind::Outline => "outline",
                 LoopKind::InnermostOutline => "innermost",
                 LoopKind::Hole => "hole",
+                LoopKind::Open => "line",
             };
+            let depth = if has_depths { wall.depth as i64 } else { -1 };
 
             for path in wall.paths {
                 let role = match path.kind {
@@ -81,7 +99,7 @@ pub fn named_walls(layer: LayerWalls) -> Vec<(String, Region)> {
                 };
                 let sizes = [path.flow.width(), path.flow.height(), path.flow.area() as f32];
                 let [width, height, area] = sizes.map(f32::to_bits);
-                let name = format!("loop/{number}/{kind}/{}/{role}/{width:x}/{height:x}/{area:x}", wall.depth);
+                let name = format!("loop/{number}/{kind}/{depth}/{role}/{width:x}/{height:x}/{area:x}");
                 result.push((name, Region::new(Polygon::new(path.points), Vec::new())));
             }
         }

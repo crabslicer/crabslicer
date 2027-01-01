@@ -769,6 +769,7 @@ dependencies = [
  "crabslicer-clipper",
  "crabslicer-geometry",
  "crabslicer-slicing",
+ "crabslicer-voronoi",
  "rayon",
 ]
 
@@ -781,6 +782,10 @@ dependencies = [
  "pollster 0.4.0",
  "wgpu",
 ]
+
+[[package]]
+name = "crabslicer-voronoi"
+version = "0.0.0"
 
 [[package]]
 name = "crc32fast"

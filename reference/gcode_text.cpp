@@ -204,6 +204,9 @@ static void simplify(ExtrusionEntityCollection &collection, double resolution)
         else if (auto *loop = dynamic_cast<ExtrusionLoop*>(entity))
             for (ExtrusionPath &path : loop->paths)
                 path.simplify(resolution);
+        else if (auto *line = dynamic_cast<ExtrusionMultiPath*>(entity))
+            for (ExtrusionPath &path : line->paths)
+                path.simplify(resolution);
 }
 
 // Some of the layers as an object of its own, and where its copies are.

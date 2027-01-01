@@ -18,6 +18,7 @@ crabslicer-simulation = { path = "crates/simulation" }
 crabslicer-slicing = { path = "crates/slicing", default-features = false }
 crabslicer-toolpaths = { path = "crates/toolpaths", default-features = false }
 crabslicer-view = { path = "crates/view" }
+crabslicer-voronoi = { path = "crates/voronoi" }
 
 [profile.release]
 debug = 1

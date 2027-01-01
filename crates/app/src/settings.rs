@@ -137,6 +137,8 @@ const SOLID: &[Name] = &[
     ("Aligned rectilinear", "alignedrectilinear"),
 ];
 
+const WALLS: &[Name] = &[("Arachne", "arachne"), ("Classic", "classic")];
+
 const fn height(key: &'static str) -> Field {
     Field::Number { key, least: 0.04, most: 1.0, decimals: 2, unit: " mm" }
 }
@@ -162,7 +164,7 @@ pub const ROWS: &[Row] = &[
     row(Tab::Quality, "Seam", "Scarf joint seam", Field::NotYet),
     row(Tab::Quality, "Ironing", "Ironing", Field::NotYet),
     row(Tab::Strength, "Walls", "Wall loops", count("wall_loops", 1.0)),
-    row(Tab::Strength, "Walls", "Arachne walls", Field::NotYet),
+    row(Tab::Strength, "Walls", "Wall generator", Field::Choice { key: "wall_generator", names: WALLS }),
     row(Tab::Strength, "Top and bottom shells", "Top shell layers", count("top_shell_layers", 0.0)),
     row(Tab::Strength, "Top and bottom shells", "Bottom shell layers", count("bottom_shell_layers", 0.0)),
     row(Tab::Strength, "Top and bottom shells", "Top surface pattern", Field::Choice { key: "top_surface_pattern", names: SOLID }),

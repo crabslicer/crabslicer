@@ -43,14 +43,14 @@ const TURNED: &str = "Infill keeps the same direction, without the turns of the 
 const FANS: &str = "The fan is not started early";
 const WIPES: &str = "The nozzle does not wipe inwards at the end of a wall";
 const LIFTS: &str = "The nozzle is lifted everywhere, along a slope";
+const THIN: &str = "Parts thinner than a line are left out";
 const PARTS: &str = "The outside is neither roughened, ironed nor interlocked";
 const OVERHANGS: &str = "Walls that partly hang over are not slowed down or made stronger";
 
 #[rustfmt::skip]
 const RULES: &[Rule] = &[
-    rule("wall_generator", &["classic"], "classic", "All walls are as wide as set (the Classic walls of OrcaSlicer, not Arachne)"),
-    rule("detect_thin_wall", &["0"], "0", "Parts thinner than a line are left out"),
-    rule("gap_infill_speed", &["0"], "0", "Gaps between walls that are narrower than a line stay open"),
+    rule("detect_thin_wall", &["0"], "0", THIN),
+    rule("gap_infill_speed", &["0"], "0", "Gaps narrower than a line stay open, in solid areas and between classic walls"),
     rule("gap_fill_target", &["nowhere"], "nowhere", ""),
     rule("enable_support", &["0"], "0", "No supports are made"),
     rule("enforce_support_layers", &["0"], "0", "No supports are made"),
@@ -125,6 +125,7 @@ impl Settings {
     /// Changes what this slicer does not do to what it does, and says in plain words what that means for the print.
     pub fn keep_to_supported(&mut self) -> Vec<&'static str> {
         let mut meanings = Vec::new();
+        let has_arachne_walls = self.choice("wall_generator") == "arachne";
 
         for Rule { key, supported, instead, meaning } in RULES {
             let Some(definition) = definition(key) else { continue };
@@ -141,7 +142,10 @@ impl Settings {
 
             self.put(definition, value);
 
-            if !meaning.is_empty() && !meanings.contains(meaning) {
+            // Arachne's walls are as wide as what they are in.
+            let is_said = !meaning.is_empty() && !(*meaning == THIN && has_arachne_walls);
+
+            if is_said && !meanings.contains(meaning) {
                 meanings.push(*meaning);
             }
         }
@@ -172,7 +176,7 @@ mod tests {
         let mut settings = Settings::default();
 
         for (key, text) in [
-            ("wall_generator", "arachne"),
+            ("raft_layers", "2"),
             ("xy_hole_compensation", "0.1"),
             ("xy_contour_compensation", "0.1"),
             ("z_hop_types", "Auto Lift,Spiral Lift"),
@@ -189,5 +193,21 @@ mod tests {
         assert_eq!(settings.choice("sparse_infill_pattern"), "crosshatch");
         assert_eq!(settings.get("z_hop_types").unwrap().items().len(), 2);
         assert!(settings.keep_to_supported().is_empty());
+    }
+
+    #[test]
+    fn only_classic_walls_leave_thin_parts_out() {
+        let meanings = |generator| {
+            let mut settings = Settings::default();
+
+            for (key, text) in [("wall_generator", generator), ("detect_thin_wall", "1")] {
+                settings.set(key, text).unwrap();
+            }
+
+            settings.keep_to_supported()
+        };
+
+        assert_eq!(meanings("classic"), [THIN]);
+        assert!(meanings("arachne").is_empty());
     }
 }

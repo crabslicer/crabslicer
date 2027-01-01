@@ -138,7 +138,6 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
 
     // The port fills narrow solid areas as it does the others.
     object.detect_narrow_internal_solid_infill.value = false;
-    object.wall_generator.value                      = PerimeterGeneratorType::Classic;
 
     apply_job_settings(settings.print);
     apply_job_settings(object);

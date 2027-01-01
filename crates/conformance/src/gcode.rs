@@ -9,8 +9,8 @@ use crabslicer_gcode::{
 use crabslicer_geometry::{Point, Region};
 use crabslicer_slicing::find_surfaces;
 use crabslicer_toolpaths::{
-    Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, WallParams, WallSequence,
-    find_fill_areas, make_infill, make_walls,
+    Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
+    WallSequence, find_fill_areas, make_infill, make_walls,
 };
 
 use crate::cases::Part;
@@ -115,9 +115,9 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
 }
 
 /// Settings that between them reach every part of the export.
-pub fn printed() -> Vec<(&'static str, Print, GcodeParams)> {
+pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Print, GcodeParams)> {
     let expect = "these widths are usable";
-    let walls = WallParams::usual(0.4, 0.2).expect(expect);
+    let walls = WallParams { variable_width, ..WallParams::usual(0.4, 0.2).expect(expect) };
     let print = |infill| Print::new(infill, walls).expect(expect);
 
     let usual = InfillParams::usual(0.4, 0.2);

@@ -4,7 +4,7 @@
 //! Lines as they are printed, and rings of them that can be opened anywhere.
 
 use crabslicer_geometry::{Point, Scale, path_length};
-use crabslicer_toolpaths::{FillKind, Flow, WallKind, WallLoop};
+use crabslicer_toolpaths::{FillKind, Flow, LoopKind, WallKind, WallLoop};
 
 /// What a line is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +91,12 @@ impl Line {
     }
 }
 
-/// Lines from end to end, the last back to the first.
+/// Lines from end to end, and the last back to the first if it is closed.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Loop(pub Vec<Line>);
+pub struct Loop {
+    pub lines: Vec<Line>,
+    pub is_closed: bool,
+}
 
 /// A place on a loop: on which line, on which of its segments, and where.
 #[derive(Clone, Copy, Debug)]
@@ -108,11 +111,13 @@ const SNAP: f64 = 0.001;
 
 impl Loop {
     pub fn new(wall: &WallLoop) -> Self {
-        Self(wall.paths.iter().map(|path| Line::new(path.kind.into(), path.points.clone(), &path.flow)).collect())
+        let lines = wall.paths.iter().map(|path| Line::new(path.kind.into(), path.points.clone(), &path.flow));
+
+        Self { lines: lines.collect(), is_closed: wall.kind != LoopKind::Open }
     }
 
     pub fn length(&self) -> f64 {
-        self.0.iter().map(|line| path_length(&line.points)).sum()
+        self.lines.iter().map(|line| path_length(&line.points)).sum()
     }
 
     /// Opens the loop at the point of it closest to `point`, if that is less than `reach` units away.
@@ -130,7 +135,7 @@ impl Loop {
             best.0.filter(|_| best.1 < reach * reach)
         };
 
-        let lines = &mut self.0;
+        let lines = &mut self.lines;
         let found = lines.iter().enumerate().find_map(|(line, Line { points, .. })| Some((line, closest(points)?)));
         let Some((number, index)) = found else {
             return false;
@@ -161,7 +166,7 @@ impl Loop {
         let mut best = (nothing, f64::MAX);
         let mut best_supported = (nothing, f64::MAX);
 
-        for (number, line) in self.0.iter().enumerate() {
+        for (number, line) in self.lines.iter().enumerate() {
             let (segment, foot) = closest_on_path(&line.points, point);
             let distance = foot.distance_squared(point);
             let place = Place { line: number, segment, point: foot };
@@ -180,13 +185,13 @@ impl Loop {
 
     /// Opens the loop at the place closest to `point`.
     pub fn open_near(&mut self, point: Point, avoids_overhangs: bool, scale: Scale) {
-        if self.0.is_empty() {
+        if self.lines.is_empty() {
             return;
         }
 
         let reach = scale.scaled(SNAP);
         let Place { line: number, segment, point: mut place } = self.closest(point, avoids_overhangs);
-        let points = &self.0[number].points;
+        let points = &self.lines[number].points;
         let ends = [points[segment], points[segment + 1]].map(|end| (end, point.distance_squared(end)));
         let nearer = if ends[0].1 < ends[1].1 { ends[0] } else { ends[1] };
 
@@ -197,16 +202,16 @@ impl Loop {
         let (before, after) = split_at_point(points, place);
         let is_line = |points: &[Point]| points.len() > 1;
 
-        if self.0.len() == 1 {
-            self.0[0].points = match (is_line(&before), is_line(&after)) {
+        if self.lines.len() == 1 {
+            self.lines[0].points = match (is_line(&before), is_line(&after)) {
                 (false, _) => after,
                 (_, false) => before,
                 _ => joined(after, before),
             };
         } else {
-            let line = self.0.remove(number);
+            let line = self.lines.remove(number);
             let parts = [before, after].into_iter().filter(|points| is_line(points)).map(|points| line.with(points));
-            self.0.splice(number..number, parts);
+            self.lines.splice(number..number, parts);
         }
 
         self.open_at_point(place, reach);
@@ -214,7 +219,7 @@ impl Loop {
 
     /// The lines without the last `length` units.
     pub fn shortened(&self, mut length: f64) -> Vec<Line> {
-        let mut lines = self.0.clone();
+        let mut lines = self.lines.clone();
 
         while length > 0.0
             && let Some(last) = lines.last_mut()
@@ -341,11 +346,13 @@ mod tests {
     }
 
     fn square() -> Loop {
-        Loop(vec![line(Role::OuterWall, &[(0, 0), (10_000, 0), (10_000, 10_000), (0, 10_000), (0, 0)])])
+        let corners = [(0, 0), (10_000, 0), (10_000, 10_000), (0, 10_000), (0, 0)];
+
+        Loop { lines: vec![line(Role::OuterWall, &corners)], is_closed: true }
     }
 
     fn ends(ring: &Loop) -> (Point, Point) {
-        (ring.0[0].points[0], *ring.0.last().unwrap().points.last().unwrap())
+        (ring.lines[0].points[0], *ring.lines.last().unwrap().points.last().unwrap())
     }
 
     #[test]
@@ -359,19 +366,19 @@ mod tests {
         let mut ring = square();
         ring.open_near(Point::new(5_000, -300), false, Scale::STANDARD);
         assert_eq!(ends(&ring), (Point::new(5_000, 0), Point::new(5_000, 0)));
-        assert_eq!((ring.length(), ring.0[0].points.len()), (40_000.0, 6));
+        assert_eq!((ring.length(), ring.lines[0].points.len()), (40_000.0, 6));
     }
 
     #[test]
     fn stays_off_overhangs_when_it_can() {
         let overhang = line(Role::OverhangWall, &[(0, 0), (10_000, 0)]);
         let rest = line(Role::OuterWall, &[(10_000, 0), (10_000, 10_000), (0, 10_000), (0, 0)]);
-        let mut ring = Loop(vec![overhang, rest]);
+        let mut ring = Loop { lines: vec![overhang, rest], is_closed: true };
         let below = Point::new(8_000, -5_000);
 
         ring.open_near(below, false, Scale::STANDARD);
         assert_eq!(ends(&ring).0, Point::new(8_000, 0));
-        assert_eq!(ring.0.len(), 3);
+        assert_eq!(ring.lines.len(), 3);
 
         ring.open_near(below, true, Scale::STANDARD);
         assert_eq!(ends(&ring).0, Point::new(10_000, 0));
@@ -384,6 +391,6 @@ mod tests {
         let shortened = ring.shortened(12_500.0);
         assert_eq!(shortened[0].points.last(), Some(&Point::new(2_500, 10_000)));
         assert!(ring.shortened(40_000.0).is_empty());
-        assert_eq!(ring.shortened(0.0), ring.0);
+        assert_eq!(ring.shortened(0.0), ring.lines);
     }
 }

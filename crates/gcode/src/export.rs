@@ -225,7 +225,11 @@ impl Layer {
             line
         };
         let islands = walls.islands.iter().map(|island| {
-            island.iter().map(|wall| Loop(Loop::new(wall).0.into_iter().map(simplified).collect())).collect()
+            let simplified = |mut ring: Loop| {
+                ring.lines = ring.lines.into_iter().map(simplified).collect();
+                ring
+            };
+            island.iter().map(|wall| simplified(Loop::new(wall))).collect()
         });
         let fills = infill.iter().map(|fill| Fill {
             lines: fill
@@ -423,9 +427,13 @@ impl<'a> Printer<'a> {
 
             for ((walls, fills), turned) in islands.iter().zip(turned) {
                 for ring in walls.iter().copied().flatten() {
-                    let mut ring = ring.clone();
-                    object.seams.open(number, &mut ring);
-                    self.print_loop(&ring);
+                    if ring.is_closed {
+                        let mut ring = ring.clone();
+                        object.seams.open(number, &mut ring);
+                        self.print_loop(&ring);
+                    } else {
+                        self.print_open_wall(&ring.lines);
+                    }
                 }
 
                 self.print_fills(fills, turned);
@@ -509,7 +517,7 @@ impl<'a> Printer<'a> {
         for (number, points) in loops.iter().enumerate() {
             let is_first = self.layer == 0 && number == 0;
             let start = if is_first { start_at(points, self.params.skirt.start_angle) } else { self.place() };
-            let mut ring = Loop(vec![Line::new(Role::Skirt, points.clone(), &flow)]);
+            let mut ring = Loop { lines: vec![Line::new(Role::Skirt, points.clone(), &flow)], is_closed: true };
 
             ring.open_near(start, false, self.scale);
             self.print_loop(&ring);
@@ -553,7 +561,25 @@ impl<'a> Printer<'a> {
             self.print_line(line, is_slow.then_some(small_speed));
         }
 
-        if !lines.is_empty() && self.params.retraction.wipes {
+        if !lines.is_empty() {
+            self.remember_wipe(&lines);
+        }
+    }
+
+    /// Prints a wall that does not end where it starts. The head wipes back along it.
+    fn print_open_wall(&mut self, lines: &[Line]) {
+        for line in lines {
+            self.print_line(line, None);
+        }
+
+        if self.params.retraction.wipes {
+            self.remember_wipe(lines);
+            self.wipe.reverse();
+        }
+    }
+
+    fn remember_wipe(&mut self, lines: &[Line]) {
+        if self.params.retraction.wipes {
             self.wipe.clear();
 
             for &point in lines.iter().flat_map(|line| &line.points) {
@@ -958,7 +984,7 @@ fn sort_into_islands<'a>(layer: &'a Layer, regions: &[Region]) -> Vec<Island<'a>
     };
 
     for walls in &layer.islands {
-        if let Some(line) = walls.first().and_then(|ring| ring.0.first()) {
+        if let Some(line) = walls.first().and_then(|ring| ring.lines.first()) {
             islands[island_of(line.points[0])].0.push(walls);
         }
     }

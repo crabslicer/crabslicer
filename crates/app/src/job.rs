@@ -163,15 +163,17 @@ impl Made {
         let layers = slice_regions(&model.mesh, &heights, &regions, &step(0.0, 0.05, 2));
         let layers = layers.map_err(words)?;
         let surfaces = find_surfaces(&layers, &plan.surfaces, &step(0.05, 0.1, 1)).map_err(words)?;
-        let walls = make_walls(&layers, &plan.walls, &step(0.1, 0.2, 4)).map_err(words)?;
+        // Fitting the widths of the walls takes longer, and is asked about less often.
+        let (walled, times) = if plan.walls.variable_width.is_some() { (0.4, 2) } else { (0.2, 4) };
+        let walls = make_walls(&layers, &plan.walls, &step(0.1, walled, times)).map_err(words)?;
 
         if walls.iter().all(|layer| layer.islands.iter().all(Vec::is_empty)) {
             return Err(format!("all of {} is thinner than a line", model.name));
         }
 
-        let is_cancelled = step(0.2, 0.75, 5);
+        let is_cancelled = step(walled, 0.8, 5);
         let areas = find_fill_areas(&layers, &surfaces, &walls, &plan.infill, &is_cancelled).map_err(words)?;
-        let infill = make_infill(&areas, &plan.infill, &step(0.75, 1.0, 1)).map_err(words)?;
+        let infill = make_infill(&areas, &plan.infill, &step(0.8, 1.0, 1)).map_err(words)?;
         let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
         let copies = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
 

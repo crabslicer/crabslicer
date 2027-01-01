@@ -30,6 +30,10 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 - **Ties.** Where edges, gaps or crossings are equal, OrcaSlicer's choice depends on the C++ library's sort. The port
   takes the first in the file. The reference is built with a stable sort to match; `UNMODIFIED=1 ./reference/build.sh`
   leaves its sorting as it is (after deleting `reference/build`), and layers with such ties then differ.
+- **Order of walls that are as good.** OrcaSlicer goes through hash tables where Arachne's walls are put in order, so
+  that the C++ library decides. The port takes what came first, and `build.sh` makes the reference do so too.
+- **Walls without any width.** With some settings a line of Arachne's comes out so narrow that OrcaSlicer stops slicing.
+  The port goes on.
 - **Order of a layer's cuts.** OrcaSlicer's depends on its threads. The port's is the order of the triangles.
 - **Time-lapse pictures.** On printers with a moving bed or several nozzles, OrcaSlicer writes the profile's time-lapse
   G-code twice in a layer. The port writes it once, and `build.sh` makes the reference do so too.
@@ -45,11 +49,12 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 | Regions with holes from contours | `slice_mesh_ex`, Clipper, part of `ClipperUtils` | Done |
 | Top, bottom and bridge surfaces | `PrintObject::detect_surfaces_type` | Done, but for what is listed below |
 | Classic walls | `PerimeterGenerator::process_classic`, `Flow`, part of `ShortestPath` | Done, but for what is listed below |
+| Arachne walls | `PerimeterGenerator::process_arachne`, `Arachne`, `Geometry/Voronoi`, Boost's Voronoi diagrams | Done, but for what is listed below |
 | Solid layers and infill | `PrintObject`, `Fill`, part of `ShortestPath` | Done, but for what is listed below |
 | G-code | `GCode`, `GCodeWriter`, `CoolingBuffer`, `SeamPlacer`, the skirt in `Print` | Done, but for what is listed below |
 | Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
 | Print time | `GCodeProcessor` | Done, but for what is listed below |
-| Supports, Arachne, multi-material | | |
+| Supports, multi-material | | |
 
 Left out of the surfaces so far:
 
@@ -60,14 +65,12 @@ Left out of the surfaces so far:
 
 Left out of the walls so far:
 
-- **Lines that fill the gaps between walls.** The gaps are found, and given as regions. To fill them with lines of the
-  right width takes their middle line (`medial_axis`), and that takes a Voronoi diagram, a stage of its own. Infill is
-  not cut back around such lines either.
-- **Thin walls** (`detect_thin_wall`, off unless asked for), which need the same.
+- **Lines that fill the gaps between classic walls.** Arachne's leave none. The gaps are found, and given as regions. To
+  fill them with lines of the right width takes their middle line (`medial_axis`), for which the Voronoi diagram is
+  there now. Infill is not cut back around such lines either.
+- **Thin classic walls** (`detect_thin_wall`, off unless asked for), which need the same.
 - **Extra walls on overhangs** (`extra_perimeters_on_overhangs`, off unless asked for).
 - **Fuzzy skin, bridged counterbore holes, rafts and several materials.**
-
-OrcaSlicer's walls are Arachne's unless classic ones are chosen, so for now its usual output looks different.
 
 Left out of solid layers and infill so far:
 

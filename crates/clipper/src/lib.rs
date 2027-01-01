@@ -11,7 +11,7 @@ mod offset;
 
 use crabslicer_geometry::{Bounds, Point, Polygon, Region};
 
-use engine::Sweep;
+use engine::{Sweep, Width};
 
 pub use engine::{ClipError, Clipper, FillRule, Node, Operation, Role, Spot, Tree};
 pub use offset::{Corner, End};
@@ -139,6 +139,70 @@ pub fn trace_inside<'a, 'b>(
     let (tree, crossings) = clipper.execute_marked(Operation::Intersection, FillRule::NonZero)?;
 
     Ok(Traced { paths: in_order(tree), crossings })
+}
+
+/// The parts of one open path inside `clip` or outside it, with how wide it is at each point.
+pub fn cut_wide_path<'a>(
+    operation: Operation,
+    path: &[Point],
+    widths: &[i64],
+    clip: impl IntoIterator<Item = &'a Polygon>,
+) -> Result<Vec<Vec<(Point, i64)>>, ClipError> {
+    let mut clipper = Sweep::new();
+    clipper.add_marked(path, |index| Width(widths[index]), Role::Subject, false);
+    clip.into_iter().for_each(|polygon| clipper.add_path(&polygon.points, Width(0), Role::Clip, true));
+
+    let (tree, _) = clipper.execute_marked(operation, FillRule::NonZero)?;
+    let parts = in_order(tree).into_iter().map(|part| {
+        let with_width = |spot: Spot<Width>| {
+            let point = Point::from(spot);
+            // A corner of what cuts it has no width.
+            let width = if spot.mark.0 == 0 && path.len() > 2 { width_at(point, path, widths) } else { spot.mark.0 };
+            (point, width)
+        };
+        part.into_iter().map(with_width).collect()
+    });
+
+    Ok(parts.collect())
+}
+
+/// How wide a path is where it is closest to `point`.
+fn width_at(point: Point, path: &[Point], widths: &[i64]) -> i64 {
+    let distance = |a: Point, b: Point| a.distance_squared(b);
+    let mut closest = (f64::MAX, Point::default(), 0);
+
+    for (index, side) in path.windows(2).enumerate() {
+        let place = closest_on(point, side[0], side[1]);
+        let away = distance(place, point);
+
+        if away < closest.0 {
+            closest = (away, place, index);
+        }
+    }
+
+    let (_, place, index) = closest;
+    let share = distance(place, path[index]).sqrt() / distance(path[index + 1], path[index]).sqrt();
+
+    (widths[index] as f64 + share * (widths[index + 1] - widths[index]) as f64) as i64
+}
+
+fn closest_on(point: Point, a: Point, b: Point) -> Point {
+    if a == b {
+        return a;
+    }
+
+    let (ax, ay, bx, by) = (a.x as f64, a.y as f64, b.x as f64, b.y as f64);
+    let (x, y) = (bx - ax, by - ay);
+    let share = ((bx - point.x as f64) * x + (by - point.y as f64) * y) / (x * x + y * y);
+
+    if (0.0..=1.0).contains(&share) {
+        let between = |a: f64, b: f64| (share * a + (1.0 - share) * b) as i64;
+        Point::new(between(ax, bx), between(ay, by))
+    } else if a.distance_squared(point) < b.distance_squared(point) {
+        a
+    } else {
+        b
+    }
 }
 
 /// As [`cut_paths`], for closed contours: a part that runs through a contour's first point is one part, not two.

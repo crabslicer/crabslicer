@@ -31,7 +31,7 @@ H
 # as x86 does, everywhere; -ffp-contract=off and x86_rounding.hpp make an ARM build of the reference do the same. So
 # does x86_to_integer() below, for numbers too large for an integer, and -fwrapv for sums that are.
 FLAGS=(-std=c++17 -O2 -w -DNDEBUG -ffp-contract=off -fwrapv -include x86_rounding.hpp -DBOOST_ALL_DYN_LINK -ffunction-sections -fdata-sections
-    -Ibuild -I"$SOURCE/src" -I"$SOURCE/src/libslic3r" -isystem "$SOURCE/deps_src")
+    -Ibuild -I. -I"$SOURCE/src" -I"$SOURCE/src/libslic3r" -I"$SOURCE/src/libslic3r/Arachne" -I"$SOURCE/src/libslic3r/Geometry" -isystem "$SOURCE/deps_src")
 for dep in admesh clipper semver ankerl libigl nlohmann fast_float libnest2d qhull/src mcut miniz eigen; do
     FLAGS+=(-isystem "$SOURCE/deps_src/$dep")
 done
@@ -47,7 +47,9 @@ for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingB
     BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
     PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder PlaceholderParser \
     GCode/AdaptivePAProcessor GCode/AdaptivePAInterpolator GCode/PchipInterpolatorHelper GCode/GCodeProcessor GCode/ToolOrdering GCodeReader LocalesUtils \
-    Preset PresetBundle AppConfig; do
+    Preset PresetBundle AppConfig Geometry/Voronoi Geometry/VoronoiUtils Arachne/SkeletalTrapezoidationGraph Arachne/WallToolPaths \
+    Arachne/BeadingStrategy/{BeadingStrategy,BeadingStrategyFactory,DistributedBeadingStrategy,LimitedBeadingStrategy} \
+    Arachne/BeadingStrategy/{OuterWallInset,Redistribute,Widening}BeadingStrategy Arachne/utils/{ExtrusionLine,PolylineStitcher,SquareGrid}; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
 done
 
@@ -59,7 +61,7 @@ SORT=std::stable_sort
 KEPT='ipRectilinear|ipAlignedRectilinear|ipCrossHatch|ipMonotonic|ipGrid|ipTriangles|ipStars|ipCubic|ipMonotonicLine'
 PATTERNS="/case ($KEPT):/!s/return new Fill[A-Za-z0-9:]+\\(\\);/return new FillRectilinear();/"
 for name in TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/RegionExpansion Fill/Fill Fill/FillBase \
-    Fill/FillRectilinear ShortestPath GCode GCode/CoolingBuffer GCode/SeamPlacer; do
+    Fill/FillRectilinear ShortestPath GCode GCode/CoolingBuffer GCode/SeamPlacer Arachne/SkeletalTrapezoidation; do
     mkdir -p "build/$(dirname "$name")"
     file="$SOURCE/src/libslic3r/$name.cpp"
     case "$name" in
@@ -68,8 +70,6 @@ for name in TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/Re
     # Several lines beside each other need Clipper2, and are not in the port.
     Fill/FillBase) awk '/Fill Multiline -Clipper2 version/ { print "}"; exit } { print }' "$file" |
         sed -E -e '/Clipper2Utils.hpp/d' -e "$PATTERNS" ;;
-    # Walls whose width varies are not in the port either.
-    LayerRegion) sed 's/g\.process_arachne();/throw Slic3r::RuntimeError("no such walls");/' "$file" ;;
     # G-code is only written, and not read again to tell how long it takes.
     # A printer with a bed that moves or with two nozzles would take its picture of a layer twice: the second time in
     # the middle of the layer, which is meant for Bambu Lab's printers only.
@@ -110,6 +110,23 @@ struct InOrder : std::vector<std::pair<double, Vec2d>> {\
 };/' "$SOURCE/src/libslic3r/BridgeDetector.hpp" | copy build/BridgeDetector.hpp
 grep -q 'InOrder directions' build/BridgeDetector.hpp
 
+# Walls whose width varies. Boost's Voronoi diagram sorts the ends of the lines too, and each is there twice.
+for name in voronoi voronoi_builder; do
+    mkdir -p build/boost/polygon
+    sed -E -e "s/std::sort\(/$SORT(/" -e 's|#include "([a-z_/]+\.hpp)"|#include <boost/polygon/\1>|' \
+        "$DEPS/include/boost/polygon/$name.hpp" | copy "build/boost/polygon/$name.hpp"
+done
+grep -q "$SORT(site_events_" build/boost/polygon/voronoi_builder.hpp
+mkdir -p build/Geometry
+# What checks the diagram, with cgal.hpp in place of CGAL, and without what only an assertion uses.
+{
+    printf '#include "cgal.hpp"\n'
+    awk '/^#include <CGAL/ || /class Epick/ { next } /^bool VoronoiUtilsCgal::is_voronoi_diagram_planar_intersection/ { skipped = 1 } !skipped { print } /^}/ { skipped = 0 }' \
+        "$SOURCE/src/libslic3r/Geometry/VoronoiUtilsCgal.cpp" |
+        sed -e '/^class MP_Float;$/d' -e 's/(const Point &pt) { return {pt.x(), pt.y()}; }/(const Point \&pt) { return {double(pt.x()), double(pt.y())}; }/'
+} | copy build/Geometry/VoronoiUtilsCgal.cpp
+FILES+=(build/Geometry/VoronoiUtilsCgal.cpp)
+
 # EdgeGrid.cpp includes it for pictures that it never draws here.
 : | copy build/png.h
 
@@ -130,12 +147,17 @@ awk '/^size_t get_utf8_sequence_length\(const char/ { inside = 1 } inside { prin
 grep -q 0xC0 build/utf8_length.inc
 
 # The wall generator as it is, but for the gaps between walls: it gives their outlines to walls.cpp, where OrcaSlicer
-# would go on to fill them with lines.
+# would go on to fill them with lines. Where OrcaSlicer goes through a hash table, this takes what came first.
 sed -e 's/^#include "PerimeterGenerator.hpp"/&\
+#include "in_order.hpp"\
 namespace Slic3r { void reference_gap(const ExPolygon \&gap); }/' \
     -e 's/ex\.medial_axis(min, max, &polylines);/reference_gap(ex);/' \
+    -e 's/std::unordered_set<int>/InOrderSet/g' \
+    -e 's/std::unordered_map<Point, PointInfo, PointHash>/InOrderMap<Point, PointInfo>/' \
+    -e "s/std::sort(/$SORT(/g" \
     "$SOURCE/src/libslic3r/PerimeterGenerator.cpp" > build/PerimeterGenerator.new
 [ "$(grep -c 'reference_gap(' build/PerimeterGenerator.new)" = 2 ]
+[ "$(grep -c 'InOrder\(Set\|Map\)' build/PerimeterGenerator.new)" = 6 ]
 cmp -s build/PerimeterGenerator.new build/PerimeterGenerator.cpp ||
     cp build/PerimeterGenerator.new build/PerimeterGenerator.cpp
 FILES+=(build/PerimeterGenerator.cpp)
@@ -150,9 +172,12 @@ grep -q 'InvalidExt' build/GCode/Thumbnails.cpp
 FILES+=(build/GCode/Thumbnails.cpp)
 [ -e build/semver.o ] || clang -O2 -w -c "$SOURCE/deps_src/semver/semver.c" -o build/semver.o
 
+# Not all at once: a compiler takes up to a gigabyte of memory.
+JOBS=${JOBS:-3}
+
 # Everything is built again when the flags or what the files share change.
 echo "${FLAGS[@]}" | copy build/flags
-SHARED=(build/flags x86_rounding.hpp no_step.hpp build/clipper/clipper.cpp build/BridgeDetector.hpp)
+SHARED=(build/flags x86_rounding.hpp no_step.hpp cgal.hpp in_order.hpp build/boost/polygon/voronoi_builder.hpp build/clipper/clipper.cpp build/BridgeDetector.hpp)
 OBJECTS=() PIDS=()
 for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
@@ -160,6 +185,7 @@ for file in "${FILES[@]}"; do
     newer=("$file" "${SHARED[@]}")
     case "$file" in */*) ;; *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc) ;; esac
     if [ ! -e "$object" ] || [ -n "$(find "${newer[@]}" -newer "$object")" ]; then
+        while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.1; done
         clang++ "${FLAGS[@]}" -c "$file" -o "$object" & PIDS+=($!)
     fi
 done

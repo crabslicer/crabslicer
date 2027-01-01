@@ -11,7 +11,7 @@ use crabslicer_toolpaths::{
 use crate::walls::wall_numbers;
 
 /// How many numbers the settings of walls and infill take together.
-const INFILL_NUMBERS: usize = 80;
+const INFILL_NUMBERS: usize = 91;
 
 /// All the settings of one print.
 #[derive(Clone, Copy)]

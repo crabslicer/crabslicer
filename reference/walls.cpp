@@ -25,6 +25,7 @@ void Slic3r::reference_gap(const ExPolygon &gap) { gaps.push_back(gap); }
 namespace Slic3r::Feature::FuzzySkin {
 void    group_region_by_fuzzify(PerimeterGenerator &) {}
 Polygon apply_fuzzy_skin(const Polygon &polygon, const PerimeterGenerator &, size_t, bool) { return polygon; }
+void    apply_fuzzy_skin(Arachne::ExtrusionLine *, const PerimeterGenerator &, bool) {}
 }
 
 // Only thin walls and extra walls on overhangs get here, and those are off.
@@ -56,20 +57,28 @@ static unsigned bits(float value)
     return result;
 }
 
-static void print(const ExtrusionLoop &loop, size_t number)
+static void print(const ExtrusionPaths &paths, const char *kind, int depth, size_t number)
 {
-    const char *kind = loop.loop_role() == elrHole ? "hole" : loop.loop_role() == elrInternal ? "innermost" : "outline";
-    for (const ExtrusionPath &path : loop.paths) {
+    for (const ExtrusionPath &path : paths) {
         const char *role = path.role() == erExternalPerimeter ? "outer" : path.role() == erPerimeter ? "inner" :
                            path.role() == erOverhangPerimeter ? "overhang" : "unexpected";
         Points points;
         for (const auto &point : path.polyline.points)
             points.emplace_back(point.x(), point.y());
         char name[200];
-        snprintf(name, sizeof(name), "loop/%zu/%s/%d/%s/%x/%x/%x", number, kind, loop.inset_idx, role,
+        snprintf(name, sizeof(name), "loop/%zu/%s/%d/%s/%x/%x/%x", number, kind, depth, role,
                  bits(path.width), bits(path.height), bits(float(path.mm3_per_mm)));
         print(name, points);
     }
+}
+
+static void print(const ExtrusionEntity &entity, size_t number)
+{
+    if (auto *line = dynamic_cast<const ExtrusionMultiPath*>(&entity))
+        return print(line->paths, "line", line->inset_idx, number);
+    const auto &loop = dynamic_cast<const ExtrusionLoop&>(entity);
+    const char *kind = loop.loop_role() == elrHole ? "hole" : loop.loop_role() == elrInternal ? "innermost" : "outline";
+    print(loop.paths, kind, loop.inset_idx, number);
 }
 
 WallSettings read_wall_settings(const std::vector<double> &numbers)
@@ -117,6 +126,15 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
     object.brim_width.value                      = number() != 0 ? 5 : 0;
     vase_bottom_layers                           = int(number());
 
+    object.wall_generator.value = number() != 0 ? PerimeterGeneratorType::Arachne : PerimeterGeneratorType::Classic;
+    for (auto *percent : { &object.wall_transition_length, &object.wall_transition_filter_deviation, &object.min_bead_width,
+                           &object.initial_layer_min_bead_width, &object.min_feature_size })
+        percent->value = number();
+    for (auto *value : { &object.wall_transition_angle, &object.min_length_factor, &object.wall_maximum_resolution,
+                         &object.wall_maximum_deviation })
+        value->value = number();
+    object.wall_distribution_count.value = int(number());
+
     return settings;
 }
 
@@ -146,14 +164,18 @@ void print_walls(const std::vector<ExPolygons> &layers, const std::vector<double
         generator.ext_perimeter_flow = line(1);
         generator.overhang_flow      = values[4] != 0 ? Flow::bridging_flow(float(values[3]), float(settings.nozzle)) : line(3);
         generator.solid_infill_flow  = line(5);
-        generator.process_classic();
+        bool is_vase = settings.vase_bottom_layers >= 0 && i >= size_t(settings.vase_bottom_layers);
+        if (settings.object.wall_generator.value == PerimeterGeneratorType::Arachne && !is_vase)
+            generator.process_arachne();
+        else
+            generator.process_classic();
 
         printf("%s", heading);
         for (const ExtrusionEntity *island : walls.entities) {
             printf("island\n");
             size_t count = 0;
             for (const ExtrusionEntity *entity : dynamic_cast<const ExtrusionEntityCollection&>(*island).entities)
-                print(dynamic_cast<const ExtrusionLoop&>(*entity), count ++);
+                print(*entity, count ++);
         }
         for (const Surface &surface : infill.surfaces)
             print("infill", surface.expolygon);

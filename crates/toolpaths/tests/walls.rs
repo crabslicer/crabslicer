@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! OrcaSlicer has no tests of its classic walls by themselves. These say what the walls are for; that they are the
+//! OrcaSlicer has no tests of its walls by themselves. These say what the walls are for; that they are the
 //! same as OrcaSlicer's to the last digit is for the conformance tool.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_geometry::{Point, Polygon, Region, path_length};
 use crabslicer_toolpaths::{
-    Flow, LayerWalls, Length, LoopKind, OverhangReversal, ToolpathError, WallDirection, WallKind, WallLoop, WallParams,
-    WallSequence, make_walls,
+    Flow, LayerWalls, Length, LoopKind, OverhangReversal, ToolpathError, VariableWidth, WallDirection, WallKind,
+    WallLoop, WallParams, WallSequence, make_walls,
 };
 
 const MM: i64 = 1_000_000;
@@ -30,7 +30,12 @@ fn ring() -> Region {
     Region::new(rectangle(0, 0, 20 * MM, 20 * MM), vec![hole])
 }
 
+/// With lines of one width.
 fn usual() -> WallParams {
+    WallParams { variable_width: None, ..WallParams::usual(0.4, 0.2).unwrap() }
+}
+
+fn variable() -> WallParams {
     WallParams::usual(0.4, 0.2).unwrap()
 }
 
@@ -269,4 +274,66 @@ fn settings_that_make_no_sense_are_errors() {
     let mut params = usual();
     params.flows.inner = Flow::new(1e-5, 1e-6).unwrap();
     assert_eq!(error(params), ToolpathError::LineTooNarrow);
+}
+
+/// In square millimetres, the area that is filled by lines.
+fn covered(walls: &[WallLoop]) -> f64 {
+    let paths = walls.iter().flat_map(|wall| &wall.paths);
+
+    paths.map(|path| path_length(&path.points) / MM as f64 * path.flow.area() / f64::from(path.flow.height())).sum()
+}
+
+#[test]
+fn lines_get_wider_to_fill_what_is_too_narrow_for_another() {
+    // Two lines are 0.9 mm wide at most, three at least 1.1 mm.
+    for width in [700_000, 900_000, 1_000_000, 1_200_000] {
+        let rib = Region::new(rectangle(0, 0, 20 * MM, width), Vec::new());
+        let area = rib.area() / (MM * MM) as f64;
+        let [classic, fitted] = [usual(), variable()].map(|params| {
+            let layers = walls_of(&[vec![rib.clone()]], &params);
+            covered(&layers[0].islands[0]) / area
+        });
+
+        assert!((0.8..1.03).contains(&fitted), "{width}: {fitted}");
+        assert!((fitted - 1.0).abs() < (classic - 1.0).abs() + 0.03, "{width}: {fitted} {classic}");
+    }
+}
+
+#[test]
+fn a_part_as_thin_as_a_line_is_one_open_line() {
+    let rib = Region::new(rectangle(0, 0, 20 * MM, 350_000), Vec::new());
+    assert!(walls_of(&[vec![rib.clone()]], &usual())[0].islands.iter().all(Vec::is_empty));
+
+    let layers = walls_of(&[vec![rib]], &variable());
+    let [wall] = &layers[0].islands[0][..] else {
+        panic!("one line");
+    };
+    let length: f64 = wall.paths.iter().map(|path| path_length(&path.points)).sum();
+
+    assert_eq!(wall.kind, LoopKind::Open);
+    assert_eq!(wall.paths[0].kind, WallKind::Outer);
+    assert!((18.0..20.0).contains(&(length / MM as f64)));
+}
+
+#[test]
+fn a_wedge_has_lines_that_change_width() {
+    let points = [(0, 0), (30 * MM, 0), (30 * MM, 2 * MM)].map(|(x, y)| Point::new(x, y));
+    let layers = walls_of(&[vec![Region::new(Polygon::new(points.to_vec()), Vec::new())]], &variable());
+    let paths = || layers[0].islands[0].iter().flat_map(|wall| &wall.paths);
+    let widths = || paths().map(|path| path.flow.width());
+
+    let (least, most) = (widths().fold(f32::MAX, f32::min), widths().fold(0.0, f32::max));
+    assert!(most - least > 0.1, "{least} to {most}");
+}
+
+#[test]
+fn refuses_widths_that_no_lines_fit() {
+    for broken in [
+        VariableWidth { transition_angle: 0.5, ..VariableWidth::default() },
+        VariableWidth { transition_length: f64::NAN, ..VariableWidth::default() },
+        VariableWidth { spread: 0, ..VariableWidth::default() },
+    ] {
+        let params = WallParams { variable_width: Some(broken), ..variable() };
+        assert_eq!(make_walls(&[], &params, &|| false), Err(ToolpathError::OutOfRange));
+    }
 }

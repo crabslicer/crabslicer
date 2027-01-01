@@ -9,7 +9,8 @@ use crabslicer_geometry::Point;
 use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
 use crabslicer_toolpaths::{
-    Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, WallDirection, WallParams, WallSequence,
+    Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallDirection, WallParams,
+    WallSequence,
 };
 
 use crate::gcode::printed;
@@ -174,27 +175,39 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         cases.push(wall_case(name, mesh.clone(), params, walls, heights));
     }
 
-    for (index, (name, print)) in prints().into_iter().enumerate() {
-        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
-        let areas = Stage::Areas(Box::new(print));
-        cases.push(Case { name, mesh: mesh.clone(), stage: areas, params, heights: heights.clone() });
-    }
+    for variable_width in [None, Some(VariableWidth::default())] {
+        let named = |name: &'static str| -> &'static str {
+            if variable_width.is_some() { format!("arachne, {name}").leak() } else { name }
+        };
 
-    for (index, (name, print)) in filled_prints().into_iter().enumerate() {
-        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
-        let fills = Stage::Fills(Box::new(print));
-        cases.push(Case { name, mesh: mesh.clone(), stage: fills, params, heights: heights.clone() });
-    }
+        for (index, (name, print)) in prints(variable_width).into_iter().enumerate() {
+            let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+            let areas = Stage::Areas(Box::new(print));
+            cases.push(Case { name: named(name), mesh: mesh.clone(), stage: areas, params, heights: heights.clone() });
+        }
 
-    for (index, (name, print, gcode)) in printed().into_iter().enumerate() {
-        let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+        for (index, (name, print)) in filled_prints(variable_width).into_iter().enumerate() {
+            let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+            let fills = Stage::Fills(Box::new(print));
+            cases.push(Case { name: named(name), mesh: mesh.clone(), stage: fills, params, heights: heights.clone() });
+        }
 
-        for (name, parts) in [
-            (name, Part::whole(heights.len())),
-            (format!("{name}, several objects").leak(), Part::several(heights.len())),
-        ] {
-            let gcode = Stage::Gcode(Box::new((print, gcode, parts)));
-            cases.push(Case { name, mesh: mesh.clone(), stage: gcode, params, heights: heights.clone() });
+        for (index, (name, print, gcode)) in printed(variable_width).into_iter().enumerate() {
+            let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
+
+            for (name, parts) in [
+                (name, Part::whole(heights.len())),
+                (format!("{name}, several objects").leak(), Part::several(heights.len())),
+            ] {
+                let gcode = Stage::Gcode(Box::new((print, gcode, parts)));
+                cases.push(Case {
+                    name: named(name),
+                    mesh: mesh.clone(),
+                    stage: gcode,
+                    params,
+                    heights: heights.clone(),
+                });
+            }
         }
     }
 
@@ -202,9 +215,9 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
 }
 
 /// Settings that between them reach every part of the infill.
-fn prints() -> Vec<(&'static str, Print)> {
+fn prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Print)> {
     let expect = "these widths are usable";
-    let walls = WallParams::usual(0.4, 0.2).expect(expect);
+    let walls = WallParams { variable_width, ..WallParams::usual(0.4, 0.2).expect(expect) };
     let print = |infill| Print::new(infill, walls).expect(expect);
 
     let usual = InfillParams::usual(0.4, 0.2);
@@ -237,9 +250,9 @@ fn prints() -> Vec<(&'static str, Print)> {
 }
 
 /// Settings that between them draw every pattern, closely and widely spaced, joined and not.
-fn filled_prints() -> Vec<(&'static str, Print)> {
+fn filled_prints(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Print)> {
     let expect = "these widths are usable";
-    let walls = WallParams::usual(0.4, 0.2).expect(expect);
+    let walls = WallParams { variable_width, ..WallParams::usual(0.4, 0.2).expect(expect) };
     let print = |infill| Print::new(infill, walls).expect(expect);
 
     let usual = InfillParams::usual(0.4, 0.2);
@@ -322,10 +335,43 @@ fn filled_prints() -> Vec<(&'static str, Print)> {
 }
 
 /// Settings that between them reach every part of the wall generator.
+/// Each with lines of one width, and with lines that vary.
 fn wall_params() -> Vec<(&'static str, WallParams)> {
+    let even = even_wall_params();
+    let variable = even.iter().enumerate().map(|(index, &(name, params))| {
+        let name: &str = name.replace("walls", "arachne").leak();
+        // Some with settings of their own.
+        let variable_width = match index % 4 {
+            0 | 2 => VariableWidth::default(),
+            1 => VariableWidth {
+                transition_length: 60.0,
+                transition_angle: 25.0,
+                least_width: 60.0,
+                least_feature: 10.0,
+                spread: 3,
+                ..VariableWidth::default()
+            },
+            _ => VariableWidth {
+                transition_margin: 5.0,
+                least_length: 2.0,
+                first_layer_least_width: 50.0,
+                resolution: 0.1,
+                deviation: 0.01,
+                spread: 2,
+                ..VariableWidth::default()
+            },
+        };
+
+        (name, WallParams { variable_width: Some(variable_width), ..params })
+    });
+
+    even.iter().copied().chain(variable).collect()
+}
+
+fn even_wall_params() -> Vec<(&'static str, WallParams)> {
     let expect = "these widths are usable";
     let line = |width| Flow::new(width, 0.2).expect(expect);
-    let usual = WallParams::usual(0.4, 0.2).expect(expect);
+    let usual = WallParams { variable_width: None, ..WallParams::usual(0.4, 0.2).expect(expect) };
 
     let uneven = Flows {
         outer: line(0.42),

@@ -17,7 +17,7 @@ use crabslicer_clipper::{
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{SurfaceParams, find_surfaces};
 use crabslicer_toolpaths::{
-    Flow, Flows, Length, OverhangReversal, WallDirection, WallParams, WallSequence, make_walls,
+    Flow, Flows, Length, OverhangReversal, VariableWidth, WallDirection, WallParams, WallSequence, make_walls,
 };
 
 use crate::walls::{named_walls, wall_numbers};
@@ -26,7 +26,7 @@ use crate::{Failure, PLAIN, canonical, decode, named};
 /// Few enough for one run of the reference to be quick to repeat.
 const CASES_PER_ROUND: usize = 5000;
 
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 11] = [
     "paths",
     "strictly simple",
     "tree",
@@ -37,6 +37,7 @@ const KINDS: [&str; 10] = [
     "simplify",
     "surfaces",
     "walls",
+    "walls of varying width",
 ];
 const OPERATIONS: [Operation; 4] = [Operation::Intersection, Operation::Union, Operation::Difference, Operation::Xor];
 const RULES: [FillRule; 4] = [FillRule::EvenOdd, FillRule::NonZero, FillRule::Positive, FillRule::Negative];
@@ -143,7 +144,26 @@ impl Random {
             keeps_arcs: self.below(2) == 0,
             starts_outside_on_first_layer: self.below(4) == 0,
             vase_bottom_layers: (self.below(6) == 0).then_some(1),
+            variable_width: None,
             ..WallParams::usual(0.4, 0.2).expect("OrcaSlicer's own settings")
+        }
+    }
+
+    fn variable_width(&mut self) -> VariableWidth {
+        let mut percent = |least: u64, most: u64| (least + self.below(most - least + 1)) as f64;
+
+        // OrcaSlicer leaves percents of zero to chance.
+        VariableWidth {
+            transition_length: percent(1, 200),
+            transition_margin: percent(1, 60),
+            transition_angle: percent(1, 59),
+            least_width: percent(1, 110),
+            first_layer_least_width: percent(1, 110),
+            least_feature: percent(1, 100),
+            least_length: percent(0, 50) / 20.0,
+            resolution: percent(5, 500) / 1000.0,
+            deviation: percent(5, 50) / 1000.0,
+            spread: percent(1, 4) as i32,
         }
     }
 
@@ -152,7 +172,12 @@ impl Random {
         let grid = [6, 16, 1000, 100_000_000, 1_000_000_000_000][self.below(5) as usize];
         let (kind, corner) = (self.below(KINDS.len() as u64) as usize, self.below(3) as usize);
         // Thinner walls do not count as any, and thicker ones are refused.
-        let grid = if kind == 9 { grid.clamp(1000, 100_000_000_000) } else { grid };
+        let grid = match kind {
+            9 => grid.clamp(1000, 100_000_000_000),
+            // Of a size that can be printed.
+            10 => [2_000_000, 10_000_000, 50_000_000][self.below(3) as usize],
+            _ => grid,
+        };
         let mut delta = || (self.below(2001) as f32 / 1000.0 - 1.0) * (grid as f32 / 4.0).max(6.0);
         let deltas = [delta(), delta()];
         let size = f64::from(deltas[0].abs().max(deltas[1].abs()));
@@ -164,7 +189,11 @@ impl Random {
         };
         let (subject_count, clip_count) = (self.below(4) + 1, if !(4..8).contains(&kind) { self.below(4) } else { 0 });
 
-        let walls = (kind == 9).then(|| self.walls(grid as f64 * 1e-6));
+        let mut walls = (kind >= 9).then(|| self.walls(grid as f64 * 1e-6));
+
+        if let Some(walls) = walls.as_mut().filter(|_| kind == 10) {
+            walls.variable_width = Some(self.variable_width());
+        }
 
         Case {
             kind,
@@ -236,7 +265,11 @@ fn run_port(case: &Case) -> Result<Vec<(String, Region)>, Failure> {
     if let Some(params) = &case.walls {
         let layers = make_walls(&[outer.clone(), middle, outer], params, &|| false)?;
 
-        return Ok(layers.into_iter().flat_map(named_walls).collect());
+        let named = |(index, layer)| {
+            named_walls(layer, params.variable_width.is_none() || params.vase_bottom_layers.is_some_and(|b| index >= b))
+        };
+
+        return Ok(layers.into_iter().enumerate().flat_map(named).collect());
     }
 
     let params = SurfaceParams {
@@ -330,12 +363,13 @@ fn compare_round(reference: &Path, round: usize) -> Result<Tally, Failure> {
     }
 
     for (case, result) in cases.iter().zip(results) {
-        let is_failed = result.starts_with("failed");
+        let is_failed = result.ends_with("failed\n");
         let expected = if is_failed { Vec::new() } else { decode(&format!("layer\n{result}"))?.remove(0) };
         tally.areas += expected.len();
 
         match run_port(case) {
-            Err(_) if is_failed => tally.both_failed += 1,
+            // Where OrcaSlicer gives up on walls, the port may go on.
+            outcome if is_failed && (outcome.is_err() || case.kind == 10) => tally.both_failed += 1,
             Ok(actual) if !is_failed && actual == expected => tally.identical += 1,
             Ok(actual)
                 if !is_failed && case.walls.is_none() && canonical(actual.clone()) == canonical(expected.clone()) =>

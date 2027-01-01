@@ -3,6 +3,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <boost/log/core.hpp>
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
@@ -108,11 +110,27 @@ int main()
         }
 
         ExPolygons regions = union_ex(subject, rule);
-        if (kind == 9) {
+        if (kind >= 9) {
             std::vector<double> settings(WALL_NUMBERS);
             for (double &value : settings)
                 value = number();
-            print_walls({ regions, union_ex(clip, rule), regions }, settings, "");
+            // It gives up on lines without any width, and now and then it crashes: then only this case is lost.
+            fflush(stdout);
+            pid_t child = kind == 10 ? fork() : -1;
+            try {
+                if (child <= 0)
+                    print_walls({ regions, union_ex(clip, rule), regions }, settings, "");
+            } catch (const std::exception &) {
+                // Not even ended the usual way, which would move on in the input for both.
+                _exit(1);
+            }
+            if (child == 0) {
+                fflush(stdout);
+                _exit(0);
+            }
+            int status = 0;
+            if (child > 0 && (waitpid(child, &status, 0) != child || status != 0))
+                printf("failed\n");
             continue;
         }
         if (kind == 8) {

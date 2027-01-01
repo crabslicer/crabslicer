@@ -2,16 +2,17 @@
 // Ported from OrcaSlicer 2.4.2: PerimeterGenerator.cpp (process_classic and what it calls).
 
 use crabslicer_clipper::{
-    ClipError, Corner, FillRule, Operation, cut_contours, offset, offset_one_to_regions, offset_polygons,
+    ClipError, Corner, FillRule, Operation, cut_contours, cut_paths, offset, offset_one_to_regions, offset_polygons,
     offset_to_regions, offset_twice, simplify, simplify_to_polygons, trim_to_bounds, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 
+use crate::arachne::VariableWidth;
 use crate::top::split_top;
 use crate::{Flow, ToolpathError, for_each_layer, intersect, order_by_distance, polygons, subtract, unite_both};
 
 /// How much closer than usual two lines may be laid before one is left out.
-const LINE_OVERLAP: f64 = 0.4;
+pub(crate) const LINE_OVERLAP: f64 = 0.4;
 
 /// The same for the two sides of a small part's outer wall, which is then printed with a narrower line.
 const NARROW_LINE_OVERLAP: f64 = 0.22;
@@ -20,10 +21,10 @@ const NARROW_LINE_OVERLAP: f64 = 0.22;
 const LONGEST_NARROW_PART: f64 = 10.0;
 
 /// Added to a gap's sides when looking for others, and to a box around a wall.
-const MARGIN: i64 = 100;
+pub(crate) const MARGIN: i64 = 100;
 
 /// Shorter lengths than this many millimetres count as none.
-const LEAST_LENGTH: f64 = 1e-4;
+pub(crate) const LEAST_LENGTH: f64 = 1e-4;
 
 /// Lines closer than this many units could give walls without end.
 const LEAST_SPACING: i64 = 100;
@@ -139,6 +140,8 @@ pub struct WallParams {
     pub keeps_arcs: bool,
     /// Prints the first layer from the outside in, as is best beside a brim.
     pub starts_outside_on_first_layer: bool,
+    /// Makes lines wider and narrower where that fills thin parts better. `None` is all of one width.
+    pub variable_width: Option<VariableWidth>,
     /// Vase mode: above this many layers only the largest island is kept.
     pub vase_bottom_layers: Option<usize>,
 }
@@ -170,6 +173,7 @@ impl WallParams {
             resolution: 0.01,
             keeps_arcs: false,
             starts_outside_on_first_layer: false,
+            variable_width: Some(VariableWidth::default()),
             vase_bottom_layers: None,
         })
     }
@@ -188,6 +192,7 @@ impl WallParams {
         if !lengths.into_iter().all(is_usable)
             || !percents.iter().all(|percent| (0.0..=100.0).contains(percent))
             || !others.iter().flatten().all(is_length_usable)
+            || self.variable_width.is_some_and(|settings| !settings.is_usable())
         {
             return Err(ToolpathError::OutOfRange);
         }
@@ -236,9 +241,11 @@ pub enum LoopKind {
     /// An outline with no other outline inside it.
     InnermostOutline,
     Hole,
+    /// It does not end where it starts, as in a part too thin for two walls.
+    Open,
 }
 
-/// A closed wall. Each path begins where the one before ends.
+/// A wall, closed unless it is [`LoopKind::Open`]. Each path begins where the one before ends.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WallLoop {
     pub kind: LoopKind,
@@ -291,7 +298,8 @@ pub(crate) struct Sizes {
     pub inner_spacing: i64,
 }
 
-/// The walls of every layer, lowest first, each as wide as the one before ("classic"; Arachne varies the width).
+/// The walls of every layer, lowest first. Their lines are as wide as [`WallParams::flows`] says ("classic"), or vary
+/// around that ([`VariableWidth`], "Arachne").
 ///
 /// `is_cancelled` is asked now and then, possibly from several threads.
 pub fn make_walls(
@@ -323,27 +331,27 @@ struct Ring {
 
 /// Whether anything hangs over enough to turn the layer's walls.
 #[derive(Clone, Copy, Default)]
-struct Steep {
-    outlines: bool,
-    holes: bool,
+pub(crate) struct Steep {
+    pub outlines: bool,
+    pub holes: bool,
 }
 
 impl Steep {
-    fn of(&mut self, is_outline: bool) -> &mut bool {
+    pub(crate) fn of(&mut self, is_outline: bool) -> &mut bool {
         if is_outline { &mut self.outlines } else { &mut self.holes }
     }
 }
 
-struct Layer<'a> {
-    index: usize,
-    near: Neighbours<'a>,
-    params: &'a WallParams,
-    is_cancelled: &'a (dyn Fn() -> bool + Sync),
-    flows: Flows,
+pub(crate) struct Layer<'a> {
+    pub index: usize,
+    pub near: Neighbours<'a>,
+    pub params: &'a WallParams,
+    pub is_cancelled: &'a (dyn Fn() -> bool + Sync),
+    pub flows: Flows,
     narrow: Flow,
-    sizes: Sizes,
+    pub sizes: Sizes,
     /// What walls can rest on: the layer below, grown by half the nozzle.
-    support: Vec<Polygon>,
+    pub support: Vec<Polygon>,
 }
 
 impl<'a> Layer<'a> {
@@ -377,12 +385,21 @@ impl<'a> Layer<'a> {
     }
 
     fn make(&self, regions: &[Region]) -> Result<LayerWalls, ToolpathError> {
+        let mut walls = LayerWalls::default();
+
+        if let Some(settings) = self.params.variable_width.filter(|_| !self.params.is_vase(self.index)) {
+            for region in regions {
+                self.add_variable_island(region, &settings, &mut walls)?;
+            }
+
+            return Ok(walls);
+        }
+
         let centers = regions.iter().map(|region| {
             let Bounds { min, max } = Bounds::of_polygons([&region.outline]).unwrap_or_default();
             let center = Point::new((min.x + max.x) / 2, (min.y + max.y) / 2);
             (center, center)
         });
-        let mut walls = LayerWalls::default();
 
         for (region, _) in order_by_distance(&centers.collect::<Vec<_>>(), None) {
             self.add_island(&regions[region], &mut walls)?;
@@ -392,7 +409,7 @@ impl<'a> Layer<'a> {
     }
 
     /// The number of walls that are wanted.
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         let WallParams { walls, infill_density, .. } = *self.params;
         let has_infill = infill_density >= 1.0;
         let mut count = walls as usize;
@@ -512,16 +529,7 @@ impl<'a> Layer<'a> {
         let mut steep = Steep::default();
         let mut island = self.follow(&nest(outlines, holes), &mut steep, false)?;
 
-        if let Some(reversal) = self.params.overhang_reversal {
-            for wall in &mut island {
-                let is_outer = wall.paths.iter().any(|path| path.kind == WallKind::Outer);
-
-                if *steep.of(wall.kind != LoopKind::Hole) && !(reversal.is_only_inside && is_outer) {
-                    wall.reverse();
-                }
-            }
-        }
-
+        self.turn_steep(&mut island, steep);
         self.put_in_sequence(&mut island);
 
         if !island.is_empty() {
@@ -547,6 +555,21 @@ impl<'a> Layer<'a> {
         }
 
         self.add_infill(&left, made, resolution, top, walls)
+    }
+
+    /// Turns the walls of a layer where they hang over.
+    pub(crate) fn turn_steep(&self, walls: &mut [WallLoop], mut steep: Steep) {
+        let Some(reversal) = self.params.overhang_reversal else {
+            return;
+        };
+
+        for wall in walls.iter_mut().filter(|wall| wall.kind != LoopKind::Open) {
+            let is_outer = wall.paths.iter().any(|path| path.kind == WallKind::Outer);
+
+            if *steep.of(wall.kind != LoopKind::Hole) && !(reversal.is_only_inside && is_outer) {
+                wall.reverse();
+            }
+        }
     }
 
     /// Between the middles of the outer wall and the next.
@@ -713,7 +736,19 @@ impl<'a> Layer<'a> {
 
     /// Whether a wall reaches further than `threshold` beyond the layer below.
     fn is_steep(&self, polygon: &Polygon, bounds: Bounds, flow: Flow, threshold: Length) -> Result<bool, ClipError> {
-        let width = f64::from(flow.width());
+        let closed: Vec<Point> = polygon.points.iter().chain(polygon.points.first()).copied().collect();
+
+        self.reaches_beyond(&[&closed], bounds, flow.width().into(), threshold)
+    }
+
+    /// The same for paths as wide as `width`, which lie in `bounds`.
+    pub(crate) fn reaches_beyond(
+        &self,
+        paths: &[&[Point]],
+        bounds: Bounds,
+        width: f64,
+        threshold: Length,
+    ) -> Result<bool, ClipError> {
         let threshold = threshold.of(width);
 
         if threshold < LEAST_LENGTH {
@@ -727,7 +762,7 @@ impl<'a> Layer<'a> {
         let distance = self.params.scale.scaled(threshold - 0.5 * width) as f32;
         let reachable = offset_polygons(&below, distance, Corner::default())?;
 
-        Ok(!cut_contours(Operation::Difference, [polygon], &reachable)?.is_empty())
+        Ok(!cut_paths(Operation::Difference, paths.iter().copied(), &reachable)?.is_empty())
     }
 
     /// Loops come from the inside out.
@@ -814,7 +849,7 @@ impl<'a> Layer<'a> {
 }
 
 /// Cut off to whole units.
-fn shrink(spacing: i64, share: f64) -> i64 {
+pub(crate) fn shrink(spacing: i64, share: f64) -> i64 {
     (spacing as f64 * (1.0 - share)) as i64
 }
 

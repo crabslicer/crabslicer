@@ -14,7 +14,7 @@ use crabslicer_simulation::{FirmwareRetraction, Printer};
 use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
-    WallDirection, WallParams, WallSequence,
+    VariableWidth, WallDirection, WallParams, WallSequence,
 };
 
 use crate::combine::Values;
@@ -411,6 +411,18 @@ impl Settings {
             resolution: self.number("resolution", 0),
             keeps_arcs: self.is("enable_arc_fitting"),
             starts_outside_on_first_layer: false,
+            variable_width: (self.choice("wall_generator") == "arachne").then(|| VariableWidth {
+                transition_length: self.number("wall_transition_length", 0),
+                transition_margin: self.number("wall_transition_filter_deviation", 0),
+                transition_angle: self.number("wall_transition_angle", 0),
+                least_width: self.number("min_bead_width", 0),
+                first_layer_least_width: self.number("initial_layer_min_bead_width", 0),
+                least_feature: self.number("min_feature_size", 0),
+                least_length: self.number("min_length_factor", 0),
+                resolution: self.number("wall_maximum_resolution", 0),
+                deviation: self.number("wall_maximum_deviation", 0),
+                spread: self.number("wall_distribution_count", 0) as i32,
+            }),
             vase_bottom_layers: None,
         })
     }

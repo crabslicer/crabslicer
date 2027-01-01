@@ -95,7 +95,13 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             let surfaces = find_surfaces(&layers, params, &|| false)?;
             Ok(surfaces.into_iter().map(|layer| layer.into_iter().map(named).collect()).collect())
         }
-        Stage::Walls(params) => Ok(make_walls(&layers, params, &|| false)?.into_iter().map(named_walls).collect()),
+        Stage::Walls(params) => {
+            let is_vase = |layer| params.vase_bottom_layers.is_some_and(|bottom| layer >= bottom);
+            let has_depths = |layer| params.variable_width.is_none() || is_vase(layer);
+            let walls = make_walls(&layers, params, &|| false)?.into_iter().enumerate();
+
+            Ok(walls.map(|(layer, walls)| named_walls(walls, has_depths(layer))).collect())
+        }
         Stage::Areas(print) | Stage::Fills(print) => {
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;

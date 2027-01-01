@@ -4,10 +4,11 @@
 #include <vector>
 #include "libslic3r/ExPolygon.hpp"
 
-constexpr size_t WALL_NUMBERS = 40;
+constexpr size_t WALL_NUMBERS = 51;
 
-// Runs PerimeterGenerator::process_classic() on every layer of an object with one region. Prints for each layer the
-// heading, "island" before the walls of each, then a line for each path: loop/number/kind/depth/path kind/width/height/
-// area and its points, with the last three as the bits of the numbers. Then "infill", "inner" (infill without
-// overlap) and "gap" regions. The numbers are in the order that the conformance tool's wall_numbers() gives them.
+// Runs PerimeterGenerator::process_classic() or process_arachne() on every layer of an object with one region. Prints
+// for each layer the heading, "island" before the walls of each, then a line for each path: loop/number/kind/depth/path
+// kind/width/height/area and its points, with the last three as the bits of the numbers. Then "infill", "inner" (infill
+// without overlap) and "gap" regions. An open wall has the kind "line". The numbers are in the order that the
+// conformance tool's wall_numbers() gives them.
 void print_walls(const std::vector<Slic3r::ExPolygons> &layers, const std::vector<double> &numbers, const char *heading);
