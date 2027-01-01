@@ -5,7 +5,7 @@
 use crabslicer_view::{Color, LineKind, Palette};
 use eframe::egui::{
     Align2, Color32, Context, CornerRadius, FontId, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, TextStyle,
-    Theme, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, epaint::CubicBezierShape, pos2, vec2,
+    Theme, ThemePreference, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, epaint::CubicBezierShape, pos2, vec2,
 };
 
 pub struct Look {
@@ -161,6 +161,11 @@ fn screen(color: Color32) -> Color {
 }
 
 pub fn install(context: &Context) {
+    // Dark, unless something was chosen an earlier time.
+    if context.options(|options| options.theme_preference) == ThemePreference::System {
+        context.set_theme(Theme::Dark);
+    }
+
     for theme in [Theme::Dark, Theme::Light] {
         context.set_visuals_of(theme, Look::of(theme).visuals(theme));
     }
@@ -315,4 +320,21 @@ pub fn tab(ui: &mut Ui, look: &Look, name: &str, is_chosen: bool) -> Response {
 
     focus_ring(ui, look, &response);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_dark_until_light_is_chosen() {
+        let context = Context::default();
+        install(&context);
+        assert_eq!(context.options(|options| options.theme_preference), ThemePreference::Dark);
+
+        // The choice is there again the next time.
+        context.set_theme(Theme::Light);
+        install(&context);
+        assert_eq!(context.options(|options| options.theme_preference), ThemePreference::Light);
+    }
 }
