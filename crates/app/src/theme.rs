@@ -4,8 +4,9 @@
 
 use crabslicer_view::{Color, LineKind, Palette};
 use eframe::egui::{
-    Align2, Color32, Context, CornerRadius, FontId, Mesh, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind,
-    TextStyle, Theme, ThemePreference, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, epaint::CubicBezierShape, pos2, vec2,
+    Align2, Color32, Context, CornerRadius, FontId, Margin, Mesh, Rect, Response, Role, Sense, Shape, Stroke,
+    StrokeKind, TextStyle, Theme, ThemePreference, Ui, UiBuilder, Vec2, Visuals, WidgetInfo, epaint::CubicBezierShape,
+    pos2, vec2,
 };
 
 pub struct Look {
@@ -183,6 +184,7 @@ pub fn install(context: &Context) {
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.button_padding = vec2(9.0, 5.0);
         style.spacing.interact_size.y = 28.0;
+        style.spacing.window_margin = Margin::same(14);
         style.interaction.selectable_labels = false;
     });
 }

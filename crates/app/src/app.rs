@@ -32,7 +32,7 @@ const SIDE: f32 = 320.0;
 
 /// How many models the list shows at once, and how high each is.
 const MOST_NAMES: usize = 8;
-const NAME_HEIGHT: f32 = 26.0;
+const NAME_HEIGHT: f32 = 30.0;
 
 const MOST_COPIES: usize = 100;
 
@@ -294,6 +294,7 @@ pub struct App {
     colors_speed: bool,
     shows_shadow: bool,
     shows_about: bool,
+    shows_help: bool,
     /// Whether the box over the 3D view shows only its title, and the same for the move below it.
     is_folded: bool,
     is_move_folded: bool,
@@ -361,6 +362,7 @@ impl App {
             colors_speed: false,
             shows_shadow: true,
             shows_about: false,
+            shows_help: false,
             is_folded: false,
             is_move_folded: false,
         })
@@ -1041,6 +1043,10 @@ impl App {
                     if ui.button("About").clicked() {
                         self.shows_about ^= true;
                     }
+
+                    if ui.button("Help").on_hover_text("Mouse and keyboard (F1)").clicked() {
+                        self.shows_help ^= true;
+                    }
                 });
             });
         });
@@ -1312,7 +1318,7 @@ impl App {
         // Size and scale, or how many are selected.
         let rows = rows + if only.is_some() { 2 } else { 1 };
         // With the title, the copies, and the button to delete.
-        let others = 106.0 + 36.0 * rows as f32;
+        let others = if count > 1 { 114.0 } else { 106.0 } + 36.0 * rows as f32;
         // Above the buttons for the camera.
         let room = ((free.height() - 46.0 - others) / NAME_HEIGHT).max(2.0);
         let list = if count > 1 { room.min(count.min(MOST_NAMES) as f32) * NAME_HEIGHT } else { 0.0 };
@@ -1342,7 +1348,7 @@ impl App {
             }
 
             if count > 1 {
-                self.show_names(ui, list - 8.0);
+                self.show_names(ui, list);
             }
 
             if let Some((id, model, before)) = only {
@@ -1816,6 +1822,80 @@ impl App {
         });
     }
 
+    /// Everything that the mouse and the keyboard do in the 3D view.
+    fn show_help(&mut self, context: &egui::Context, look: &Look) {
+        let opens = |input: &egui::InputState| input.key_pressed(Key::F1) || input.key_pressed(Key::Questionmark);
+
+        if !context.text_edit_focused() && context.input(opens) {
+            self.shows_help ^= true;
+        }
+
+        if context.input(|input| input.key_pressed(Key::Escape)) {
+            self.shows_help = false;
+        }
+
+        let command = |key| context.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, key));
+        let redo = context.format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
+        let more = if context.os().is_mac() { "Shift or Cmd + click" } else { "Shift or Ctrl + click" };
+        let groups: [(&str, &[(String, &str)]); 3] = [
+            (
+                "View",
+                &[
+                    ("Drag".into(), "Turn the camera"),
+                    ("Shift + drag, or right-drag".into(), "Move the camera"),
+                    ("Scroll or pinch".into(), "Zoom"),
+                ],
+            ),
+            (
+                "Prepare",
+                &[
+                    ("Click".into(), "Select a model"),
+                    (more.into(), "Select more, or one less"),
+                    (command(Key::A), "Select all"),
+                    ("Drag, with Move chosen".into(), "Move what is selected"),
+                    (command(Key::D), "Clone"),
+                    ("Delete or Backspace".into(), "Delete"),
+                    (command(Key::Z), "Undo"),
+                    (format!("{redo} or {}", command(Key::Y)), "Redo"),
+                ],
+            ),
+            (
+                "Preview",
+                &[
+                    ("Space".into(), "Play or pause"),
+                    ("Left and right arrow".into(), "One move back or on, in the simulation"),
+                ],
+            ),
+        ];
+
+        egui::Window::new("Mouse and keyboard")
+            .open(&mut self.shows_help)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(context, |ui| {
+                ui.spacing_mut().interact_size.y = 20.0;
+
+                egui::Grid::new("help").num_columns(2).spacing(vec2(24.0, 4.0)).show(ui, |ui| {
+                    for (index, (name, rows)) in groups.into_iter().enumerate() {
+                        if index > 0 {
+                            ui.add_space(6.0);
+                            ui.end_row();
+                        }
+
+                        ui.heading(name);
+                        ui.end_row();
+
+                        for (keys, effect) in rows {
+                            ui.label(keys);
+                            ui.label(RichText::new(*effect).color(look.dim));
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+    }
+
     fn show_about(&mut self, context: &egui::Context) {
         egui::Window::new("About CrabSlicer")
             .open(&mut self.shows_about)
@@ -1905,6 +1985,7 @@ impl eframe::App for App {
         self.show_cameras(ui, look, free);
         self.show_footer(ui, look, footer);
         self.show_about(&context);
+        self.show_help(&context, look);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

@@ -74,13 +74,7 @@ The arrow in a box over the 3D view folds it down to its title, in Prepare and i
 Models turn red when part of them is outside the bed, or when they may overlap. That is judged by their outlines from
 above without dents, so a model that stands in another one's dent turns red too, and can still be sliced.
 
-| Keys | |
-|---|---|
-| Ctrl or Cmd + D | Clone once |
-| Delete or Backspace | Delete what is selected |
-| Ctrl or Cmd + A | Select all |
-| Ctrl or Cmd + Z | Undo |
-| Ctrl or Cmd + Shift + Z, or Y | Redo |
+**Help**, F1 or ? shows what the mouse and the keyboard do.
 
 The engine gets all models as one mesh. So the nozzle goes to what is nearest, and not from model to model as in
 OrcaSlicer, and the G-code for several models is not the same as OrcaSlicer's.
