@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://github.com/crabslicer/crabslicer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/crabslicer/crabslicer/ci.yml?branch=main&label=tests" alt="Tests"></a>
-    <a href="docs/porting.md"><img src="https://img.shields.io/badge/ported_from-OrcaSlicer_2.4.2-e2562c" alt="Ported from OrcaSlicer 2.4.2"></a>
+    <a href="docs/porting.md"><img src="https://img.shields.io/badge/ported_from-OrcaSlicer_2.5.5-e2562c" alt="Ported from OrcaSlicer 2.5.5"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-e2562c" alt="Licence: AGPL-3.0"></a>
   </p>
 
@@ -77,13 +77,14 @@ filament from OrcaSlicer's profiles.
 You don't have to trust a rewrite. OrcaSlicer's own C++ code is built beside the port, both get the same input, and
 their output is compared point by point.
 
-| | Compared | Identical to OrcaSlicer 2.4.2 |
+| | Compared | Identical to OrcaSlicer 2.5.5 |
 |---|---|---|
-| **Layers**, from 27 models sliced 114 ways, 18 of them all the way to G-code | 334,070 | 334,070 |
-| **Random polygons**, united, cut, offset, split into surfaces and given walls | 2,000,000 | 2,000,000 |
-| **Profiles**: every printer, quality and filament, with all of its settings | 9,795 | 9,795 |
-| **Whole prints**, one for each printer in the profiles, of 5 models | 4,675 | 4,675 |
+| **Layers**, from 27 models sliced 264 ways, 96 of them all the way to G-code | 818,400 | 818,400 |
+| **Random polygons**, united, cut, offset, split into surfaces and given walls | 1,999,383 | 1,999,383 |
+| **Profiles**: every printer, quality and filament, with all of its settings | 12,795 | 12,795 |
+| **Whole prints**, one for each of 1,184 printers, of the same 27 models | 31,968 | 31,968 |
 
+Two million random polygons were tried; OrcaSlicer itself gives up on the walls of the other 617.
 [docs/porting.md](docs/porting.md) tells how, and lists the few places where the port differs on purpose. OrcaSlicer's
 own tests are ported too, stage by stage.
 

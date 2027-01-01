@@ -1,5 +1,5 @@
-CrabSlicer is a port to Rust of parts of OrcaSlicer 2.4.2 (https://github.com/OrcaSlicer/OrcaSlicer, commit
-8500fcdccaa10b5099ac20d252af3a7c560046f1), begun in December 2026. It is an independent project, not made or endorsed by
+CrabSlicer is a port to Rust of parts of OrcaSlicer 2.5.5 (https://github.com/OrcaSlicer/OrcaSlicer, commit
+3c88cf761ea11187b6b7fb48b2e0dd85ddf8a49a), begun in December 2026. It is an independent project, not made or endorsed by
 the OrcaSlicer project.
 
 OrcaSlicer is licensed under the GNU Affero General Public License, version 3. It is based on Bambu Studio by Bambu Lab,

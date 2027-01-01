@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Tells what changed in OrcaSlicer since the version that this is a port of, in the parts that are ported.
 
-    reference/changes.py v2.5.5                         a report, as Markdown
-    reference/changes.py v2.5.5 --diff slice_mesh_ex    the changes in the functions with that in their name
+    reference/changes.py v2.6.0                         a report, as Markdown
+    reference/changes.py v2.6.0 --diff slice_mesh_ex    the changes in the functions with that in their name
 
 Which files and functions are ported comes from the "Ported from OrcaSlicer" lines in the Rust code. Comments, spaces
 and #includes do not count as changes. Needs git, and Python 3.9 or newer. OrcaSlicer's versions are kept in
@@ -469,13 +469,13 @@ def main():
     _, versions = ported()
     usual = versions.most_common(1)[0][0]
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    options.add_argument("version", help="the new version, such as v2.5.5")
+    options.add_argument("version", help="the new version, such as v2.6.0")
     options.add_argument("--since", default=usual, help=f"the old version, usually what is ported now ({usual})")
     options.add_argument("--diff", metavar="NAME", help="show the changes in the functions with this in their name")
     options = options.parse_args()
     for version in (options.version, options.since):
         if not re.fullmatch(r"v\d+\.\d+\.\d+[\w.-]*", version):
-            sys.exit(f"'{version}' is not a version such as v2.5.5")
+            sys.exit(f"'{version}' is not a version such as v2.6.0")
 
     old, new = fetch(options.since), fetch(options.version)
     if options.diff:

@@ -30,7 +30,7 @@
       <!-- From docs/porting.md, docs/app.md and crates/profiles/src/supported.rs. Change this page when they change. -->
       <section class="wrap opening">
         <h1>What works from OrcaSlicer.</h1>
-        <p class="lead">CrabSlicer is a port of OrcaSlicer 2.4.2, and not all of it is there yet. Here is what you can count on, and what you would miss.</p>
+        <p class="lead">CrabSlicer is a port of OrcaSlicer 2.5.5, and not all of it is there yet. Here is what you can count on, and what you would miss.</p>
         <p>When a profile asks for something that is missing, CrabSlicer uses the nearest thing it has. The app lists most of these changes below the settings.</p>
 
         <h2 class="group">Files</h2>
@@ -53,7 +53,7 @@
             <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
           </thead>
           <tbody>
-            <tr><th scope="row">OrcaSlicer’s own profiles</th><td><span class="state yes">Works</span></td><td>372 printers from 63 brands, with their qualities and filaments. A few are refused, and the app says why.</td></tr>
+            <tr><th scope="row">OrcaSlicer’s own profiles</th><td><span class="state yes">Works</span></td><td>462 printers from 71 brands, with their qualities and filaments. A few are refused, and the app says why.</td></tr>
             <tr><th scope="row">Bambu Lab printers</th><td><span class="state no">Not yet</span></td><td>They take a file of their own kind.</td></tr>
             <tr><th scope="row">Profiles of your own</th><td><span class="state no">Not yet</span></td><td>Only those that come with OrcaSlicer are read. <a href="https://github.com/crabslicer/crabslicer/issues/10">Issue 10</a></td></tr>
             <tr><th scope="row">Firmware</th><td><span class="state partly">Partly</span></td><td>Marlin, Klipper, RepRapFirmware and Repetier. No others.</td></tr>
@@ -177,7 +177,7 @@
           </div>
           <div class="stack">
             <h3 style="margin: 0">OrcaSlicer 2.5</h3>
-            <p>The move to OrcaSlicer 2.5.5 is under way. Until it is done, profiles and results are those of 2.4.2. <a href="https://github.com/crabslicer/crabslicer/issues/22">Follow the move</a></p>
+            <p>Profiles and results are those of OrcaSlicer 2.5.5. Most settings that are new in 2.5, such as rounded corners in infill, are not there yet.</p>
             <h3 style="margin: 12px 0 0">Not planned for now</h3>
             <p>Resin printing, CAD tools, and Bambu Lab’s closed networking plugin.</p>
             <h3 style="margin: 12px 0 0">Missing something?</h3>
@@ -186,17 +186,17 @@
         </div>
       </section>
 
-      <!-- The download as crabslicer.org sends it, lines of Rust and tests: counted on 1 January 2027. Speeds: from docs/app.md. -->
+      <!-- The download compressed with gzip, lines of Rust and tests: counted on 1 January 2027. Speeds: from docs/app.md. -->
       <section class="grey">
         <div class="wrap">
           <h2>CrabSlicer in numbers.</h2>
           <dl class="numbers">
-            <div><dt>The app in your browser</dt><dd><strong>3.8 MB</strong> to download, and 10.6 MB of WebAssembly once unpacked</dd></div>
-            <div><dt>Profiles</dt><dd><strong>One brand</strong> at a time. All 41 Creality printers take 0.16&nbsp;MB</dd></div>
-            <div><dt>Slicing in a browser</dt><dd><strong>2.6 seconds</strong> for 578,000 lines, on one processor core</dd></div>
-            <div><dt>Slicing on the desktop</dt><dd><strong>2.2 seconds</strong> for 1.9 million lines, on all cores</dd></div>
-            <div><dt>Written in Rust</dt><dd><strong>46,700 lines</strong> of code, with the app and the tests</dd></div>
-            <div><dt>Checked at every change</dt><dd><strong>276 tests</strong> on top of the comparison with OrcaSlicer</dd></div>
+            <div><dt>The app in your browser</dt><dd><strong>4.0 MB</strong> to download, and 11.1 MB of WebAssembly once unpacked</dd></div>
+            <div><dt>Profiles</dt><dd><strong>One brand</strong> at a time. All 57 Creality printers take 0.18&nbsp;MB</dd></div>
+            <div><dt>Slicing in a browser</dt><dd><strong>4.4 seconds</strong> for 542,000 lines, on one processor core</dd></div>
+            <div><dt>Slicing on the desktop</dt><dd><strong>1.7 seconds</strong> for 1.9 million lines, on all cores</dd></div>
+            <div><dt>Written in Rust</dt><dd><strong>58,200 lines</strong> of code, with the app and the tests</dd></div>
+            <div><dt>Checked at every change</dt><dd><strong>431 tests</strong> on top of the comparison with OrcaSlicer</dd></div>
           </dl>
           <p class="small">Measured on 1 January 2027. The speeds are those of an Apple M3 Pro.</p>
         </div>

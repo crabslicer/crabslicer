@@ -46,7 +46,7 @@
           <div class="row">
             <div>
               <h2>Look inside a slice.</h2>
-              <p>A small demo, with pictures from the app. Drag the slider to go through the layers of its sample crab: 135,621 lines of G&#8209;code, sliced in 0.9 seconds.</p>
+              <p>A small demo, with pictures from the app. Drag the slider to go through the layers of its sample crab: 137,505 lines of G&#8209;code, sliced in 1.5 seconds.</p>
             </div>
             <button class="plain small" id="crab-pause" type="button" hidden>Pause the crab</button>
           </div>
@@ -74,13 +74,13 @@
           <!-- The numbers are those of the README. -->
           <table class="proof">
             <thead>
-              <tr><th scope="col">Compared with OrcaSlicer 2.4.2</th><th scope="col">Identical</th></tr>
+              <tr><th scope="col">Compared with OrcaSlicer 2.5.5</th><th scope="col">Identical</th></tr>
             </thead>
             <tbody>
-              <tr><th scope="row">Random polygons, cut, joined and offset</th><td><strong>2,000,000</strong> of 2,000,000</td></tr>
-              <tr><th scope="row">Layers of 27 models, each sliced in many ways</th><td><strong>334,070</strong> of 334,070</td></tr>
-              <tr><th scope="row">Printer, quality and filament profiles</th><td><strong>9,795</strong> of 9,795</td></tr>
-              <tr><th scope="row">Whole prints of 5 models, one for each printer</th><td><strong>4,675</strong> of 4,675</td></tr>
+              <tr><th scope="row">Random polygons, cut, joined and offset, without 617 that OrcaSlicer gives up on</th><td><strong>1,999,383</strong> of 1,999,383</td></tr>
+              <tr><th scope="row">Layers of 27 models, each sliced in many ways</th><td><strong>818,400</strong> of 818,400</td></tr>
+              <tr><th scope="row">Printer, quality and filament profiles</th><td><strong>12,795</strong> of 12,795</td></tr>
+              <tr><th scope="row">Whole prints of those models, one for each printer</th><td><strong>31,968</strong> of 31,968</td></tr>
             </tbody>
           </table>
         </div>
@@ -117,8 +117,10 @@
           <div class="code">
             <p class="small">From a mesh to G&#8209;code</p>
             <pre tabindex="0"><code><i>// Cut the mesh into layers.</i>
+let heights = plan.layer_heights(size_z);
 let layers = slice_regions(
-    &amp;mesh, &amp;heights, &amp;regions, &amp;stop)?;
+    &amp;mesh, &amp;heights.middles(),
+    &amp;regions, &amp;stop)?;
 let surfaces = find_surfaces(
     &amp;layers, &amp;plan.surfaces, &amp;stop)?;
 
@@ -126,10 +128,11 @@ let surfaces = find_surfaces(
 let walls = make_walls(
     &amp;layers, &amp;plan.walls, &amp;stop)?;
 let areas = find_fill_areas(
-    &amp;layers, &amp;surfaces, &amp;walls,
-    &amp;plan.infill, &amp;stop)?;
+    &amp;layers, &amp;heights, &amp;surfaces,
+    &amp;walls, &amp;plan.infill, &amp;stop)?;
 let infill = make_infill(
-    &amp;areas, &amp;plan.infill, &amp;stop)?;
+    &amp;areas, &amp;heights,
+    &amp;plan.infill, &amp;stop)?;
 
 <i>// Write all objects for the printer.</i>
 let gcode = make_gcode(

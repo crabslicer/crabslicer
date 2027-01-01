@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Config.hpp, Config.cpp
+// Ported from OrcaSlicer 2.5.5: Config.hpp, Config.cpp
 
 //! The values of settings, read from text and written as it.
 
@@ -134,6 +134,8 @@ impl Value {
             };
             let items: Option<Vec<Item>> = match definition.kind {
                 Kind::Text => Some(unescape_list(text)?.into_iter().map(Item::Text).collect()),
+                // That is how another setting writes spaces above the bed.
+                Kind::Point if ["|", ";", ".."].iter().any(|sign| text.contains(sign)) => None,
                 Kind::Point => Some(parts(text, ',').map(|part| Item::Point(point(part))).collect()),
                 Kind::PointGroup => {
                     let group = |group| Item::Points(parts(group, ',').map(point).collect());
@@ -344,6 +346,7 @@ mod tests {
         assert_eq!(round_trip("gcode_flavor", "from the future"), "marlin");
         assert!(Settings::default().set("layer_height", "thin").is_err());
         assert!(Settings::default().set("nozzle_diameter", "nil").is_err());
+        assert!(Settings::default().set("bed_exclude_area", "0x0..10x10|0..5").is_err());
     }
 
     #[test]

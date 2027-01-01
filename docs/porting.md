@@ -1,6 +1,6 @@
 # How the port is done
 
-One stage at a time, from OrcaSlicer 2.4.2. A stage is finished when OrcaSlicer's tests for it are ported and
+One stage at a time, from OrcaSlicer 2.5.5. A stage is finished when OrcaSlicer's tests for it are ported and
 `crabslicer-conformance` finds no difference from the original code on the same input.
 
 ## Rules for the engine crates

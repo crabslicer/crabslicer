@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Geometry/VoronoiUtilsCgal.cpp.
+// Ported from OrcaSlicer 2.5.5: Geometry/VoronoiUtilsCgal.cpp.
 
 //! Whether the edges of a diagram cross, which rounding may make them do.
 

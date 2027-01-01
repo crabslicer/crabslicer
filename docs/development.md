@@ -70,13 +70,14 @@ cargo run --release -p crabslicer-conformance --features system-math -- whole re
 cargo run --release -p crabslicer-conformance --features system-math -- times reference/build/times reference/src/resources/profiles tests/data/bridge.obj 3000
 ```
 
-The script fetches OrcaSlicer 2.4.2 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
+The script fetches OrcaSlicer 2.5.5 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
 the libraries are; only macOS has been tried so far.
 
-- **`compare`** slices each model 133 ways: upright, turned, cut exactly along flat faces, with triangles missing or
+- **`compare`** slices each model 264 ways: upright, turned, cut exactly along flat faces, with triangles missing or
   flipped, torn into loose triangles, overlapping themselves, grown and shrunk, with tops, bottoms and bridges found for
-  different walls and settings, with walls of 21 kinds, with 35 kinds of solid layers and infill, and
-  all the way to G-code with 18 sets of settings, each for the model alone and for six copies of three objects.
+  different walls and settings. Then, each with classic and with Arachne walls: 24 kinds of walls, 38 kinds of solid
+  layers and infill, and all the way to G-code with 24 sets of settings, for the model alone and for six copies of three
+  objects.
 - **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, and finds the surfaces and
   walls of random layers, 5,000 a round.
 - **`profiles`** reads every profile, and fills in the G-code of each printer.
@@ -92,12 +93,12 @@ The original is built with small changes, so that exact ties, and rounding on AR
 
 ## See what a new OrcaSlicer changes
 
-This tells what changed since the version that the port is of, in what is ported: functions, settings, tests and
-profiles. It is the first step of [following a new release](https://github.com/crabslicer/crabslicer/issues/21).
+For a later version, such as 2.6.0, this tells what changed since the version that the port is of, in what is ported:
+functions, settings, tests and profiles. It is the first step of [following a new release](https://github.com/crabslicer/crabslicer/issues/21).
 
 ```sh
-./reference/changes.py v2.5.5 > target/changes.md
-./reference/changes.py v2.5.5 --diff make_expolygons
+./reference/changes.py v2.6.0 > target/changes.md
+./reference/changes.py v2.6.0 --diff make_expolygons
 ```
 
 That says what the code is like. To see what it does, build the reference of both versions, each in a folder of its own, and compare them with each other. For each case it counts the layers that are identical, in another order, the same shape with other points on straight lines, the same but for rounding, and different:

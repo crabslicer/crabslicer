@@ -42,9 +42,9 @@ turns, with `extruder_idler.obj` scaled up:
 
 | Height | Layers | Lines | Slicing | One picture, typical |
 | --- | --- | --- | --- | --- |
-| 150 mm | 750 | 560,287 | 0.6 s | 4.1 ms |
-| 250 mm | 1,250 | 1,949,506 | 2.2 s | 12.1 ms |
-| 250 mm | 3,125 | 3,879,234 | 3.2 s | 26.0 ms |
+| 150 mm | 750 | 557,260 | 0.6 s | 3.7 ms |
+| 250 mm | 1,250 | 1,941,347 | 1.7 s | 10.9 ms |
+| 250 mm | 3,125 | 3,862,476 | 3.5 s | 25.4 ms |
 
 A screen that shows 60 pictures a second leaves 16.7 ms for each, so the last one is at about 40 a second. The view
 always draws every line; leaving out those hidden inside the model is the obvious next gain. A line takes 24 bytes of
@@ -151,12 +151,13 @@ their time, so that all rows add up to the whole print.
 ## Slicing beside the interface
 
 On the desktop, slicing has its own thread. In a browser, each slicing gets a new worker, which is handed the page's
-engine ready to run. Cancelling stops the worker, and its memory goes with it. Slicing those 577,686 lines took 2.6 s,
-and the page never stood still for more than 0.12 s. The worker uses one processor core; the desktop uses them all.
+engine ready to run. Cancelling stops the worker, and its memory goes with it. Slicing the sample crab at 220 %, which
+makes 541,950 lines of G-code, took 4.4 s. In an earlier test, the page never stood still for more than 0.12 s. The
+worker uses one processor core; the desktop uses them all.
 
 ## What it does not do yet
 
-- The browser has to fetch 3.8 MB, compressed, and then the profiles.
+- The browser has to fetch 4.0 MB, compressed, and then the profiles.
 - All models have the same settings, and are printed together, layer by layer.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".

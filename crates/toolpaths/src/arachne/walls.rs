@@ -10,7 +10,7 @@ use crabslicer_clipper::{
     ClipError, Corner, FillRule, Operation, clip_to_regions, cut_wide_path, offset, offset_polygons_to_regions,
     offset_to_regions, offset_twice, simplify_to_polygons, trim_to_bounds, unite,
 };
-use crabslicer_geometry::{Bounds, Point, Polygon, Region};
+use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 
 use super::over_top::cut_over_top;
 use super::plane::{minus, normalized, to_f64};
@@ -24,9 +24,6 @@ use crate::{Flow, ToolpathError, intersect, order_by_distance, polygons, subtrac
 
 /// A line's width may change by this many millimetres before it is split.
 const STEP: f64 = 0.05;
-
-/// Pieces that differ in width by no more units than this are one. Shorter ones count as none.
-const LEAST: f64 = 100.0;
 
 impl Layer<'_> {
     /// As `add_island`, but with lines as wide as they need to be.
@@ -426,10 +423,11 @@ impl Layer<'_> {
                 *steep = Steep { outlines: true, holes: true };
             }
 
-            return Ok(self.evened(
+            return Ok(Self::evened(
                 line.junctions.iter().map(|&Junction { point, width, .. }| (point, width)),
                 kind,
                 flow,
+                self.params.scale,
             ));
         }
 
@@ -438,7 +436,7 @@ impl Layer<'_> {
         let mut paths = Vec::new();
 
         for part in cut_wide_path(Operation::Intersection, &points, &widths, &support)? {
-            paths.append(&mut self.evened(part.into_iter(), kind, flow));
+            paths.append(&mut Self::evened(part.into_iter(), kind, flow, self.params.scale));
         }
 
         if let Some(reversal) = reversal
@@ -448,7 +446,12 @@ impl Layer<'_> {
         }
 
         for part in cut_wide_path(Operation::Difference, &points, &widths, &support)? {
-            paths.append(&mut self.evened(part.into_iter(), WallKind::Overhang, self.flows.overhang));
+            paths.append(&mut Self::evened(
+                part.into_iter(),
+                WallKind::Overhang,
+                self.flows.overhang,
+                self.params.scale,
+            ));
         }
 
         if reversal.is_some() && paths.iter().any(|path| path.kind == WallKind::Overhang) {
@@ -496,8 +499,10 @@ impl Layer<'_> {
     }
 
     /// Paths of one width each, for a line whose width varies.
-    fn evened(&self, line: impl Iterator<Item = (Point, i64)>, kind: WallKind, flow: Flow) -> Vec<WallPath> {
-        let scale = self.params.scale;
+    fn evened(line: impl Iterator<Item = (Point, i64)>, kind: WallKind, flow: Flow, scale: Scale) -> Vec<WallPath> {
+        // Shorter pieces count as none, and those that differ less in width are one. Divided, a nanometre's scale gives
+        // slightly more than 100 units, so a piece of exactly 100 is too short.
+        let least = scale.scaled(LEAST_LENGTH);
         let step = scale.scaled(STEP) as f32;
         let line: Vec<(Point, i64)> = line.collect();
         let mut pieces: Vec<Piece> = line
@@ -512,7 +517,7 @@ impl Layer<'_> {
         while let Some(piece) = pieces.pop() {
             let length = piece.from.distance_squared(piece.to).sqrt();
 
-            if length < LEAST {
+            if length < least {
                 if let Some(last) = paths.last_mut().and_then(|path| path.points.last_mut()) {
                     *last = piece.to;
                 } else if let Some(next) = pieces.last_mut() {
@@ -537,7 +542,7 @@ impl Layer<'_> {
             };
 
             match paths.last_mut() {
-                Some(path) if (path.flow.width() - flow.width()).abs() / unit <= LEAST as f32 => {
+                Some(path) if (path.flow.width() - flow.width()).abs() / unit <= least as f32 => {
                     path.points.push(piece.to);
                 }
                 _ => paths.push(WallPath { kind, points: vec![piece.from, piece.to], flow }),
@@ -717,5 +722,17 @@ mod tests {
         assert_eq!(bounds_of(&[&slanted, &upright]), Bounds { min: slanted[0], max: slanted[1] });
         assert_eq!(bounds_of(&[&upright, &slanted]), Bounds { min: slanted[0], max: slanted[1] });
         assert_eq!(bounds_of(&[&upright]), Bounds { min: upright[0], max: upright[1] });
+    }
+
+    #[test]
+    fn a_ten_thousandth_of_a_millimetre_is_no_wall() {
+        let flow = Flow::new(0.4, 0.2).unwrap();
+        let count = |length, scale| {
+            let line = [(Point::new(0, 0), 400_000), (Point::new(0, length), 400_000)];
+            Layer::evened(line.into_iter(), WallKind::Overhang, flow, scale).len()
+        };
+
+        assert_eq!([100, 101].map(|length| count(length, Scale::STANDARD)), [0, 1]);
+        assert_eq!([9, 11].map(|length| count(length, Scale::LARGE_PRINTER)), [0, 1]);
     }
 }
