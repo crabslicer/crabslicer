@@ -6,6 +6,15 @@ You need a recent stable [Rust](https://rustup.rs).
 cargo test --workspace
 ```
 
+## Code style
+
+Give code vertical space. A blank line goes between the steps of a function: around `if`, `match`, loops and other
+statements of several lines, before the last expression, and between what a test sets up and what it asserts. Short lines
+that belong together stay together, and so do a comment and what it is about. Fields and variants with a comment of their
+own get a blank line before them.
+
+Older code here is denser. It follows when the branches that are under way have landed, so leave it for now.
+
 ## Run the app
 
 ```sh
