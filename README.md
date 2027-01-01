@@ -6,7 +6,7 @@
   <p><strong>OrcaSlicer's slicing engine in Rust, for the browser, the desktop and servers.</strong></p>
 
   <p>
-    <a href="https://github.com/srs/crabslicer/actions/workflows/demo.yml"><img src="https://img.shields.io/github/actions/workflow/status/srs/crabslicer/demo.yml?branch=main&label=tests" alt="Tests"></a>
+    <a href="https://github.com/srs/crabslicer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/srs/crabslicer/ci.yml?branch=main&label=tests" alt="Tests"></a>
     <a href="docs/porting.md"><img src="https://img.shields.io/badge/ported_from-OrcaSlicer_2.4.2-e2562c" alt="Ported from OrcaSlicer 2.4.2"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-e2562c" alt="Licence: AGPL-3.0"></a>
   </p>

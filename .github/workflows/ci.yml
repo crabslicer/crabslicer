@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: demo-${{ github.ref }}
+  group: ci-${{ github.ref }}
 
 jobs:
   build:
