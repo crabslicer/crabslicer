@@ -21,8 +21,8 @@ wasm-bindgen --target web --no-typescript --remove-name-section --remove-produce
     "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/crabslicer_app.wasm"
 cp crates/app/web/worker.js "$OUT/app/"
 cp -R target/profiles "$OUT/app/"
-for model in $(sed -n 's/.*sample!("[^"]*", "\([^"]*\)").*/\1/p' crates/app/src/files.rs); do
-    cp "tests/data/$model" "$OUT/app/samples/"
+for model in $(sed -n 's/.*sample!("[^"]*", "\([^"]*\)", "\([^"]*\)").*/\1\2/p' crates/app/src/files.rs); do
+    cp "$model" "$OUT/app/samples/"
 done
 
 # A browser may keep files for a while. With a new address for each build, it never mixes those of two.

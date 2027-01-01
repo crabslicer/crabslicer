@@ -21,7 +21,7 @@ pub enum Arrived {
 /// The list of all brands, as the name of a file of profiles.
 pub const BRANDS: &str = "index";
 
-/// A model to try, from the repository's tests.
+/// A model to try.
 pub struct Sample {
     pub name: &'static str,
     file: &'static str,
@@ -30,24 +30,24 @@ pub struct Sample {
 }
 
 macro_rules! sample {
-    ($name:literal, $file:literal) => {
+    ($name:literal, $folder:literal, $file:literal) => {
         Sample {
             name: $name,
             file: $file,
             #[cfg(not(target_arch = "wasm32"))]
-            bytes: include_bytes!(concat!("../../../tests/data/", $file)),
+            bytes: include_bytes!(concat!("../../../", $folder, $file)),
         }
     };
 }
 
 // For a browser, build-web.sh copies the same files.
 pub const SAMPLES: [Sample; 6] = [
-    sample!("Extruder idler", "extruder_idler.obj"),
-    sample!("Frog legs", "frog_legs.obj"),
-    sample!("Sloping hole", "sloping_hole.obj"),
-    sample!("Tablet stand", "ipadstand.obj"),
-    sample!("Overhang", "overhang.obj"),
-    sample!("20 mm cube", "20mm_cube.obj"),
+    sample!("Crab", "crates/app/samples/", "crab.obj"),
+    sample!("Frog legs", "tests/data/", "frog_legs.obj"),
+    sample!("Sloping hole", "tests/data/", "sloping_hole.obj"),
+    sample!("Tablet stand", "tests/data/", "ipadstand.obj"),
+    sample!("Overhang", "tests/data/", "overhang.obj"),
+    sample!("20 mm cube", "tests/data/", "20mm_cube.obj"),
 ];
 
 #[cfg(not(target_arch = "wasm32"))]
