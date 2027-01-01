@@ -103,7 +103,6 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |
 | **[`crabslicer-view`](crates/view)** | Draws the bed, the model and the sliced lines with wgpu. |
 | **[`crabslicer-app`](crates/app)** | The app, for the desktop and the browser. |
-| **[`site/`](site)** | The website. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
 
 The engine crates keep no global state and touch no files or network. Threads are optional.

@@ -97,12 +97,20 @@ is what it seems. That one is 100.00000000000001.
 Slice a few models with the [`speed` example](development.md#run-the-app) on the old and the new, with nothing else
 running. Then update these, with what was counted and not with what it should be:
 
-- the table in the README, and the same one on the front page of the website
-- `site/compatibility/index.html`: what works, and CrabSlicer in numbers
-- the speeds in `docs/app.md`, `site/index.html` and `site/desktop/index.html`
+- the table in the README
+- the speeds in `docs/app.md`
 - the list of tests, and where the port differs on purpose, in `docs/porting.md`
+
+[The website](https://github.com/crabslicer/crabslicer.github.io) repeats them. Prepare a pull request there, and merge it
+after the one here:
+
+- the version, in [`src/data/site.ts`](https://github.com/crabslicer/crabslicer.github.io/blob/main/src/data/site.ts)
+- what works, in [`src/data/features.ts`](https://github.com/crabslicer/crabslicer.github.io/blob/main/src/data/features.ts)
+- the table and the speeds on [the front page](https://github.com/crabslicer/crabslicer.github.io/blob/main/src/pages/index.astro), CrabSlicer in numbers on
+  [the page about what works](https://github.com/crabslicer/crabslicer.github.io/blob/main/src/pages/compatibility/index.astro), and the speeds on
+  [the page about the desktop app](https://github.com/crabslicer/crabslicer.github.io/blob/main/src/pages/desktop/index.astro)
 
 ### 8. Merge
 
-Bring `main` into the branch, run the tests, and merge. Pushing `main` publishes the website and the app. Then remove the
-branch, and close the issue.
+Bring `main` into the branch, run the tests, and merge. Pushing `main` publishes the app. Then merge the pull
+request of the website, remove the branch, and close the issue.

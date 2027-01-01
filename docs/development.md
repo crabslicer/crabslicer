@@ -41,14 +41,8 @@ without the `parallel` feature.
 
 [app.md](app.md) tells how the app is made.
 
-[The website](https://crabslicer.org/) is in [`site/`](../site), and is published with the app in its folder
-`app`. It is plain HTML, and repeats the numbers and the status of the README, so change them together. Once the browser
-app is built, this puts both into `target/site`:
-
-```sh
-./site/build.sh
-python3 -m http.server 8377 --directory target/site
-```
+[The website](https://crabslicer.org/) has [a repository of its own](https://github.com/crabslicer/crabslicer.github.io).
+It repeats the numbers and the status of the README, so change them together.
 
 This measures slicing and drawing, here for a model scaled to 250 mm high with layers of 0.2 mm:
 

@@ -6,6 +6,7 @@
     reference/version.py v2.6.0     sets it everywhere, but for the numbers of the comparison
 
 The "Ported from OrcaSlicer" lines of the Rust files are not set, for they tell how far a move to another version is.
+The website tells the version too, and is in its own repository: see docs/upgrading.md.
 """
 
 import re
@@ -24,8 +25,6 @@ TOLD = {
     "README.md": 3,
     "docs/development.md": 1,
     "docs/porting.md": 1,
-    "site/index.html": 1,
-    "site/compatibility/index.html": 2,
     "crates/profiles/src/start.rs": 1,
 }
 MENTION = re.compile(r'((?:OrcaSlicer[ _]|self\.set\("version", "))(\d+\.\d+\.\d+)(?!:)')
