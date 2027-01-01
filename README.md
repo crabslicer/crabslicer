@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="https://srs.github.io/crabslicer/"><strong>Try it in your browser</strong></a> ·
+    <a href="https://srs.github.io/crabslicer/app/"><strong>Try it in your browser</strong></a> ·
     <a href="#where-it-stands"><strong>Status</strong></a> ·
     <a href="docs/porting.md"><strong>How it is ported</strong></a> ·
     <a href="docs/development.md"><strong>Development</strong></a>
@@ -45,8 +45,8 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 ## Quickstart
 
-[Open the app](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, choose your printer, slice, scroll through
-the layers or play the print move by move, and save the G-code.
+[Open the app](https://srs.github.io/crabslicer/app/), drop in an STL or OBJ file, choose your printer, slice, scroll
+through the layers or play the print move by move, and save the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
@@ -101,6 +101,7 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |
 | **[`crabslicer-view`](crates/view)** | Draws the bed, the model and the sliced lines with wgpu. |
 | **[`crabslicer-app`](crates/app)** | The app, for the desktop and the browser. |
+| **[`site/`](site)** | The website. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
 
 The engine crates keep no global state and touch no files or network. Threads are optional.

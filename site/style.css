@@ -1,0 +1,104 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+
+/* Here, and not at Google, so that nobody else learns who visits. */
+@font-face { font-family: 'Ubuntu Sans'; font-weight: 400 800; font-display: swap; src: url('fonts/ubuntu-sans.woff2') format('woff2'); }
+@font-face { font-family: 'Ubuntu Sans Mono'; font-display: swap; src: url('fonts/ubuntu-sans-mono.woff2') format('woff2'); }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: #eef1f6; color: #1f2530; font: 18px/1.55 'Ubuntu Sans', system-ui, sans-serif; }
+img { display: block; }
+a { color: #a93712; }
+a:hover { color: #7d2608; }
+:focus-visible { outline: 3px solid #f0693b; outline-offset: 3px; }
+
+h1, h2 { margin: 0; font-weight: 800; letter-spacing: -0.02em; text-wrap: balance; }
+h1 { font-size: clamp(44px, 6.6vw, 84px); line-height: 1; letter-spacing: -0.03em; }
+h2 { font-size: clamp(34px, 4vw, 52px); line-height: 1.06; }
+h3 { margin: 0 0 6px; font-size: 22px; line-height: 1.25; }
+p { margin: 0; max-width: 36em; text-wrap: pretty; }
+pre { margin: 0; overflow-x: auto; font-size: 16px; line-height: 1.6; }
+code { font-family: 'Ubuntu Sans Mono', ui-monospace, monospace; }
+ul { margin: 0; padding-left: 1.2em; }
+li + li { margin-top: 8px; }
+
+.wrap { max-width: 1200px; margin: 0 auto; padding: 96px 24px; }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 48px 72px; align-items: start; }
+.stack { display: grid; gap: 20px; }
+.lead { font-size: 21px; }
+.small { font-size: 16px; }
+
+/* The bar at the top */
+.bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 32px; padding-block: 20px; }
+.bar a { padding: 10px 0; color: inherit; text-decoration: none; }
+.bar a:hover, .bar [aria-current] { text-decoration: underline; text-underline-offset: 4px; }
+.bar nav { display: flex; flex-wrap: wrap; gap: 4px 28px; font-size: 17px; }
+.bar .name { display: flex; align-items: center; gap: 12px; padding: 0; font-size: 21px; font-weight: 700; }
+
+/* What a visitor can do */
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
+.actions a:not(.button) { padding: 12px 0; font-weight: 500; }
+.button { display: inline-block; padding: 14px 26px; border-radius: 8px; background: #c4431a; color: #fff; font-weight: 700; text-decoration: none; }
+.button:hover { background: #a93712; color: #fff; }
+.orange .button { background: #fff; color: #8f2f0e; }
+
+/* The top of each page */
+.opening { padding-block: 56px 88px; }
+.opening h1 { margin-bottom: 28px; }
+.opening .lead { margin-bottom: 28px; }
+
+/* The print to drag through */
+.print { margin: 56px 0 14px; overflow: hidden; border-radius: 14px; background: #262b35; color: #e6e9ef; }
+.print img { width: 100%; height: clamp(340px, 54vw, 668px); object-fit: cover; object-position: 30% 50%; }
+.print figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; padding: 16px 24px; border-top: 1px solid #404857; }
+.print figcaption[hidden] { display: none; }
+.print input { flex: 1 1 260px; min-width: 0; height: 44px; margin: 0; accent-color: #f0693b; }
+.print output { min-width: 7.5em; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Colored sections */
+.dark { background: #1f232c; color: #e6e9ef; }
+.dark a, .code a { color: #ffb394; }
+.grey { background: #dde2ea; }
+.orange { background: #c4431a; color: #fff; }
+.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 28px 64px; }
+.row h2 { font-size: clamp(30px, 3.4vw, 44px); line-height: 1.1; }
+.row h2 + p { margin-top: 10px; }
+.orange .wrap { padding-block: 64px; }
+
+/* Tables */
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: 16px 16px 16px 0; }
+thead th { padding-top: 0; }
+tr > :last-child { padding-right: 0; }
+tbody tr + tr { border-top: 1px solid #c3cad6; }
+thead { border-bottom: 2px solid #1f2530; }
+.proof thead { border-bottom: 1px solid #566074; }
+.proof thead th { font-size: 16px; font-weight: 500; color: #b5bdcb; vertical-align: bottom; }
+.proof tbody tr + tr { border-color: #3a4150; }
+.proof tbody th { font-weight: 400; }
+.proof tr > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.proof strong { display: block; font-size: 26px; line-height: 1.2; color: #ff9a5c; }
+
+/* Code */
+.code { min-width: 0; padding: 28px; border-radius: 14px; background: #262b35; color: #e6e9ef; }
+.code p { margin-bottom: 16px; color: #b5bdcb; }
+.code pre + p { margin: 24px 0 0; padding-top: 20px; border-top: 1px solid #404857; }
+.code i { font-style: normal; color: #a9b1c0; }
+.dark .code { background: #12151b; }
+.more { margin-top: 56px; padding-top: 32px; border-top: 1px solid #c3cad6; }
+
+/* The systems on the download page */
+.systems { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 20px; margin-bottom: 20px; }
+.systems > div { padding: 28px; border-radius: 14px; background: #dde2ea; }
+.systems .works { background: #fff; }
+.systems h2 { margin-bottom: 8px; font-size: 26px; letter-spacing: 0; }
+.shot { width: 100%; height: auto; margin-top: 56px; border-radius: 14px; }
+
+footer { border-top: 1px solid #c3cad6; color: #4d5768; }
+footer .wrap { padding-block: 32px 48px; font-size: 16px; }
+footer p { max-width: 52em; }
+footer p + p { margin-top: 8px; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}

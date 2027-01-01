@@ -27,10 +27,19 @@ python3 -m http.server 8377 --directory target/app-web
 ```
 
 `target/app-web` is only files, so any web host will do, in any folder. Every push to `main` that passes the tests is
-published to [the app's page](https://srs.github.io/crabslicer/). The engine builds for `wasm32-unknown-unknown` without
-the `parallel` feature.
+published to [the app's page](https://srs.github.io/crabslicer/app/). The engine builds for `wasm32-unknown-unknown`
+without the `parallel` feature.
 
 [app.md](app.md) tells how the app is made.
+
+[The website](https://srs.github.io/crabslicer/) is in [`site/`](../site), and is published with the app in its folder
+`app`. It is plain HTML, and repeats the numbers and the status of the README, so change them together. Once the browser
+app is built, this puts both into `target/site`:
+
+```sh
+./site/build.sh
+python3 -m http.server 8377 --directory target/site
+```
 
 This measures slicing and drawing, here for a model scaled to 250 mm high with layers of 0.2 mm:
 

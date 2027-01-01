@@ -1,5 +1,5 @@
-# Tests every change, and publishes the browser app from main.
-name: Test and publish the app
+# Tests every change, and publishes the website with the browser app from main.
+name: Test and publish the website
 
 on:
   push:
@@ -33,11 +33,12 @@ jobs:
         with:
           tool: wasm-bindgen@0.2.130
       - run: ./crates/app/build-web.sh
+      - run: ./site/build.sh
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.ref == 'refs/heads/main'
         with:
-          path: target/app-web
+          path: target/site
 
   publish:
     needs: build

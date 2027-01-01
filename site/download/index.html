@@ -1,0 +1,94 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="The CrabSlicer app for the desktop, which slices with all of your processor.">
+    <meta property="og:title" content="CrabSlicer for your desktop">
+    <meta property="og:description" content="The CrabSlicer app for the desktop, which slices with all of your processor.">
+    <meta property="og:image" content="https://srs.github.io/crabslicer/images/app.jpg">
+    <meta property="og:url" content="https://srs.github.io/crabslicer/download/">
+    <title>CrabSlicer for your desktop</title>
+    <link rel="icon" href="../icon.svg">
+    <link rel="preload" href="../fonts/ubuntu-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="../style.css">
+  </head>
+  <body>
+    <header class="wrap bar">
+      <a class="name" href="../"><img src="../logo.svg" alt="" width="44" height="38">CrabSlicer</a>
+      <nav aria-label="Main">
+        <a href="../">About</a>
+        <a href="./" aria-current="page">Download</a>
+        <a href="https://github.com/srs/crabslicer">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="wrap opening">
+        <h1>CrabSlicer for your desktop.</h1>
+        <!-- Measured in docs/app.md. -->
+        <p class="lead">The same app as in the browser, with all of your processor behind it. A model 250 mm high, with almost two million lines, takes 2.2 seconds on an Apple M3 Pro.</p>
+        <div class="systems">
+          <div class="works">
+            <h2>macOS</h2>
+            <p>Works, and is where CrabSlicer is made. There is no ready-made download yet.</p>
+            <div class="actions" style="margin-top: 20px"><a class="button" href="#build">Build it yourself</a></div>
+          </div>
+          <div>
+            <h2>Windows</h2>
+            <p>Nobody has tried it here yet.</p>
+            <div class="actions" style="margin-top: 20px"><a href="#build">Be the first to build it</a></div>
+          </div>
+          <div>
+            <h2>Linux</h2>
+            <p>Nobody has tried it here yet.</p>
+            <div class="actions" style="margin-top: 20px"><a href="#build">Be the first to build it</a></div>
+          </div>
+        </div>
+        <p>CrabSlicer is at its very beginning, and nobody has printed with it yet. Look through the G&#8209;code before you print.</p>
+        <img class="shot" src="../images/app.jpg" width="2400" height="1500" alt="CrabSlicer with a model printed halfway in the preview, settings on the left, and the time and filament of each type of line on the right">
+      </section>
+
+      <section class="dark" id="build">
+        <div class="wrap columns">
+          <div class="stack">
+            <h2>Build it yourself.</h2>
+            <p>You need Git and a recent stable <a href="https://rustup.rs">Rust</a>. The script fetches OrcaSlicer’s source the first time, for its printer profiles.</p>
+            <p>Tried it on Windows or Linux? <a href="https://github.com/srs/crabslicer/issues">Tell us how it went</a>.</p>
+          </div>
+          <div class="code">
+            <pre tabindex="0"><code>git clone https://github.com/srs/crabslicer
+cd crabslicer
+./crates/app/get-profiles.sh
+cargo run --release -p crabslicer-app</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap">
+        <h2 style="margin-bottom: 32px">Desktop or browser?</h2>
+        <table>
+          <thead>
+            <tr><td></td><th scope="col">Desktop</th><th scope="col">Browser</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Slices with</th><td>All processor cores</td><td>One processor core</td></tr>
+            <tr><th scope="row">To start</th><td>Build it once</td><td>Open a page</td></tr>
+            <tr><th scope="row">Needs</th><td>macOS, for now</td><td>WebGPU or WebGL 2</td></tr>
+            <tr><th scope="row">Your models</th><td>Stay on your computer</td><td>Stay on your computer</td></tr>
+          </tbody>
+        </table>
+        <p style="margin-top: 28px"><a href="../app/">Try it in the browser first</a></p>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <p>Free and open source under AGPL-3.0. What you slice stays yours.</p>
+        <p>Sister project: <a href="https://srs.github.io/crabmesh/">CrabMesh</a>, which converts 3D models for the web.</p>
+        <p>Built on the work of Slic3r, PrusaSlicer, Bambu Studio and OrcaSlicer. CrabSlicer is independent, and not made or endorsed by the OrcaSlicer project.</p>
+      </div>
+    </footer>
+  </body>
+</html>
