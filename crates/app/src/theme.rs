@@ -114,6 +114,12 @@ pub const SCALE: [Color32; 3] =
 
 const NOZZLE: [Color32; 2] = [Color32::from_rgb(0xd8, 0xa2, 0x3a), Color32::from_rgb(0x9a, 0xa3, 0xb2)];
 
+/// For what is as it should be.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn good(look: &Look) -> Color32 {
+    look.restart
+}
+
 pub fn line_color(kind: LineKind) -> Color32 {
     LINES[kind as usize]
 }

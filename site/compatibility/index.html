@@ -1,0 +1,213 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="What CrabSlicer has of OrcaSlicer, feature by feature: what works, what works partly, and what is not there yet.">
+    <meta property="og:title" content="What works from OrcaSlicer">
+    <meta property="og:description" content="What CrabSlicer has of OrcaSlicer, feature by feature: what works, what works partly, and what is not there yet.">
+    <meta property="og:image" content="https://crabslicer.org/images/app.jpg">
+    <meta property="og:url" content="https://crabslicer.org/compatibility/">
+    <title>What works from OrcaSlicer: CrabSlicer</title>
+    <link rel="icon" href="../icon.svg">
+    <link rel="preload" href="../fonts/ubuntu-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="../style.css">
+  </head>
+  <body>
+    <header class="wrap bar">
+      <a class="name" href="../"><img src="../logo.svg" alt="" width="44" height="38">CrabSlicer</a>
+      <nav aria-label="Main">
+        <a href="../">About</a>
+        <a href="./" aria-current="page">Compatibility</a>
+        <a href="../download/">Download</a>
+        <a href="../ecosystem/">Ecosystem</a>
+        <a href="https://github.com/crabslicer/crabslicer">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <!-- From docs/porting.md, docs/app.md and crates/profiles/src/supported.rs. Change this page when they change. -->
+      <section class="wrap opening">
+        <h1>What works from OrcaSlicer.</h1>
+        <p class="lead">CrabSlicer is a port of OrcaSlicer 2.4.2, and not all of it is there yet. Here is what you can count on, and what you would miss.</p>
+        <p>When a profile asks for something that is missing, CrabSlicer uses the nearest thing it has. The app lists most of these changes below the settings.</p>
+
+        <h2 class="group">Files</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">STL and OBJ models</th><td><span class="state yes">Works</span></td><td></td></tr>
+            <tr><th scope="row">3MF projects</th><td><span class="state no">Not yet</span></td><td>Models, settings and painted supports are not read. <a href="https://github.com/crabslicer/crabslicer/issues/9">Issue 9</a></td></tr>
+            <tr><th scope="row">STEP</th><td><span class="state no">Not yet</span></td><td><a href="https://github.com/crabslicer/crabslicer/issues/15">Issue 15</a></td></tr>
+            <tr><th scope="row">SVG</th><td><span class="state no">Not yet</span></td><td><a href="https://github.com/crabslicer/crabslicer/issues/16">Issue 16</a></td></tr>
+            <tr><th scope="row">AMF and Draco</th><td><span class="state no">Not yet</span></td><td><a href="https://github.com/crabslicer/crabslicer/issues/17">Issue 17</a></td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">Printers and profiles</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">OrcaSlicer’s own profiles</th><td><span class="state yes">Works</span></td><td>372 printers from 63 brands, with their qualities and filaments. A few are refused, and the app says why.</td></tr>
+            <tr><th scope="row">Bambu Lab printers</th><td><span class="state no">Not yet</span></td><td>They take a file of their own kind.</td></tr>
+            <tr><th scope="row">Profiles of your own</th><td><span class="state no">Not yet</span></td><td>Only those that come with OrcaSlicer are read. <a href="https://github.com/crabslicer/crabslicer/issues/10">Issue 10</a></td></tr>
+            <tr><th scope="row">Firmware</th><td><span class="state partly">Partly</span></td><td>Marlin, Klipper, RepRapFirmware and Repetier. No others.</td></tr>
+            <tr><th scope="row">Start, end and layer G&#8209;code</th><td><span class="state partly">Partly</span></td><td>The printer’s own G&#8209;code is filled in, but print time and filament length in it are zero.</td></tr>
+            <tr><th scope="row">G&#8209;code between kinds of lines</th><td><span class="state no">Not yet</span></td><td>It is left out.</td></tr>
+            <tr><th scope="row">Several filaments or nozzles</th><td><span class="state no">Not yet</span></td><td>The print is made with the first filament. <a href="https://github.com/crabslicer/crabslicer/issues/11">Issue 11</a></td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">Walls</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Arachne walls</th><td><span class="state yes">Works</span></td><td></td></tr>
+            <tr><th scope="row">Classic walls</th><td><span class="state partly">Partly</span></td><td>Gaps narrower than a line stay open, and parts thinner than a line are left out. <a href="https://github.com/crabslicer/crabslicer/issues/3">Issue 3</a></td></tr>
+            <tr><th scope="row">Order and direction of walls</th><td><span class="state yes">Works</span></td><td>With precise outer walls, alternating extra walls and a single wall on top.</td></tr>
+            <tr><th scope="row">Overhangs</th><td><span class="state partly">Partly</span></td><td>The fan reacts to them, but walls are not slowed down, and get no extra walls.</td></tr>
+            <tr><th scope="row">Corrections of size</th><td><span class="state no">Not yet</span></td><td>Holes, contours, elephant foot and shrinking material are not corrected for.</td></tr>
+            <tr><th scope="row">Fuzzy skin</th><td><span class="state no">Not yet</span></td><td>Walls are smooth.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">Infill and solid layers</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Top, bottom and bridges</th><td><span class="state yes">Works</span></td><td></td></tr>
+            <tr><th scope="row">Sparse infill patterns</th><td><span class="state partly">Partly</span></td><td>Rectilinear, aligned rectilinear, monotonic, monotonic line, grid, triangles, tri-hexagon, cubic and cross hatch. Gyroid, honeycomb, lightning and all others become cross hatch. <a href="https://github.com/crabslicer/crabslicer/issues/5">Issue 5</a></td></tr>
+            <tr><th scope="row">Solid patterns</th><td><span class="state partly">Partly</span></td><td>Rectilinear, aligned rectilinear, monotonic and monotonic line. Others, such as concentric, become monotonic or monotonic line.</td></tr>
+            <tr><th scope="row">Lines in narrow solid gaps</th><td><span class="state no">Not yet</span></td><td><a href="https://github.com/crabslicer/crabslicer/issues/3">Issue 3</a></td></tr>
+            <tr><th scope="row">Infill combined over layers</th><td><span class="state no">Not yet</span></td><td>Sparse infill is printed in every layer.</td></tr>
+            <tr><th scope="row">Infill before walls</th><td><span class="state no">Not yet</span></td><td>Walls are printed first.</td></tr>
+            <tr><th scope="row">Ironing</th><td><span class="state no">Not yet</span></td><td></td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">Supports and the first layer</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Supports, normal and tree</th><td><span class="state no">Not yet</span></td><td>No supports are made. Turn the model, or use OrcaSlicer. <a href="https://github.com/crabslicer/crabslicer/issues/6">Issue 6</a></td></tr>
+            <tr><th scope="row">Rafts</th><td><span class="state no">Not yet</span></td><td><a href="https://github.com/crabslicer/crabslicer/issues/6">Issue 6</a></td></tr>
+            <tr><th scope="row">Brims</th><td><span class="state no">Not yet</span></td><td><a href="https://github.com/crabslicer/crabslicer/issues/7">Issue 7</a></td></tr>
+            <tr><th scope="row">Skirts</th><td><span class="state yes">Works</span></td><td></td></tr>
+            <tr><th scope="row">Draft shield</th><td><span class="state no">Not yet</span></td><td></td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">Seams, travel and speed</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Seam position</th><td><span class="state partly">Partly</span></td><td>At the back, lined up from layer to layer. Aligned, nearest and random are not there. <a href="https://github.com/crabslicer/crabslicer/issues/8">Issue 8</a></td></tr>
+            <tr><th scope="row">Scarf seams</th><td><span class="state no">Not yet</span></td><td>Seams are plain.</td></tr>
+            <tr><th scope="row">Retraction, wiping and lifting</th><td><span class="state partly">Partly</span></td><td>Normal, slope and spiral lift. Automatic lift becomes slope lift, and lifting only on some surfaces becomes everywhere.</td></tr>
+            <tr><th scope="row">Travel around walls</th><td><span class="state no">Not yet</span></td><td>Travel goes straight, also across walls.</td></tr>
+            <tr><th scope="row">Speed, acceleration and jerk</th><td><span class="state yes">Works</span></td><td>For each type of line.</td></tr>
+            <tr><th scope="row">Pressure advance</th><td><span class="state partly">Partly</span></td><td>One value for the whole print. It does not adapt to the speed.</td></tr>
+            <tr><th scope="row">Input shaping and resonance</th><td><span class="state no">Not yet</span></td><td>Input shaping stays as the printer has it.</td></tr>
+            <tr><th scope="row">Cooling and slow small layers</th><td><span class="state partly">Partly</span></td><td>The fan is not started early.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">Special ways to print</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Several models, layer by layer</th><td><span class="state yes">Works</span></td><td>In the order that OrcaSlicer usually takes.</td></tr>
+            <tr><th scope="row">Several models, one by one</th><td><span class="state no">Not yet</span></td><td><a href="https://github.com/crabslicer/crabslicer/issues/2">Issue 2</a></td></tr>
+            <tr><th scope="row">Vase mode</th><td><span class="state no">Not yet</span></td><td>A vase is printed layer by layer, with a seam.</td></tr>
+            <tr><th scope="row">Arcs</th><td><span class="state no">Not yet</span></td><td>Curves are short straight lines.</td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">The G&#8209;code file</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Print time</th><td><span class="state yes">Works</span></td><td>As OrcaSlicer estimates it, shown in the app. It is not written in the file.</td></tr>
+            <tr><th scope="row">Thumbnails for the printer’s screen</th><td><span class="state no">Not yet</span></td><td></td></tr>
+            <tr><th scope="row">Labels for canceling one model</th><td><span class="state no">Not yet</span></td><td>They are left out, also when the profile asks for them.</td></tr>
+            <tr><th scope="row">The list of settings at the end</th><td><span class="state no">Not yet</span></td><td></td></tr>
+          </tbody>
+        </table>
+
+        <h2 class="group">The app</h2>
+        <table class="features">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col">State</th><th scope="col">What to know</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Move, turn, scale, clone and arrange</th><td><span class="state yes">Works</span></td><td>Also laying a model on one of its sides, and undo.</td></tr>
+            <tr><th scope="row">Preview</th><td><span class="state yes">Works</span></td><td>By layer or move by move, with the G&#8209;code explained line by line.</td></tr>
+            <tr><th scope="row">Changing settings</th><td><span class="state partly">Partly</span></td><td>The most used ones can be changed. The rest come from the profile.</td></tr>
+            <tr><th scope="row">Settings for one model or part</th><td><span class="state no">Not yet</span></td><td>All models have the same settings.</td></tr>
+            <tr><th scope="row">Cutting and painting models</th><td><span class="state no">Not yet</span></td><td></td></tr>
+            <tr><th scope="row">Sending to a printer</th><td><span class="state no">Not yet</span></td><td>Save the G&#8209;code, and move it over yourself.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="dark">
+        <div class="wrap columns">
+          <div class="stack">
+            <h2>What “works” means here.</h2>
+            <p>For everything from profiles to G&#8209;code, the output was compared with that of OrcaSlicer’s own code, and is the same but for a few deliberate differences. Where a profile asks for something missing, both got the nearest setting that CrabSlicer has, so the comparison covers only what is ported.</p>
+            <p>It does not mean printed: nobody has printed with CrabSlicer yet.</p>
+            <p><a href="https://github.com/crabslicer/crabslicer/blob/main/docs/porting.md">All the details, and where it differs on purpose</a></p>
+          </div>
+          <div class="stack">
+            <h3 style="margin: 0">OrcaSlicer 2.5</h3>
+            <p>The move to OrcaSlicer 2.5.5 is under way. Until it is done, profiles and results are those of 2.4.2. <a href="https://github.com/crabslicer/crabslicer/issues/22">Follow the move</a></p>
+            <h3 style="margin: 12px 0 0">Not planned for now</h3>
+            <p>Resin printing, CAD tools, and Bambu Lab’s closed networking plugin.</p>
+            <h3 style="margin: 12px 0 0">Missing something?</h3>
+            <p><a href="https://github.com/crabslicer/crabslicer/issues">Tell us what you need</a>, or help to port it.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- The download as crabslicer.org sends it, lines of Rust and tests: counted on 1 January 2027. Speeds: from docs/app.md. -->
+      <section class="grey">
+        <div class="wrap">
+          <h2>CrabSlicer in numbers.</h2>
+          <dl class="numbers">
+            <div><dt>The app in your browser</dt><dd><strong>3.8 MB</strong> to download, and 10.6 MB of WebAssembly once unpacked</dd></div>
+            <div><dt>Profiles</dt><dd><strong>One brand</strong> at a time. All 41 Creality printers take 0.16&nbsp;MB</dd></div>
+            <div><dt>Slicing in a browser</dt><dd><strong>2.6 seconds</strong> for 578,000 lines, on one processor core</dd></div>
+            <div><dt>Slicing on the desktop</dt><dd><strong>2.2 seconds</strong> for 1.9 million lines, on all cores</dd></div>
+            <div><dt>Written in Rust</dt><dd><strong>46,700 lines</strong> of code, with the app and the tests</dd></div>
+            <div><dt>Checked at every change</dt><dd><strong>276 tests</strong> on top of the comparison with OrcaSlicer</dd></div>
+          </dl>
+          <p class="small">Measured on 1 January 2027. The speeds are those of an Apple M3 Pro.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <p>Free and open source under AGPL-3.0. What you slice stays yours.</p>
+        <p>Built on the work of Slic3r, PrusaSlicer, Bambu Studio and OrcaSlicer. CrabSlicer is independent, and not made or endorsed by the OrcaSlicer project.</p>
+      </div>
+    </footer>
+  </body>
+</html>

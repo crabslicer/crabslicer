@@ -6,10 +6,20 @@ mod app;
 mod choice;
 mod explain;
 mod files;
+#[cfg(not(target_arch = "wasm32"))]
+mod follow;
 mod job;
+#[cfg(not(target_arch = "wasm32"))]
+mod live;
 mod place;
 mod plate;
 mod playback;
+#[cfg(not(target_arch = "wasm32"))]
+mod print_view;
+#[cfg(not(target_arch = "wasm32"))]
+mod printers;
+#[cfg(not(target_arch = "wasm32"))]
+mod printers_tab;
 mod reader;
 mod rings;
 mod settings;

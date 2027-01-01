@@ -65,15 +65,21 @@ pub fn sample(context: &Context, sample: &'static Sample, sender: Sender<Arrived
 
 /// Reads a file that get-profiles.sh made: from the folder in `CRABSLICER_PROFILES`, or `profiles` near the program.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn load_profiles(context: &Context, name: String, sender: Sender<Arrived>) {
+pub fn read_profiles(name: &str) -> Result<Vec<u8>, String> {
     let program = std::env::current_exe().unwrap_or_default();
     let near = program.ancestors().skip(1).take(2).map(|folder| folder.join("profiles"));
     let folders = std::env::var_os("CRABSLICER_PROFILES").map(Into::into).into_iter().chain(near);
     let path = folders.map(|folder| folder.join(format!("{name}.json"))).find(|path| path.exists());
-    let bytes = match path {
+
+    match path {
         Some(path) => std::fs::read(path).map_err(|error| error.to_string()),
         None => Err(format!("there is no {name}.json")),
-    };
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_profiles(context: &Context, name: String, sender: Sender<Arrived>) {
+    let bytes = read_profiles(&name);
     let _ = sender.send(Arrived::Profiles(name, bytes));
     context.request_repaint();
 }

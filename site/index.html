@@ -7,8 +7,8 @@
     <meta name="description" content="Slices a 3D model for your printer in the browser, with OrcaSlicer’s engine ported to Rust. Nothing to install, and the model never leaves your computer.">
     <meta property="og:title" content="CrabSlicer: a slicer in a browser tab">
     <meta property="og:description" content="Slices a 3D model for your printer in the browser, with OrcaSlicer’s engine ported to Rust. Nothing to install, and the model never leaves your computer.">
-    <meta property="og:image" content="https://crabslicer.github.io/crabslicer/images/app.jpg">
-    <meta property="og:url" content="https://crabslicer.github.io/crabslicer/">
+    <meta property="og:image" content="https://crabslicer.org/images/app.jpg">
+    <meta property="og:url" content="https://crabslicer.org/">
     <title>CrabSlicer: a slicer in a browser tab</title>
     <link rel="icon" href="./icon.svg">
     <link rel="preload" href="./fonts/ubuntu-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -20,31 +20,47 @@
       <nav aria-label="Main">
         <a href="#proof">Proof</a>
         <a href="#embed">Embed</a>
+        <a href="compatibility/">Compatibility</a>
         <a href="download/">Download</a>
-        <a href="#status">Status</a>
+        <a href="ecosystem/">Ecosystem</a>
         <a href="https://github.com/crabslicer/crabslicer">GitHub</a>
       </nav>
     </header>
 
     <main>
-      <section class="wrap opening">
+      <section class="wrap opening scene">
+        <canvas id="crab" aria-hidden="true"></canvas>
         <h1>A slicer in a browser tab.</h1>
         <p class="lead">Drop in a model and save the G&#8209;code, with OrcaSlicer’s slicing engine, ported to Rust. There is nothing to install, and your model never leaves your computer.</p>
         <div class="actions">
           <a class="button" href="app/">Slice something now</a>
-          <a href="download/">Get the desktop app</a>
+          <a href="download/">Desktop app: downloads coming soon</a>
         </div>
 
-        <!-- The pictures are of the app, with the sample and the printer that it starts with. -->
-        <figure class="print" id="print">
-          <img src="images/layer-082.jpg" width="1776" height="1030" alt="A crab in CrabSlicer, printed halfway, with the time and filament of each type of line">
-          <figcaption hidden>
-            <label for="layer">Drag through the print</label>
-            <input id="layer" type="range" min="0" max="10" value="5">
-            <output for="layer">Layer 82 of 144</output>
-          </figcaption>
-        </figure>
-        <p class="small">A real slice from the app: 135,621 lines in 0.9 seconds.</p>
+        <!-- What the crab stands on: the top edge of the next section. -->
+        <div id="ground"></div>
+      </section>
+
+      <section class="grey demo" id="demo">
+        <div class="wrap">
+          <div class="row">
+            <div>
+              <h2>Look inside a slice.</h2>
+              <p>A small demo, with pictures from the app. Drag the slider to go through the layers of its sample crab: 135,621 lines of G&#8209;code, sliced in 0.9 seconds.</p>
+            </div>
+            <button class="plain small" id="crab-pause" type="button" hidden>Pause the crab</button>
+          </div>
+
+          <!-- The pictures are of the app, with the sample and the printer that it starts with. -->
+          <figure class="print" id="print">
+            <img src="images/layer-082.jpg" width="1776" height="1030" alt="A crab in CrabSlicer, printed halfway, with the time and filament of each type of line">
+            <figcaption hidden>
+              <label for="layer">Drag through the print</label>
+              <input id="layer" type="range" min="0" max="10" value="5">
+              <output for="layer">Layer 82 of 144</output>
+            </figcaption>
+          </figure>
+        </div>
       </section>
 
       <section class="dark" id="proof">
@@ -93,6 +109,10 @@
               <h3>Know the licence</h3>
               <p>CrabSlicer is under AGPL-3.0. If you share an app built on it, or offer one over a network, plan to offer that app’s source too.</p>
             </div>
+            <div>
+              <h3>Not writing Rust?</h3>
+              <p>A slicing service, and an MCP server for AI assistants, are planned.</p>
+            </div>
           </div>
           <div class="code">
             <p class="small">From a mesh to G&#8209;code</p>
@@ -118,25 +138,15 @@ let gcode = make_gcode(
             <p class="small"><a href="https://github.com/crabslicer/crabslicer#quickstart">Start with the Rust quickstart</a></p>
           </div>
         </div>
-        <div class="columns more">
-          <div>
-            <h3>Showing the models too?</h3>
-            <p><a href="https://crabslicer.github.io/crabmesh/">CrabMesh</a>, our sister project, converts STL, OBJ and 3MF to small GLB files for the web, and makes thumbnails of them.</p>
-          </div>
-          <div>
-            <h3>Not writing Rust?</h3>
-            <p>A slicing service, and an MCP server for AI assistants, are planned.</p>
-          </div>
-        </div>
       </section>
 
       <section class="orange">
         <div class="wrap row">
           <div>
             <h2>Big models? Use the desktop app.</h2>
-            <p>It is the same app, but it slices with every core of your processor. In a browser it gets one.</p>
+            <p>It is the same app, but it slices with every core of your processor. In a browser it gets one. Downloads are coming soon, and you can build it yourself today.</p>
           </div>
-          <a class="button" href="download/">Get the desktop app</a>
+          <a class="button" href="download/">See the desktop app</a>
         </div>
       </section>
 
@@ -151,7 +161,7 @@ let gcode = make_gcode(
               <h3>Works today</h3>
               <ul>
                 <li>STL and OBJ files, several models on the bed</li>
-                <li>Walls, solid layers and nine infill patterns</li>
+                <li>Classic and Arachne walls, solid layers and nine infill patterns</li>
                 <li>G&#8209;code for Marlin, Klipper, RepRapFirmware and Repetier</li>
                 <li>OrcaSlicer’s profiles and print times</li>
                 <li>The G&#8209;code played move by move, and explained line by line</li>
@@ -161,12 +171,13 @@ let gcode = make_gcode(
               <h3>Not yet</h3>
               <ul>
                 <li>Supports and brims</li>
-                <li>Arachne walls, and lines in thin walls and gaps</li>
+                <li>Lines in the gaps of classic walls and solid areas</li>
                 <li>Multi-material, and Bambu Lab’s profiles</li>
                 <li>OrcaSlicer’s project files, and profiles of your own</li>
               </ul>
             </div>
           </div>
+          <p style="margin-top: 32px"><a href="compatibility/">See what works from OrcaSlicer, feature by feature</a></p>
         </div>
       </section>
 
@@ -182,7 +193,6 @@ let gcode = make_gcode(
     <footer>
       <div class="wrap">
         <p>Free and open source under AGPL-3.0. What you slice stays yours.</p>
-        <p>Sister project: <a href="https://crabslicer.github.io/crabmesh/">CrabMesh</a>, which converts 3D models for the web.</p>
         <p>Built on the work of Slic3r, PrusaSlicer, Bambu Studio and OrcaSlicer. CrabSlicer is independent, and not made or endorsed by the OrcaSlicer project.</p>
       </div>
     </footer>
@@ -216,5 +226,6 @@ let gcode = make_gcode(
       // A browser may bring back where the slider was.
       show();
     </script>
+    <script type="module" src="./crab.js"></script>
   </body>
 </html>

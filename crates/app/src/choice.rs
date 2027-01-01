@@ -48,6 +48,23 @@ impl Profiles {
         Ok(())
     }
 
+    /// The names of the printers that can be chosen.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn printers(&self) -> Vec<String> {
+        let can_print = |printer: &&Preset| self.brand.processes_for(printer).next().is_some();
+
+        names(&self.brand.printers.iter().filter(can_print).collect::<Vec<_>>())
+    }
+
+    /// The lowest and the highest corner of a printer's bed, in millimetres.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bed(&self, printer: &str) -> Option<[[f32; 2]; 2]> {
+        let (low, high) = self.brand.printers.iter().find(|preset| preset.name == printer)?.settings.bed();
+        let bed = [low, high].map(|corner| corner.map(|value| value as f32));
+
+        (0..2).all(|axis| bed[1][axis] > bed[0][axis]).then_some(bed)
+    }
+
     /// Everything that goes with the choice. What the brand does not have, or goes with nothing else, is replaced by
     /// what is usual.
     pub fn choose(&self, wanted: &Choice) -> Result<Choices, String> {

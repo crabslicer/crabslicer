@@ -6,6 +6,15 @@ You need a recent stable [Rust](https://rustup.rs).
 cargo test --workspace
 ```
 
+## Code style
+
+Give code vertical space. A blank line goes between the steps of a function: around `if`, `match`, loops and other
+statements of several lines, before the last expression, and between what a test sets up and what it asserts. Short lines
+that belong together stay together, and so do a comment and what it is about. Fields and variants with a comment of their
+own get a blank line before them.
+
+Older code here is denser. It follows when the branches that are under way have landed, so leave it for now.
+
 ## Run the app
 
 ```sh
@@ -27,12 +36,12 @@ python3 -m http.server 8377 --directory target/app-web
 ```
 
 `target/app-web` is only files, so any web host will do, in any folder. Every push to `main` that passes the tests is
-published to [the app's page](https://crabslicer.github.io/crabslicer/app/). The engine builds for `wasm32-unknown-unknown`
+published to [the app's page](https://crabslicer.org/app/). The engine builds for `wasm32-unknown-unknown`
 without the `parallel` feature.
 
 [app.md](app.md) tells how the app is made.
 
-[The website](https://crabslicer.github.io/crabslicer/) is in [`site/`](../site), and is published with the app in its folder
+[The website](https://crabslicer.org/) is in [`site/`](../site), and is published with the app in its folder
 `app`. It is plain HTML, and repeats the numbers and the status of the README, so change them together. Once the browser
 app is built, this puts both into `target/site`:
 

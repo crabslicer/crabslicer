@@ -9,8 +9,8 @@ use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, FontId, Key, KeyboardShortcut, Layout, Modifiers,
-    PointerButton, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui, UiBuilder,
-    pos2, vec2,
+    PointerButton, Pos2, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui,
+    UiBuilder, Vec2, pos2, vec2,
 };
 use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
@@ -22,6 +22,8 @@ use crate::job::Model;
 use crate::place::{self, Placement};
 use crate::plate::{Hit, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::printers_tab::Printers;
 use crate::reader::{Asked, Reader};
 use crate::rings::{Rings, Screen, Turning};
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
@@ -48,6 +50,10 @@ const USUAL_BRAND: &str = "Custom";
 
 /// Where the choice of profiles is kept for the next time.
 const REMEMBERED: &str = "profiles";
+
+/// The same for the printers.
+#[cfg(not(target_arch = "wasm32"))]
+const PRINTERS: &str = "printers";
 
 const BOX: Icon = &[
     &[[12.0, 3.0], [20.0, 7.5], [20.0, 16.5], [12.0, 21.0], [4.0, 16.5], [4.0, 7.5], [12.0, 3.0]],
@@ -103,6 +109,32 @@ const UNDO_ICON: Icon = &[
 const REDO_ICON: Icon = &[
     &[[15.0, 5.0], [20.0, 10.0], [15.0, 15.0]],
     &[[20.0, 10.0], [9.5, 10.0], [6.0, 11.5], [4.5, 14.5], [6.0, 17.5], [9.5, 19.0], [15.0, 19.0]],
+];
+/// A frame, with a nozzle over what it prints.
+#[cfg(not(target_arch = "wasm32"))]
+const PRINTER: Icon = &[
+    &[[4.0, 20.0], [4.0, 4.0], [20.0, 4.0], [20.0, 20.0], [4.0, 20.0]],
+    &[[4.0, 8.0], [20.0, 8.0]],
+    &[[10.0, 8.0], [10.0, 11.0], [12.0, 13.0], [14.0, 11.0], [14.0, 8.0]],
+    &[[8.0, 17.0], [16.0, 17.0]],
+];
+#[cfg(not(target_arch = "wasm32"))]
+const ADD: Icon = &[&[[12.0, 4.0], [12.0, 20.0]], &[[4.0, 12.0], [20.0, 12.0]]];
+#[cfg(not(target_arch = "wasm32"))]
+const CHANGE: Icon =
+    &[&[[4.0, 20.0], [5.0, 15.0], [16.0, 4.0], [20.0, 8.0], [9.0, 19.0], [4.0, 20.0]], &[[13.5, 6.5], [17.5, 10.5]]];
+#[cfg(not(target_arch = "wasm32"))]
+const REMOVE: Icon = &[
+    &[[4.0, 7.0], [20.0, 7.0]],
+    &[[9.0, 7.0], [9.0, 4.0], [15.0, 4.0], [15.0, 7.0]],
+    &[[6.0, 7.0], [7.0, 20.0], [17.0, 20.0], [18.0, 7.0]],
+];
+#[cfg(not(target_arch = "wasm32"))]
+const RECONNECT: Icon = &[
+    &[[19.5, 10.0], [17.5, 6.5], [14.0, 4.5], [10.0, 4.5], [6.5, 6.5], [4.5, 9.5]],
+    &[[20.0, 4.5], [19.5, 10.0], [14.0, 9.5]],
+    &[[4.5, 14.0], [6.5, 17.5], [10.0, 19.5], [14.0, 19.5], [17.5, 17.5], [19.5, 14.5]],
+    &[[4.0, 19.5], [4.5, 14.0], [10.0, 14.5]],
 ];
 const FOLD: Icon = &[&[[5.0, 15.0], [12.0, 8.0], [19.0, 15.0]]];
 const UNFOLD: Icon = &[&[[5.0, 9.0], [12.0, 16.0], [19.0, 9.0]]];
@@ -192,6 +224,8 @@ const ROW: [f32; 3] = [50.0, 166.0, 176.0];
 enum Mode {
     Prepare,
     Preview,
+    #[cfg(not(target_arch = "wasm32"))]
+    Printer,
 }
 
 /// What a pointer on the model does.
@@ -217,7 +251,7 @@ struct Grabbed {
 }
 
 /// The list of profiles that is open.
-struct OpenList {
+pub struct OpenList {
     kind: &'static str,
     search: String,
     /// Whether what is chosen has been brought into view.
@@ -327,6 +361,79 @@ pub struct App {
     /// Whether the G-code is in place of the settings.
     reads: bool,
     reader: Reader,
+
+    #[cfg(not(target_arch = "wasm32"))]
+    printers: Printers,
+}
+
+/// Of the buttons to look from a side.
+const SIDES: Vec2 = vec2(244.0, 38.0);
+
+/// Buttons to look from a side, above a place. Gives the turn and the tilt of the camera, when one is clicked.
+pub fn show_sides(ui: &mut Ui, look: &Look, bottom: Pos2) -> Option<[f32; 2]> {
+    use std::f32::consts::FRAC_PI_2;
+
+    let rect = Rect::from_center_size(bottom - vec2(0.0, SIDES.y / 2.0), SIDES);
+    let mut clicked = None;
+
+    theme::panel(ui, look, "cameras", rect, vec2(5.0, 5.0), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+
+            for (name, side) in
+                [("Home", [0.72, 0.56]), ("Top", [0.0, FRAC_PI_2]), ("Front", [0.0, 0.0]), ("Right", [FRAC_PI_2, 0.0])]
+            {
+                if ui.add_sized([57.0, 28.0], egui::Button::new(name).frame_when_inactive(false)).clicked() {
+                    clicked = Some(side);
+                }
+            }
+        });
+    });
+
+    clicked
+}
+
+/// With the pointer over a 3D view of this height.
+pub fn move_camera(ui: &Ui, response: &egui::Response, camera: &mut Camera, height: f32) {
+    let moved = response.drag_delta();
+    let moved = Flat::new(moved.x, moved.y);
+
+    if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
+        camera.orbit(moved);
+    } else if response.dragged() {
+        camera.pan(moved, height);
+    }
+
+    zoom_camera(ui, response, camera);
+}
+
+fn zoom_camera(ui: &Ui, response: &egui::Response, camera: &mut Camera) {
+    if response.hovered() {
+        let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta().y, input.zoom_delta()));
+
+        camera.zoom((scroll * 0.003).exp() * pinch);
+    }
+}
+
+/// Makes what a view has drawn ready for the interface. `before` is the size of the last one.
+pub fn to_texture(
+    graphics: &RenderState,
+    view: &View,
+    before: Option<crabslicer_view::wgpu::Extent3d>,
+    kept: &mut Option<TextureId>,
+) {
+    let Some(texture) = view.texture().filter(|texture| kept.is_none() || before != Some(texture.size())) else {
+        return;
+    };
+
+    let part = texture.create_view(&Default::default());
+    let filter = crabslicer_view::wgpu::FilterMode::Linear;
+    let mut renderer = graphics.renderer.write();
+
+    match *kept {
+        Some(id) => renderer.update_egui_texture_from_wgpu_texture(&graphics.device, &part, filter, id),
+        None => *kept = Some(renderer.register_native_texture(&graphics.device, &part, filter)),
+    }
 }
 
 impl App {
@@ -397,6 +504,10 @@ impl App {
             is_move_folded: false,
             reads: false,
             reader: Reader::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            printers: Printers::new(
+                &context.storage.and_then(|storage| storage.get_string(PRINTERS)).unwrap_or_default(),
+            ),
         })
     }
 
@@ -408,6 +519,12 @@ impl App {
             Ok(model) => model,
             Err(error) => {
                 self.error = Some(error);
+
+                // Where the error is shown.
+                if self.is_at_printers() {
+                    self.mode = Mode::Prepare;
+                }
+
                 return;
             }
         };
@@ -677,10 +794,23 @@ impl App {
                 self.show_layer(layer);
                 self.playing = None;
                 self.view.set_lines(&self.graphics.device, sliced.lines);
-                self.mode = Mode::Preview;
+
+                // Who has gone on to the printers stays there.
+                if !self.is_at_printers() {
+                    self.mode = Mode::Preview;
+                }
             }
             Err(error) => self.error = Some(format!("Could not slice: {error}")),
         }
+    }
+
+    /// Whether the printers are shown, in place of the models.
+    fn is_at_printers(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.mode == Mode::Printer;
+
+        #[cfg(target_arch = "wasm32")]
+        false
     }
 
     /// All of it, and nothing above.
@@ -870,20 +1000,11 @@ impl App {
         self.use_rings(ui, &response, rect, &picture);
         let face = self.use_tool(ui, &response, rect, &picture);
 
-        let moved = response.drag_delta();
-        let moved = Flat::new(moved.x, moved.y);
-
         if self.grabbed.is_some() || self.turning.is_some() {
             // The models move, and not the camera.
-        } else if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
-            self.camera.orbit(moved);
-        } else if response.dragged() {
-            self.camera.pan(moved, rect.height());
-        }
-
-        if response.hovered() {
-            let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta().y, input.zoom_delta()));
-            self.camera.zoom((scroll * 0.003).exp() * pinch);
+            zoom_camera(ui, &response, &mut self.camera);
+        } else {
+            move_camera(ui, &response, &mut self.camera, rect.height());
         }
 
         picture.camera = self.camera;
@@ -900,20 +1021,7 @@ impl App {
         let before = self.view.texture().map(|texture| texture.size());
         self.view.draw(&self.graphics.device, &self.graphics.queue, &picture);
 
-        let Some(texture) = self.view.texture() else { return };
-
-        if self.texture.is_none() || before != Some(texture.size()) {
-            let part = texture.create_view(&Default::default());
-            let filter = crabslicer_view::wgpu::FilterMode::Linear;
-            let mut renderer = self.graphics.renderer.write();
-
-            match self.texture {
-                Some(id) => {
-                    renderer.update_egui_texture_from_wgpu_texture(&self.graphics.device, &part, filter, id);
-                }
-                None => self.texture = Some(renderer.register_native_texture(&self.graphics.device, &part, filter)),
-            }
-        }
+        to_texture(&self.graphics, &self.view, before, &mut self.texture);
 
         if let Some(texture) = self.texture {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -1183,11 +1291,15 @@ impl App {
     fn show_modes(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         theme::panel(ui, look, "modes", rect, vec2(6.0, 6.0), |ui| {
             let whole = ui.max_rect();
-            let width = (whole.width() - 6.0) / 2.0;
+            let modes = [
+                (Mode::Prepare, BOX, "Prepare"),
+                (Mode::Preview, LAYERS, "Preview"),
+                #[cfg(not(target_arch = "wasm32"))]
+                (Mode::Printer, PRINTER, "Printer"),
+            ];
+            let width = (whole.width() - 6.0 * (modes.len() - 1) as f32) / modes.len() as f32;
 
-            for (index, (mode, icon, name)) in
-                [(Mode::Prepare, BOX, "Prepare"), (Mode::Preview, LAYERS, "Preview")].into_iter().enumerate()
-            {
+            for (index, (mode, icon, name)) in modes.into_iter().enumerate() {
                 let corner = whole.min + vec2(index as f32 * (width + 6.0), 0.0);
                 let rect = Rect::from_min_size(corner, vec2(width, whole.height()));
                 let response = ui.interact(rect, ui.scope_id().with(name), Sense::click());
@@ -1203,13 +1315,24 @@ impl App {
                     ui.painter().rect_filled(rect, 6.0, look.hover);
                 }
 
-                theme::draw_icon(ui, icon, rect.center() - vec2(0.0, 12.0), 25.0, look.ink);
-                let place = rect.center() + vec2(0.0, 18.0);
+                // Makes room for how far a print is.
+                #[cfg(not(target_arch = "wasm32"))]
+                let lift = if mode == Mode::Printer && self.printers.progress().is_some() { 6.0 } else { 0.0 };
+                #[cfg(target_arch = "wasm32")]
+                let lift = 0.0;
+
+                theme::draw_icon(ui, icon, rect.center() - vec2(0.0, 12.0 + lift), 25.0, look.ink);
+                let place = rect.center() + vec2(0.0, 18.0 - lift);
                 ui.painter().text(place, Align2::CENTER_CENTER, name, FontId::proportional(15.0), look.ink);
                 theme::focus_ring(ui, look, &response);
 
+                #[cfg(not(target_arch = "wasm32"))]
+                if mode == Mode::Printer {
+                    self.show_progress(ui, look, rect, &response);
+                }
+
                 if response.clicked() {
-                    if mode == Mode::Prepare || self.finished.is_some() {
+                    if mode != Mode::Preview || self.finished.is_some() {
                         self.mode = mode;
                     } else if self.running.is_none() {
                         self.slice(ui.ctx());
@@ -1368,8 +1491,67 @@ impl App {
                         }
                     });
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                Mode::Printer => group(ui, "Printers", &mut |ui| {
+                    let is_chosen = self.printers.has_chosen();
+
+                    if theme::tool(ui, look, ADD, "Add", false, true).clicked() {
+                        self.printers.add(ui.ctx(), &self.brand, &self.choice.printer);
+                    }
+
+                    if theme::tool(ui, look, RECONNECT, "Reconnect", false, is_chosen).clicked() {
+                        self.printers.reconnect();
+                    }
+
+                    if theme::tool(ui, look, CHANGE, "Change", false, is_chosen).clicked() {
+                        self.printers.change(ui.ctx());
+                    }
+
+                    if theme::tool(ui, look, REMOVE, "Remove", false, is_chosen).clicked() {
+                        self.printers.ask_to_remove();
+                    }
+                }),
             });
         });
+    }
+
+    /// On the tab of the printers, to see from the others.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_progress(&self, ui: &Ui, look: &Look, rect: Rect, tab: &egui::Response) {
+        let font = TextStyle::Small.resolve(ui.style());
+
+        if let Some(progress) = self.printers.progress() {
+            let place = rect.center_bottom() - vec2(0.0, 5.0);
+            ui.painter().text(place, Align2::CENTER_BOTTOM, progress, font, look.dim);
+        }
+
+        if self.printers.needs_help() {
+            ui.painter().circle_filled(rect.center() + vec2(18.0, -22.0), 4.5, look.error);
+        }
+
+        let summary = self.printers.summary(look);
+
+        if !summary.is_empty() {
+            tab.clone().on_hover_text(summary);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn show_printers(&mut self, ui: &mut Ui, look: &Look, side: Rect, free: Rect, frame: &mut eframe::Frame) {
+        self.printers.show(
+            ui,
+            look,
+            [side, free],
+            Some(&self.graphics),
+            &self.brands,
+            [&self.brand, &self.choice.printer],
+        );
+
+        // At once, as the keychain already has the key.
+        if let (Some(printers), Some(storage)) = (self.printers.take_changed(), frame.storage_mut()) {
+            storage.set_string(PRINTERS, printers);
+            storage.flush();
+        }
     }
 
     /// The brand, and what it has. Something else may have to go with a new choice.
@@ -1927,26 +2109,13 @@ impl App {
     }
 
     fn show_cameras(&mut self, ui: &mut Ui, look: &Look, free: Rect) {
-        use std::f32::consts::FRAC_PI_2;
-        let size = vec2(244.0, 38.0);
         // Beside the legend and the move, which may reach as far down.
         let most = free.right() - if self.mode == Mode::Preview { LEGEND + GAP } else { 0.0 };
-        let middle = free.center().x.min(most - size.x / 2.0);
-        let rect = Rect::from_center_size(pos2(middle, free.bottom() - size.y / 2.0), size);
+        let middle = free.center().x.min(most - SIDES.x / 2.0);
 
-        theme::panel(ui, look, "cameras", rect, vec2(5.0, 5.0), |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-
-                for (name, turn, tilt) in
-                    [("Home", 0.72, 0.56), ("Top", 0.0, FRAC_PI_2), ("Front", 0.0, 0.0), ("Right", FRAC_PI_2, 0.0)]
-                {
-                    if ui.add_sized([57.0, 28.0], egui::Button::new(name).frame_when_inactive(false)).clicked() {
-                        self.look_from(turn, tilt);
-                    }
-                }
-            });
-        });
+        if let Some([turn, tilt]) = show_sides(ui, look, pos2(middle, free.bottom())) {
+            self.look_from(turn, tilt);
+        }
     }
 
     fn show_footer(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
@@ -2226,10 +2395,12 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let context = ui.ctx().clone();
         let look = Look::of(context.theme());
         self.receive(&context);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.printers.follow(&context);
         self.use_playback_keys(&context);
         self.play(&context);
 
@@ -2254,6 +2425,25 @@ impl eframe::App for App {
         );
 
         self.use_model_keys(&context);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.mode == Mode::Printer {
+            ui.painter().rect_filled(below, 0.0, look.backdrop[0]);
+            self.show_bar(ui, look, bar);
+            self.show_modes(ui, look, modes);
+
+            let top = Rect::from_min_max(pos2(modes.right() + GAP, modes.top()), pos2(free.right(), modes.bottom()));
+            self.show_tools(ui, look, top);
+
+            // There is no footer yet.
+            let side = Rect::from_min_max(pos2(inside.left(), free.top()), pos2(modes.right(), inside.bottom()));
+            self.show_printers(ui, look, side, free.with_max_y(inside.bottom()), _frame);
+            self.show_about(&context);
+            self.show_help(&context, look);
+
+            return;
+        }
+
         // With less room, the models are kept away from the legend too.
         let covered = if reads { LEGEND + GAP } else { 0.0 };
         self.show_view(ui, look, below, free.with_max_x(free.right() - covered));
@@ -2274,6 +2464,8 @@ impl eframe::App for App {
 
         match self.mode {
             Mode::Prepare => self.show_object(ui, look, free),
+            #[cfg(not(target_arch = "wasm32"))]
+            Mode::Printer => {}
             Mode::Preview => {
                 let lowest = free.bottom() - if self.simulates { self.move_height(free.height()) + GAP } else { 0.0 };
                 let bottom = self.show_legend(ui, look, free.right_top(), lowest);
@@ -2481,7 +2673,7 @@ fn show_title(ui: &mut Ui, look: &Look, color: Option<Color32>, title: &str, is_
 }
 
 /// A list to search in. Gives the number of the name that was chosen, if it is another one.
-fn show_list(
+pub fn show_list(
     ui: &mut Ui,
     look: &Look,
     open: &mut Option<OpenList>,

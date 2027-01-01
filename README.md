@@ -1,5 +1,5 @@
 <div align="center">
-  <a href="https://crabslicer.github.io/crabslicer/">
+  <a href="https://crabslicer.org/">
     <img src="docs/logo.svg" alt="" width="180">
   </a>
   <h1>CrabSlicer</h1>
@@ -12,7 +12,7 @@
   </p>
 
   <p>
-    <a href="https://crabslicer.github.io/crabslicer/app/"><strong>Try it in your browser</strong></a> ·
+    <a href="https://crabslicer.org/app/"><strong>Try it in your browser</strong></a> ·
     <a href="#where-it-stands"><strong>Status</strong></a> ·
     <a href="docs/porting.md"><strong>How it is ported</strong></a> ·
     <a href="docs/development.md"><strong>Development</strong></a>
@@ -45,7 +45,7 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 ## Quickstart
 
-[Open the app](https://crabslicer.github.io/crabslicer/app/), drop in an STL or OBJ file, choose your printer, slice, scroll
+[Open the app](https://crabslicer.org/app/), drop in an STL or OBJ file, choose your printer, slice, scroll
 through the layers or play the print move by move, and save the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
