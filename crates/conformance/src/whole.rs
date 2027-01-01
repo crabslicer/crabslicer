@@ -8,9 +8,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crabslicer_gcode::{CustomGcode, make_gcode};
+use crabslicer_gcode::{CustomGcode, Gcode, make_gcode};
 use crabslicer_mesh::TriangleMesh;
-use crabslicer_profiles::{Kind, LocalTime, Plan, Preset, Settings};
+use crabslicer_profiles::{Definition, Kind, LocalTime, Plan, Preset, Settings};
 use crabslicer_slicing::{find_surfaces, slice_regions};
 use crabslicer_toolpaths::{find_fill_areas, make_infill, make_walls};
 
@@ -32,14 +32,14 @@ const PLACES: [(&str, &str); 5] = [
     ("machine_end_gcode", ";at {layer_num} {layer_z} {max_layer_z} {filament_extruder_id}"),
 ];
 
-struct Task {
-    name: String,
-    settings: Settings,
+pub struct Task {
+    pub name: String,
+    pub settings: Settings,
     asks_for_places: bool,
 }
 
 /// Prints on every printer, each with another process and filament that go with it.
-fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
+pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
     let brands = read_brands(folder)?;
     let mut tasks = Vec::new();
 
@@ -86,10 +86,27 @@ enum Outcome {
     NotMade(String),
 }
 
-fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) -> Result<Outcome, Failure> {
+/// What the port made, and what it made it from.
+pub struct Made {
+    pub plan: Plan,
+    mesh: TriangleMesh,
+    heights: Vec<f32>,
+    layers: usize,
+    custom: CustomGcode,
+    gcode: Gcode,
+}
+
+impl Made {
+    pub fn text(&self) -> String {
+        [&self.gcode.start[..], &self.gcode.layers.concat(), &self.gcode.end].concat()
+    }
+}
+
+/// Prints with the port, or says why this printer cannot.
+pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Failure> {
     let plan = match Plan::from_settings(task.settings.clone()) {
         Ok(plan) => plan,
-        Err(error) => return Ok(Outcome::NotMade(error.to_string())),
+        Err(error) => return Ok(Err(error.to_string())),
     };
 
     let (low, high) = mesh.vertices.iter().fold((f32::MAX, f32::MIN), |(low, high), v| (low.min(v[2]), high.max(v[2])));
@@ -108,23 +125,31 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
     let facts = plan.facts("model", time, &layers)?;
     let custom = match plan.custom_gcode(&facts) {
         Ok(custom) => custom,
-        Err(error) => return Ok(Outcome::NotMade(error.to_string())),
+        Err(error) => return Ok(Err(error.to_string())),
     };
-    let own = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom.clone() };
-    let actual = make_gcode(&layers, &walls, &infill, &plan.infill, &plan.gcode, &own, &never)?;
+    let custom = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom };
+    let gcode = make_gcode(&layers, &walls, &infill, &plan.infill, &plan.gcode, &custom, &never)?;
+
+    Ok(Ok(Made { plan, mesh, heights, layers: layers.len(), custom, gcode }))
+}
+
+fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) -> Result<Outcome, Failure> {
+    let made = match make(mesh, task)? {
+        Ok(made) => made,
+        Err(why) => return Ok(Outcome::NotMade(why)),
+    };
 
     if std::env::var_os("DUMP").is_some() {
-        std::fs::write(
-            job.with_extension("gcode"),
-            [&actual.start, &actual.layers.concat(), &actual.end].map(|part| &part[..]).concat(),
-        )?;
+        std::fs::write(job.with_extension("gcode"), made.text())?;
     }
+
+    let Made { plan, mesh, heights, layers, custom, gcode: actual } = made;
 
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
     let case =
         Case { name: "whole", mesh, stage: Stage::Gcode(Box::new((print, plan.gcode))), params: plan.regions, heights };
     let mut bytes = encode(&case);
-    bytes.extend(settings_and_texts(&plan.settings, &own, layers.len(), task.asks_for_places).into_bytes());
+    bytes.extend(settings_and_texts(&plan.settings, &custom, layers, task.asks_for_places).into_bytes());
     std::fs::write(job, bytes)?;
 
     let output = Command::new(reference).arg(job).output()?;
@@ -150,14 +175,17 @@ fn with_places(plan: &Plan) -> Result<Plan, Failure> {
     Ok(plan)
 }
 
+/// All settings but the profile's G-code, as the reference programs read them.
+pub fn texts_of(settings: &Settings) -> impl Iterator<Item = (&str, String)> {
+    let is_wanted = |own: &Definition| own.kind != Kind::Text || !own.key.ends_with("_gcode");
+    let settings = settings.iter().filter(move |(own, _)| is_wanted(own));
+
+    settings.map(|(own, value)| (own.key, escaped(&value.to_text(own))))
+}
+
 /// What reference/slice_mesh.cpp reads after the numbers.
 fn settings_and_texts(settings: &Settings, custom: &CustomGcode, layers: usize, asks_for_places: bool) -> String {
-    let mut lines = String::new();
-
-    for (definition, value) in settings.iter().filter(|(own, _)| own.kind != Kind::Text || !own.key.ends_with("_gcode"))
-    {
-        let _ = writeln!(lines, "setting\t{}\t{}", definition.key, escaped(&value.to_text(definition)));
-    }
+    let mut lines: String = texts_of(settings).map(|(key, text)| format!("setting\t{key}\t{text}\n")).collect();
 
     // The original fills these in once more, unless they are in quotation marks.
     let quoted = |key: &str, text: &str| match settings.text(key) {

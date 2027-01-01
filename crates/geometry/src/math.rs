@@ -4,7 +4,7 @@
 //! default all systems use the same ones.
 
 #[cfg(not(feature = "system-math"))]
-pub use libm::{acos, acosf, atan, atan2, cos, cosf, exp, expf, powf, sin, tan, tanf};
+pub use libm::{acos, acosf, atan, atan2, cos, cosf, exp, expf, powf, sin, sinf, tan, tanf};
 
 #[cfg(feature = "system-math")]
 mod system {
@@ -45,6 +45,10 @@ mod system {
     }
 
     pub fn sin(angle: f64) -> f64 {
+        angle.sin()
+    }
+
+    pub fn sinf(angle: f32) -> f32 {
         angle.sin()
     }
 

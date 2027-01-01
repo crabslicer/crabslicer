@@ -17,5 +17,6 @@ crabslicer-gcode.workspace = true
 crabslicer-geometry.workspace = true
 crabslicer-mesh.workspace = true
 crabslicer-profiles.workspace = true
+crabslicer-simulation.workspace = true
 crabslicer-slicing.workspace = true
 crabslicer-toolpaths.workspace = true

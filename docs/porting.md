@@ -19,7 +19,8 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 ## Where the port differs on purpose
 
 - **Rounding.** OrcaSlicer rounds differently on ARM than on x86, because ARM builds do `a*b+c` in one step. The port
-  gives x86's result everywhere.
+  gives x86's result everywhere. Only lengths in the print time are added up as on ARM, where the
+  comparison is made; x86 may differ there in the last digit.
 - **Numbers that do not fit.** Clipper sometimes works out a place too far away for any integer. x86 and ARM turn that
   into different numbers. The port takes x86's, and `build.sh` makes the reference do so too.
 - **Sines.** Rounded and cut-off corners need them, and their last digit differs from system to system. The port has its
@@ -47,6 +48,7 @@ They will run in a desktop app, a browser, a command line, an MCP server and a s
 | Solid layers and infill | `PrintObject`, `Fill`, part of `ShortestPath` | Done, but for what is listed below |
 | G-code | `GCode`, `GCodeWriter`, `CoolingBuffer`, `SeamPlacer`, the skirt in `Print` | Done, but for what is listed below |
 | Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
+| Print time | `GCodeProcessor` | Done, but for what is listed below |
 | Supports, Arachne, multi-material | | |
 
 Left out of the surfaces so far:
@@ -95,19 +97,39 @@ Left out of the G-code so far:
 - **Travel around walls** (`reduce_crossing_wall`) and **slower overhangs** (`enable_overhang_speed`).
 - **Vase mode** from start to end, arcs, scarf seams, input shaping, and pressure advance that adapts to the speed.
 - **Firmware other than Marlin, Klipper, RepRapFirmware and Repetier.**
-- **Time and filament estimates**, thumbnails, and the list of settings at the end of the file.
+- **Time and filament estimates** in the file itself, thumbnails, and the list of settings at the end of the file.
 
 Left out of the profiles so far:
 
 - **Bambu Lab's printers.** They take a file of their own kind, with G-code that OrcaSlicer writes only for them.
 - **Profiles of your own** and project files. Only those that come with OrcaSlicer are read.
 - **More than one filament.** A printer with several gets a print with the first.
-- **Print time and length of filament** in a printer's own G-code, which are not estimated. They are filled in as zero.
+- **Print time and length of filament** in a printer's own G-code, which are not filled in yet. They are zero.
 - **A few profiles that ask for something OrcaSlicer does not know either**, or have layers higher than the nozzle is
   wide. They are refused, with the reason.
 
 `check_place` is new: OrcaSlicer's own check is in its interface. It refuses a print that does not fit on the bed, with
 its skirt, or is on a part that the printer needs for itself.
+
+Left out of the print time so far:
+
+- **More than one filament**, and so the time to change them.
+- **Commands that only Bambu Lab's printers know**, and `M1020`.
+- **Pauses, color changes and G-code of your own** at a chosen height.
+- **Marlin's silent mode**, which has limits of its own.
+- **The layers of G-code without `;LAYER_CHANGE`**, and seams of walls that rise as they go round.
+
+And where it differs:
+
+- **Time of the move after a seam.** OrcaSlicer gives it to the mark of the seam, so that the move itself seems to take
+  none. Here the move keeps it. The total is the same.
+- **Height of the moves in the start G-code.** OrcaSlicer draws them all at the height of the first layer. Here they are
+  where the printer makes them, and marked as preparation. A wall that began right there could have a seam in one and
+  not in the other.
+- **Real speeds.** OrcaSlicer splits a move where its speed changes. Here it stays whole, and `Course` tells how it
+  speeds up and slows down.
+- **Arcs of over 100,000 moves, and numbers over 10^9**, are more than any printer makes. Such an arc is an error, and
+  such a number is not read.
 
 Some of OrcaSlicer's quirks show in its G-code, and are kept: the height is said twice after some layer changes, and when
 the search for a row of seams ends before the top, it starts again two layers down instead of one.
@@ -128,6 +150,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | |
 | `fff_print/test_printgcode.cpp`, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, several objects, estimates and the list of settings |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Those of speeds for each extruder, which 2.4.2 has no settings for |
+| `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs` | The change to a second filament |
 | `libslic3r/test_config.cpp` | | All: they are about the C++ interface to the settings, and files that are not read here |
 
 OrcaSlicer has no tests of the surfaces, classic walls or solid layers by themselves, so
