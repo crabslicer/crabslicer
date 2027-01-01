@@ -13,6 +13,7 @@ pub type Opened = Result<(String, Vec<u8>), String>;
 /// What was asked for earlier.
 pub enum Arrived {
     Model(Opened),
+    Sample(Opened),
     /// The name of a file of profiles, and what is in it.
     Profiles(String, Result<Vec<u8>, String>),
 }
@@ -51,14 +52,14 @@ pub const SAMPLES: [Sample; 6] = [
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn sample(context: &Context, sample: &Sample, sender: Sender<Arrived>) {
-    let _ = sender.send(Arrived::Model(Ok((sample.file.into(), sample.bytes.into()))));
+    let _ = sender.send(Arrived::Sample(Ok((sample.file.into(), sample.bytes.into()))));
     context.request_repaint();
 }
 
 #[cfg(target_arch = "wasm32")]
 pub fn sample(context: &Context, sample: &'static Sample, sender: Sender<Arrived>) {
     fetch(context, format!("samples/{}", sample.file), move |bytes| {
-        let _ = sender.send(Arrived::Model(bytes.map(|bytes| (sample.file.into(), bytes))));
+        let _ = sender.send(Arrived::Sample(bytes.map(|bytes| (sample.file.into(), bytes))));
     });
 }
 
@@ -130,10 +131,11 @@ const ENDINGS: [&str; 4] = ["stl", "obj", "STL", "OBJ"];
 /// Asks for a file, which is sent when it has been read. Nothing is sent when none is chosen.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(context: &Context, sender: Sender<Arrived>) {
-    if let Some(path) = rfd::FileDialog::new().add_filter("Models", &ENDINGS).pick_file() {
+    for path in rfd::FileDialog::new().add_filter("Models", &ENDINGS).pick_files().unwrap_or_default() {
         let _ = sender.send(Arrived::Model(read(&path)));
-        context.request_repaint();
     }
+
+    context.request_repaint();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -165,7 +167,7 @@ pub fn open(context: &Context, sender: Sender<Arrived>) {
     let context = context.clone();
 
     wasm_bindgen_futures::spawn_local(async move {
-        if let Some(file) = rfd::AsyncFileDialog::new().add_filter("Models", &ENDINGS).pick_file().await {
+        for file in rfd::AsyncFileDialog::new().add_filter("Models", &ENDINGS).pick_files().await.unwrap_or_default() {
             let _ = sender.send(Arrived::Model(Ok((file.file_name(), file.read().await))));
             context.request_repaint();
         }

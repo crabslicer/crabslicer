@@ -53,12 +53,35 @@ graphics memory.
 In the browser it was tried with WebGPU, and with WebGL 2 for those without it, up to 577,686 lines. Drawing was not
 timed there.
 
-## Placing the model
+## Placing the models
 
-- **Move** drags the model over the bed, or takes the X and Y of its middle as the printer counts them.
-- **Rotate** turns it around the axes of the bed, which it goes on standing on.
+- **Open** and **Samples** add a model where there is room. In a browser, the sample that the page starts with makes room
+  for the first file of your own.
+- **A click** selects a model, on the bed or in the list. With Shift, Ctrl or Cmd it adds one, or takes one away.
+- **Clone** makes as many copies as are wanted, with the same size and rotation. If there is no room for new models, all
+  are arranged anew, unless that does not help either.
+- **Arrange** spreads the models over the bed, 5 mm apart. It sees each as a rectangle, and does not turn them.
+- **Move** drags what is selected over the bed, or takes the X and Y of a model's middle as the printer counts them.
+- **Rotate** turns a model around the axes of the bed, which it goes on standing on.
 - **Lay flat** shows the side under the pointer, and puts it on the bed with a click. A side that another part sticks out
   past cannot be chosen.
+- **Undo** and **Redo** go through the last 100 changes to the models. Settings are not among them.
+
+The arrow in the box over the 3D view folds it down to its title, in Prepare and in Preview.
+
+Models turn red when part of them is outside the bed, or when they may overlap. That is judged by their outlines from
+above without dents, so a model that stands in another one's dent turns red too, and can still be sliced.
+
+| Keys | |
+|---|---|
+| Ctrl or Cmd + D | Clone once |
+| Delete or Backspace | Delete what is selected |
+| Ctrl or Cmd + A | Select all |
+| Ctrl or Cmd + Z | Undo |
+| Ctrl or Cmd + Shift + Z, or Y | Redo |
+
+The engine gets all models as one mesh. So the nozzle goes to what is nearest, and not from model to model as in
+OrcaSlicer, and the G-code for several models is not the same as OrcaSlicer's.
 
 ## Slicing beside the interface
 
@@ -69,7 +92,7 @@ and the page never stood still for more than 0.12 s. The worker uses one process
 ## What it does not do yet
 
 - The browser has to fetch 3.5 MB, compressed, and then the profiles.
-- One model at a time.
+- All models have the same settings, and are printed together, layer by layer.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".
 - Profiles of your own cannot be opened.

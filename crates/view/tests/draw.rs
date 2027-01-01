@@ -3,7 +3,7 @@
 //! Draws on the computer's own graphics card. Where there is none, as on most build servers, nothing is tested.
 
 use crabslicer_view::glam::{Vec2, Vec3};
-use crabslicer_view::{Camera, LineKind, Lines, Palette, Picture, Shown, View};
+use crabslicer_view::{Camera, LineKind, Lines, Palette, Picture, Shown, Standing, View};
 
 const SIZE: [u32; 2] = [256, 256];
 
@@ -11,7 +11,6 @@ const PALETTE: Palette = Palette {
     backdrop: [[0.0, 0.0, 1.0]; 2],
     bed: [0.0, 0.0, 1.0],
     grid: [[0.0, 0.0, 1.0]; 3],
-    model: [0.0, 1.0, 0.0],
     lines: [[1.0, 0.0, 0.0]; LineKind::ALL.len()],
 };
 
@@ -21,9 +20,13 @@ fn graphics() -> Option<(wgpu::Device, wgpu::Queue)> {
     pollster::block_on(adapter.request_device(&Default::default())).ok()
 }
 
+fn standing(at: Vec2) -> Standing {
+    Standing { shape: 7, at, color: [0.0, 1.0, 0.0] }
+}
+
 fn picture(shown: Shown) -> Picture {
     let camera = Camera { target: Vec3::new(0.0, 0.0, 5.0), distance: 60.0, turn: 0.4, tilt: 0.6 };
-    Picture { size: SIZE, camera, shift: Vec2::ZERO, palette: PALETTE, shown, model_at: Vec2::ZERO }
+    Picture { size: SIZE, camera, shift: Vec2::ZERO, palette: PALETTE, shown, models: vec![standing(Vec2::ZERO)] }
 }
 
 /// How much red, green and blue there is in the middle of the picture.
@@ -66,20 +69,25 @@ fn shows_the_model_or_its_lines() {
     };
 
     // Only the bed.
-    assert_eq!(color(&mut view, Shown::Model), [0, 0, 255]);
+    assert_eq!(color(&mut view, Shown::Models), [0, 0, 255]);
 
     // A roof over the middle, seen from either side of its triangles.
     let corners = [[-20.0, -20.0, 5.0], [20.0, -20.0, 5.0], [20.0, 20.0, 5.0], [-20.0, 20.0, 5.0]];
 
     for triangles in [[[0, 1, 2], [0, 2, 3]], [[0, 2, 1], [0, 3, 2]]] {
-        view.set_model(&device, &corners, &triangles);
-        let [red, green, blue] = color(&mut view, Shown::Model);
+        view.set_shape(&device, 7, &corners, &triangles);
+        let [red, green, blue] = color(&mut view, Shown::Models);
         assert!(red == 0 && green > 80 && blue == 0);
     }
 
-    // Moved out of the middle.
-    assert!(view.draw(&device, &queue, &Picture { model_at: Vec2::new(0.0, 45.0), ..picture(Shown::Model) }));
+    // Moved out of the middle, and then with another one in its place.
+    let aside = standing(Vec2::new(0.0, 45.0));
+    let other = Standing { color: [1.0, 0.0, 0.0], ..standing(Vec2::ZERO) };
+    assert!(view.draw(&device, &queue, &Picture { models: vec![aside], ..picture(Shown::Models) }));
     assert_eq!(middle(&device, &queue, &view), [0, 0, 255]);
+    assert!(view.draw(&device, &queue, &Picture { models: vec![aside, other], ..picture(Shown::Models) }));
+    let [red, green, _] = middle(&device, &queue, &view);
+    assert!(red > 80 && green == 0);
 
     // Two layers, the upper one in the middle of the picture.
     let mut lines = Lines::default();
@@ -106,7 +114,7 @@ fn shows_the_model_or_its_lines() {
 
 #[test]
 fn a_ray_goes_through_what_is_there_in_the_picture() {
-    let picture = Picture { size: [300, 200], shift: Vec2::new(0.2, -0.1), ..picture(Shown::Model) };
+    let picture = Picture { size: [300, 200], shift: Vec2::new(0.2, -0.1), ..picture(Shown::Models) };
     let place = Vec3::new(7.0, -4.0, 3.0);
     let (eye, direction) = picture.ray(picture.find(place).unwrap());
 

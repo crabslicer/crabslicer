@@ -20,6 +20,11 @@
     <canvas id="app" aria-label="CrabSlicer"></canvas>
     <noscript>CrabSlicer needs JavaScript. <a href="https://github.com/srs/crabslicer">Read about it instead</a>.</noscript>
     <script type="module">
+      // Ctrl+D copies a model, and does not add a bookmark.
+      addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'd') event.preventDefault();
+      });
+
       const status = document.getElementById('status');
 
       try {

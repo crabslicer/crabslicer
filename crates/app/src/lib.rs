@@ -7,6 +7,7 @@ mod choice;
 mod files;
 mod job;
 mod place;
+mod plate;
 mod settings;
 mod task;
 mod theme;
@@ -15,9 +16,9 @@ pub use choice::{Choice, Profiles};
 pub use job::{Model, Sliced, slice};
 pub use settings::{Changes, change};
 
-/// Opens the window, with the model in the file if there is one.
+/// Opens the window, with the models in the files.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run(file: Option<&std::path::Path>) -> eframe::Result {
+pub fn run(files: &[std::path::PathBuf]) -> eframe::Result {
     // docs/logo-simple.svg as a picture.
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("icon.png")).expect("the icon is part of the program");
     let options = eframe::NativeOptions {
@@ -28,9 +29,9 @@ pub fn run(file: Option<&std::path::Path>) -> eframe::Result {
             .with_min_inner_size([1000.0, 640.0]),
         ..Default::default()
     };
-    let file = file.map(files::read);
+    let files = files.iter().map(|file| files::read(file)).collect();
 
-    eframe::run_native("CrabSlicer", options, Box::new(|context| Ok(Box::new(app::App::new(context, file)?))))
+    eframe::run_native("CrabSlicer", options, Box::new(|context| Ok(Box::new(app::App::new(context, files)?))))
 }
 
 /// Fills the canvas with the app. `folder` is the address of the folder with the app's other files.
@@ -41,6 +42,6 @@ pub async fn start(canvas: web_sys::HtmlCanvasElement, folder: String) -> Result
     files::set_folder(folder);
     let options = eframe::WebOptions::default();
     eframe::WebRunner::new()
-        .start(canvas, options, Box::new(|context| Ok(Box::new(app::App::new(context, None)?))))
+        .start(canvas, options, Box::new(|context| Ok(Box::new(app::App::new(context, Vec::new())?))))
         .await
 }

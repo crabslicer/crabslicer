@@ -5,7 +5,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
-    crabslicer_app::run(std::env::args_os().nth(1).as_deref().map(std::path::Path::new))
+    let files: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+    crabslicer_app::run(&files)
 }
 
 // The browser starts the library instead.

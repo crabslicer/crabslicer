@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crabslicer_app::{Changes, Choice, Model, Profiles, change, slice};
 use crabslicer_view::glam::{Vec2, Vec3};
-use crabslicer_view::{Camera, LineKind, Palette, Picture, Shown, View, wgpu};
+use crabslicer_view::{Camera, LineKind, Palette, Picture, Shown, Standing, View, wgpu};
 
 const SIZE: [u32; 2] = [2880, 1800];
 const PICTURES: usize = 60;
@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut view = View::new(&device, [220.0, 220.0]);
     let start = Instant::now();
 
-    view.set_model(&device, &model.mesh.vertices, &model.mesh.triangles);
+    view.set_shape(&device, 0, &model.mesh.vertices, &model.mesh.triangles);
     view.set_lines(&device, sliced.lines);
     wait()?;
     println!("on the {} in {:.2?}", adapter.get_info().name, start.elapsed());
@@ -61,8 +61,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             camera.orbit(Vec2::new(15.0, 0.0));
             let shown = Shown::Lines { layers, shadow_above: Some(model.size[2] / 2.0) };
             let start = Instant::now();
-            let (shift, model_at) = (Vec2::ZERO, Vec2::ZERO);
-            view.draw(&device, &queue, &Picture { size: SIZE, camera, shift, palette: PALETTE, shown, model_at });
+            let models = vec![Standing { shape: 0, at: Vec2::ZERO, color: [0.6; 3] }];
+            view.draw(
+                &device,
+                &queue,
+                &Picture { size: SIZE, camera, shift: Vec2::ZERO, palette: PALETTE, shown, models },
+            );
             wait()?;
             times.push(start.elapsed());
         }
@@ -74,10 +78,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-const PALETTE: Palette = Palette {
-    backdrop: [[0.2; 3]; 2],
-    bed: [0.2; 3],
-    grid: [[0.3; 3]; 3],
-    model: [0.6; 3],
-    lines: [[0.8; 3]; LineKind::ALL.len()],
-};
+const PALETTE: Palette =
+    Palette { backdrop: [[0.2; 3]; 2], bed: [0.2; 3], grid: [[0.3; 3]; 3], lines: [[0.8; 3]; LineKind::ALL.len()] };

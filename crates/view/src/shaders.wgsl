@@ -5,7 +5,7 @@ struct Scene {
     eye: vec4<f32>,
     /// Where the light comes from.
     light: vec4<f32>,
-    /// x: below this height the model is not drawn. y: how opaque the model is. zw: where it stands.
+    /// x: below this height the model is not drawn. y: how opaque the model is.
     model: vec4<f32>,
     colors: array<vec4<f32>, 16>,
 }
@@ -51,17 +51,22 @@ fn bed_fragment(in: Flat) -> @location(0) vec4<f32> {
     return in.color;
 }
 
-// The model, with flat faces.
+// The models, with flat faces.
 
 struct Model {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
+    @location(1) @interpolate(flat) color: vec3<f32>,
 }
 
 @vertex
-fn model_vertex(@location(0) position: vec3<f32>) -> Model {
-    let place = position + vec3<f32>(scene.model.zw, 0.0);
-    return Model(scene.to_clip * vec4<f32>(place, 1.0), place);
+fn model_vertex(
+    @location(0) position: vec3<f32>,
+    @location(1) at: vec2<f32>,
+    @location(2) color: vec3<f32>,
+) -> Model {
+    let place = position + vec3<f32>(at, 0.0);
+    return Model(scene.to_clip * vec4<f32>(place, 1.0), place, color);
 }
 
 @fragment
@@ -76,7 +81,7 @@ fn model_fragment(in: Model) -> @location(0) vec4<f32> {
         discard;
     }
 
-    return vec4<f32>(lit(scene.colors[6].rgb, normal), scene.model.y);
+    return vec4<f32>(lit(in.color, normal), scene.model.y);
 }
 
 // The lines of a print. Each is a ridge: two sides that lean against each other, and a point at both ends. The normals

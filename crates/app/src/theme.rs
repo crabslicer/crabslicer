@@ -115,7 +115,6 @@ impl Look {
             backdrop: self.backdrop.map(screen),
             bed: screen(self.bed),
             grid: self.grid.map(screen),
-            model: screen(self.model),
             lines: lines.map(screen),
         }
     }
@@ -156,7 +155,7 @@ impl Look {
     }
 }
 
-fn screen(color: Color32) -> Color {
+pub fn screen(color: Color32) -> Color {
     [color.r(), color.g(), color.b()].map(|value| f32::from(value) / 255.0)
 }
 

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use crabslicer_profiles::{Brand, Settings};
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
-use crabslicer_view::{Camera, LineKind, Picture, Shown, View};
+use crabslicer_view::{Camera, LineKind, Picture, Shown, Standing, View};
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, FontId, Key, Layout, PointerButton, Rect, RichText,
-    ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui, UiBuilder, pos2, vec2,
+    self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, FontId, Key, KeyboardShortcut, Layout, Modifiers,
+    PointerButton, Rect, RichText, ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui, UiBuilder,
+    pos2, vec2,
 };
 use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
@@ -17,6 +19,7 @@ use crate::choice::{self, Choice, Choices, Profiles};
 use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
 use crate::place::{self, Placement};
+use crate::plate::{Hit, Plate};
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
@@ -24,6 +27,17 @@ use crate::theme::{self, Icon, Look};
 /// Between panels, and around them.
 const GAP: f32 = 8.0;
 const SIDE: f32 = 320.0;
+
+/// How many models the list shows at once, and how high each is.
+const MOST_NAMES: usize = 8;
+const NAME_HEIGHT: f32 = 26.0;
+
+const MOST_COPIES: usize = 100;
+
+/// The height of a box that shows only its title.
+const FOLDED: f32 = 48.0;
+
+const CLONE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
 
 /// For firmware that is made for no brand in particular, among OrcaSlicer's.
 const USUAL_BRAND: &str = "Custom";
@@ -78,6 +92,16 @@ const ARRANGE: Icon = &[
     &[[4.0, 14.0], [10.0, 14.0], [10.0, 20.0], [4.0, 20.0], [4.0, 14.0]],
     &[[13.0, 13.0], [20.0, 13.0], [20.0, 20.0], [13.0, 20.0], [13.0, 13.0]],
 ];
+const UNDO_ICON: Icon = &[
+    &[[9.0, 5.0], [4.0, 10.0], [9.0, 15.0]],
+    &[[4.0, 10.0], [14.5, 10.0], [18.0, 11.5], [19.5, 14.5], [18.0, 17.5], [14.5, 19.0], [9.0, 19.0]],
+];
+const REDO_ICON: Icon = &[
+    &[[15.0, 5.0], [20.0, 10.0], [15.0, 15.0]],
+    &[[20.0, 10.0], [9.5, 10.0], [6.0, 11.5], [4.5, 14.5], [6.0, 17.5], [9.5, 19.0], [15.0, 19.0]],
+];
+const FOLD: Icon = &[&[[5.0, 15.0], [12.0, 8.0], [19.0, 15.0]]];
+const UNFOLD: Icon = &[&[[5.0, 9.0], [12.0, 16.0], [19.0, 9.0]]];
 const LINES: Icon = &[&[[4.0, 6.0], [20.0, 6.0]], &[[4.0, 12.0], [20.0, 12.0]], &[[4.0, 18.0], [14.0, 18.0]]];
 const SPEED: Icon = &[
     &[
@@ -127,12 +151,12 @@ struct Bed {
     size: [f32; 2],
 }
 
-/// The model follows the pointer.
+/// The selected models follow the pointer.
 struct Grabbed {
-    /// How high above the bed it was taken.
-    height: f32,
-    /// From there to the model's middle.
-    to_middle: Flat,
+    /// Where the first one was taken.
+    from: Place,
+    /// Where each stood then.
+    stood: Vec<(u64, Flat)>,
 }
 
 /// The list of profiles that is open.
@@ -146,9 +170,7 @@ struct OpenList {
 /// All that G-code depends on.
 #[derive(Clone, PartialEq)]
 struct Wanted {
-    /// Counts up with every file opened.
-    file: usize,
-    placement: Placement,
+    plate: Vec<(u64, Placement)>,
     choice: Choice,
     changes: Changes,
 }
@@ -175,9 +197,13 @@ pub struct App {
     texture: Option<TextureId>,
     camera: Camera,
     arrived: (Sender<Arrived>, Receiver<Arrived>),
-    /// As in the file, and as large and turned as it is wanted. Both are on the middle of the bed.
-    model: Option<(Model, Model)>,
-    wanted: Wanted,
+    plate: Plate,
+    /// The model that the page starts with, which makes room for the first one of your own.
+    starter: Option<u64>,
+    choice: Choice,
+    changes: Changes,
+    /// How many copies to make at once.
+    copies: usize,
     profiles: Profiles,
     /// The names of the files, and of the brands.
     brands: Vec<(String, String)>,
@@ -203,19 +229,23 @@ pub struct App {
     colors_speed: bool,
     shows_shadow: bool,
     shows_about: bool,
+    /// Whether the box over the 3D view shows only its title.
+    is_folded: bool,
 }
 
 impl App {
-    /// Opens the file, if there is one.
-    pub fn new(context: &eframe::CreationContext<'_>, file: Option<Opened>) -> Result<Self, String> {
+    /// Opens the files.
+    pub fn new(context: &eframe::CreationContext<'_>, files: Vec<Opened>) -> Result<Self, String> {
         let graphics = context.wgpu_render_state.clone().ok_or("there is no graphics card to draw with")?;
         let arrived = channel();
         theme::install(&context.egui_ctx);
 
-        if let Some(file) = file {
-            let _ = arrived.0.send(Arrived::Model(file));
-        } else if cfg!(target_arch = "wasm32") {
+        if cfg!(target_arch = "wasm32") {
             files::sample(&context.egui_ctx, &files::SAMPLES[0], arrived.0.clone());
+        }
+
+        for file in files {
+            let _ = arrived.0.send(Arrived::Model(file));
         }
 
         let remembered = context.storage.and_then(|storage| storage.get_string(REMEMBERED)).unwrap_or_default();
@@ -233,8 +263,11 @@ impl App {
             texture: None,
             camera: Camera::home(Place::ZERO, 90.0),
             arrived,
-            model: None,
-            wanted: Wanted { file: 0, placement: Placement::default(), choice, changes: Changes::new() },
+            plate: Plate::default(),
+            starter: None,
+            choice,
+            changes: Changes::new(),
+            copies: 1,
             profiles,
             brands: vec![(Profiles::GENERIC.into(), Profiles::GENERIC.into())],
             // Until the others are there, this is the only one.
@@ -257,75 +290,161 @@ impl App {
             colors_speed: false,
             shows_shadow: true,
             shows_about: false,
+            is_folded: false,
         })
     }
 
-    fn open(&mut self, file: Opened) {
+    fn open(&mut self, file: Opened, is_sample: bool) {
         let model = file.and_then(|(name, bytes)| {
             Model::read(&name, &bytes).map_err(|error| format!("{name} could not be opened: {error}"))
         });
-
-        match model {
-            Ok(model) => {
-                self.running = None;
-                self.view.set_model(&self.graphics.device, &model.mesh.vertices, &model.mesh.triangles);
-                self.wanted.file += 1;
-                self.wanted.placement = Placement::default();
-                self.tool = None;
-                self.grabbed = None;
-                self.model = Some((model.clone(), model));
-                self.finished = None;
-                self.error = None;
-                self.mode = Mode::Prepare;
-                self.look_from(0.72, 0.56);
+        let model = match model {
+            Ok(model) => model,
+            Err(error) => {
+                self.error = Some(error);
+                return;
             }
-            Err(error) => self.error = Some(error),
+        };
+
+        // Only if nothing was done with it.
+        if let (Some(starter), [item], false) = (self.starter, self.plate.items(), is_sample)
+            && (item.id, item.placement) == (starter, Placement::default())
+        {
+            self.plate.delete(starter);
+        }
+
+        let is_first = self.plate.is_empty();
+        let id = self.plate.add(model, self.bed.size);
+        self.running = None;
+        self.grabbed = None;
+        self.finished = None;
+        self.error = None;
+        self.mode = Mode::Prepare;
+
+        if is_first {
+            self.tool = None;
+            self.look_from(0.72, 0.56);
+        } else {
+            self.look_at_all();
+        }
+
+        if self.slices_soon && is_sample && is_first {
+            self.starter = Some(id);
+            self.plate.forget_steps();
         }
     }
 
-    fn place(&mut self, placement: Placement) {
-        let before = std::mem::replace(&mut self.wanted.placement, placement);
-        let Some((original, model)) = &mut self.model else { return };
+    fn place(&mut self, id: u64, placement: Placement) {
+        let Some(item) = self.plate.items().iter().find(|item| item.id == id) else { return };
+        let (before, height) = (item.placement, item.model.size[2]);
+        self.plate.place(id, placement);
 
-        if (before.scale, before.turn) == (placement.scale, placement.turn) {
-            return;
-        }
-
-        let height = model.size[2];
-        *model = original.placed(&placement);
+        // The camera goes with a model that is on its own.
+        let [item] = self.plate.items() else { return };
 
         if before.scale == placement.scale {
-            self.camera.target.z += (model.size[2] - height) / 2.0;
+            self.camera.target.z += (item.model.size[2] - height) / 2.0;
         } else {
             // The model looks as large as before, and the bed smaller or larger.
             let change = placement.scale / before.scale;
-            let at = Flat::from(placement.at).extend(0.0);
+            let at = item.at().extend(0.0);
             self.camera.target = at + (self.camera.target - at) * change;
             self.camera.distance *= change;
         }
-
-        self.view.set_model(&self.graphics.device, &model.mesh.vertices, &model.mesh.triangles);
     }
 
-    /// Puts all of the model in view.
+    /// Puts all of the models in view.
     fn look_from(&mut self, turn: f32, tilt: f32) {
-        let size = self.model.as_ref().map_or([120.0, 120.0, 0.0], |(_, model)| model.size);
-        let radius = Place::from(size).length() / 2.0;
-        let [x, y] = self.wanted.placement.at;
-        self.camera = Camera { turn, tilt, ..Camera::home(Place::new(x, y, size[2] / 2.0), radius.max(5.0) * 1.2) };
+        let (middle, size) = self.plate.bounds().unwrap_or((Place::ZERO, Place::new(120.0, 120.0, 0.0)));
+        let radius = size.length() / 2.0;
+        self.camera = Camera { turn, tilt, ..Camera::home(middle, radius.max(5.0) * 1.2) };
+    }
+
+    /// From the same side as before.
+    fn look_at_all(&mut self) {
+        self.look_from(self.camera.turn, self.camera.tilt);
+    }
+
+    fn copy_selected(&mut self, count: usize) {
+        self.plate.copy_selected(count, self.bed.size);
+        self.look_at_all();
+    }
+
+    fn delete_selected(&mut self) {
+        self.plate.delete_selected();
+        self.after_change();
+    }
+
+    fn arrange(&mut self) {
+        self.error = (!self.plate.arrange(self.bed.size)).then(|| "There is no room on the bed for all models".into());
+        self.look_at_all();
+    }
+
+    fn undo(&mut self) {
+        self.plate.undo();
+        self.after_change();
+    }
+
+    fn redo(&mut self) {
+        self.plate.redo();
+        self.after_change();
+    }
+
+    /// With nothing on the bed there is nothing to slice or show.
+    fn after_change(&mut self) {
+        self.grabbed = None;
+
+        if self.plate.is_empty() {
+            self.running = None;
+            self.finished = None;
+            self.tool = None;
+        }
+    }
+
+    /// Shortcuts for the models. Also ends a step that can be undone.
+    fn use_keyboard(&mut self, context: &egui::Context) {
+        // Keys belong to a text that is being written.
+        if context.text_edit_focused() {
+            return;
+        }
+
+        if self.mode == Mode::Prepare {
+            // In the order they were pressed, as more than one may have come since the last picture.
+            for (key, modifiers) in context.input(|input| pressed_keys(&input.events)) {
+                match (key, modifiers.command, modifiers.shift) {
+                    (Key::Z, true, false) => self.undo(),
+                    (Key::Z, true, true) | (Key::Y, true, false) => self.redo(),
+                    (Key::D, true, false) => self.copy_selected(1),
+                    (Key::A, true, false) => self.plate.select_all(),
+                    (Key::Delete | Key::Backspace, false, false) => self.delete_selected(),
+                    _ => {}
+                }
+                // Each is a step of its own.
+                self.plate.settle();
+            }
+        }
+
+        // A drag is one step, and not one for each picture.
+        if !context.input(|input| input.pointer.any_down()) {
+            self.plate.settle();
+        }
+    }
+
+    fn wanted(&self) -> Wanted {
+        Wanted { plate: self.plate.contents(), choice: self.choice.clone(), changes: self.changes.clone() }
     }
 
     fn slice(&mut self, context: &egui::Context) {
-        let (Some((_, model)), Ok(plan)) = (&self.model, &self.choices.plan) else { return };
+        let (Some(model), Ok(plan)) = (self.plate.joined(), &self.choices.plan) else { return };
 
-        match settings::change(plan, &self.wanted.changes) {
+        match settings::change(plan, &self.changes) {
             Ok(plan) => {
                 self.error = None;
                 self.running = Some(Running {
-                    wanted: self.wanted.clone(),
+                    wanted: self.wanted(),
                     speeds: speeds(&plan.gcode.speeds),
                     since: Instant::now(),
-                    task: Task::start(context, model.moved(self.wanted.placement.at), &plan),
+                    task: Task::start(context, model, &plan),
                 });
             }
             Err(error) => self.error = Some(format!("Could not slice: {error}")),
@@ -363,7 +482,7 @@ impl App {
             }
             _ => {
                 self.profiles.open(name, &bytes)?;
-                self.choose(&self.wanted.choice.clone());
+                self.choose(&self.choice.clone());
                 Ok(None)
             }
         });
@@ -382,7 +501,7 @@ impl App {
             Ok(choices) => {
                 // What was changed was in another process.
                 if choices.chosen.process != self.choices.chosen.process {
-                    self.wanted.changes.clear();
+                    self.changes.clear();
                 }
 
                 match &choices.plan {
@@ -397,7 +516,7 @@ impl App {
                     Err(error) => self.error = Some(format!("Could not use these profiles: {error}")),
                 }
 
-                self.wanted.choice = choices.chosen.clone();
+                self.choice = choices.chosen.clone();
                 self.choices = choices;
             }
             Err(error) => self.error = Some(format!("Could not use these profiles: {error}")),
@@ -408,7 +527,8 @@ impl App {
     fn receive(&mut self, context: &egui::Context) {
         while let Ok(arrived) = self.arrived.1.try_recv() {
             match arrived {
-                Arrived::Model(file) => self.open(file),
+                Arrived::Model(file) => self.open(file, false),
+                Arrived::Sample(file) => self.open(file, true),
                 Arrived::Profiles(name, bytes) => self.open_profiles(context, &name, bytes),
             }
         }
@@ -417,7 +537,7 @@ impl App {
             files::read_dropped(context, file, self.arrived.0.clone());
         }
 
-        if self.slices_soon && self.model.is_some() && self.arriving.is_none() {
+        if self.slices_soon && !self.plate.is_empty() && self.arriving.is_none() {
             self.slices_soon = false;
 
             // Slicing would hide what went wrong.
@@ -480,7 +600,26 @@ impl App {
         speeds.map(|speed| theme::speed_color(((speed - least) / (most - least).max(1e-9)) as f32))
     }
 
-    /// The 3D view, behind everything. The model is in the middle of `free`, where no panel is.
+    /// For each model, its color and place. What is wrong shows, and what is selected stands out.
+    fn standing(&self, look: &Look) -> Vec<Standing> {
+        let is_preparing = self.mode == Mode::Prepare;
+        let is_any_selected = is_preparing && self.plate.selected().next().is_some();
+        let wrong = self.plate.outside(self.bed.size).into_iter().zip(self.plate.overlapping());
+
+        self.plate
+            .items()
+            .iter()
+            .zip(wrong)
+            .map(|(item, (is_outside, overlaps))| {
+                let color = if is_preparing && (is_outside || overlaps) { look.error } else { look.model };
+                let is_dim = is_any_selected && !self.plate.is_selected(item.id);
+                let color = if is_dim { color.lerp_to_gamma(look.bed, 0.45) } else { color };
+                Standing { shape: item.shape, at: item.at(), color: theme::screen(color) }
+            })
+            .collect()
+    }
+
+    /// The 3D view, behind everything. The models are in the middle of `free`, where no panel is.
     fn show_view(&mut self, ui: &mut Ui, look: &Look, rect: Rect, free: Rect) {
         let response = ui.interact(rect, ui.scope_id().with("view"), Sense::click_and_drag());
         let largest = self.graphics.device.limits().max_texture_dimension_2d as f32;
@@ -489,13 +628,13 @@ impl App {
         let shown = match (self.mode, &self.finished) {
             (Mode::Preview, Some(finished)) => Shown::Lines {
                 layers: self.layer,
-                // Of a model that has been turned since, the rest does not go with the lines.
+                // Of models that have been moved since, the rest does not go with the lines.
                 shadow_above: (self.shows_shadow
                     && self.layer < finished.layer_tops.len()
-                    && finished.wanted.placement == self.wanted.placement)
-                    .then(|| self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last])),
+                    && finished.wanted.plate == self.plate.contents())
+                .then(|| self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last])),
             },
-            _ => Shown::Model,
+            _ => Shown::Models,
         };
         let mut picture = Picture {
             size: [size.x.clamp(1.0, largest) as u32, size.y.clamp(1.0, largest) as u32],
@@ -503,7 +642,7 @@ impl App {
             shift: Flat::new(shift.x, -shift.y),
             palette: look.palette(self.line_colors()),
             shown,
-            model_at: self.wanted.placement.at.into(),
+            models: self.standing(look),
         };
         let face = self.use_tool(ui, &response, rect, &picture);
 
@@ -511,7 +650,7 @@ impl App {
         let moved = Flat::new(moved.x, moved.y);
 
         if self.grabbed.is_some() {
-            // The model moves, and not the camera.
+            // The models move, and not the camera.
         } else if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
             self.camera.orbit(moved);
         } else if response.dragged() {
@@ -524,7 +663,16 @@ impl App {
         }
 
         picture.camera = self.camera;
-        picture.model_at = self.wanted.placement.at.into();
+        picture.models = self.standing(look);
+
+        for item in self.plate.items() {
+            if !self.view.has_shape(item.shape) {
+                let mesh = &item.model.mesh;
+                self.view.set_shape(&self.graphics.device, item.shape, &mesh.vertices, &mesh.triangles);
+            }
+        }
+
+        self.view.keep_shapes(|shape| self.plate.items().iter().any(|item| item.shape == shape));
         let before = self.view.texture().map(|texture| texture.size());
         self.view.draw(&self.graphics.device, &self.graphics.queue, &picture);
 
@@ -548,12 +696,14 @@ impl App {
             ui.painter().image(texture, rect, whole, Color32::WHITE);
         }
 
-        if let (Some(face), Some((_, model))) = (face, &self.model) {
+        if let Some((id, face)) = face
+            && let Some(item) = self.plate.items().iter().find(|item| item.id == id)
+        {
             let mut mesh = egui::Mesh::default();
-            let corners = face.triangles.iter().flat_map(|&triangle| place::corners(&model.mesh, triangle));
+            let corners = face.triangles.iter().flat_map(|&triangle| place::corners(&item.model.mesh, triangle));
 
             for corner in corners {
-                let found = picture.find(corner + picture.model_at.extend(0.0)).unwrap_or(Flat::ZERO);
+                let found = picture.find(corner + item.at().extend(0.0)).unwrap_or(Flat::ZERO);
                 mesh.indices.push(mesh.vertices.len() as u32);
                 mesh.colored_vertex(
                     rect.center() + vec2(found.x, -found.y) * rect.size() / 2.0,
@@ -564,43 +714,50 @@ impl App {
             ui.painter().add(mesh);
         }
 
-        if self.model.is_none() {
+        if self.plate.is_empty() {
             let (text, font) = ("Open a model, or drop an STL or OBJ file here", FontId::proportional(17.0));
             ui.painter().text(free.center(), Align2::CENTER_CENTER, text, font, look.dim);
         }
     }
 
-    /// Moves the model, or lays it flat. Gives the side under the pointer that it can be laid on.
-    fn use_tool(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture) -> Option<place::Face> {
-        let tool = self.tool.filter(|_| self.mode == Mode::Prepare);
-        let model = self.model.as_ref().map(|(_, model)| model.clone());
-        let (Some(tool @ (Tool::Move | Tool::LayFlat)), Some(model)) = (tool, model) else {
+    /// Selects models, moves them, or lays one flat. Gives the side under the pointer that a model can be laid on.
+    fn use_tool(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        rect: Rect,
+        picture: &Picture,
+    ) -> Option<(u64, place::Face)> {
+        if self.mode != Mode::Prepare || self.plate.is_empty() {
             self.grabbed = None;
             return None;
-        };
-        let at = Flat::from(self.wanted.placement.at);
+        }
+
         let ray = |pointer: egui::Pos2| {
             let place = (pointer - rect.center()) / rect.size() * 2.0;
             picture.ray(Flat::new(place.x, -place.y))
         };
-        let pick = |pointer| {
+        let pick = |plate: &Plate, pointer| {
             let (eye, direction) = ray(pointer);
-            let (triangle, found) = place::pick(&model.mesh, eye - at.extend(0.0), direction)?;
-            Some((triangle, found, direction))
+            plate.pick(eye, direction).map(|hit| (hit, direction))
         };
 
-        if tool == Tool::LayFlat {
+        if self.tool == Some(Tool::LayFlat) {
+            self.grabbed = None;
             // Not while the camera turns.
             let pointer = response.hover_pos().filter(|_| !response.dragged())?;
-            let (triangle, _, direction) = pick(pointer)?;
-            let face = place::face(&model.mesh, triangle, direction);
+            let (Hit { id, triangle, .. }, direction) = pick(&self.plate, pointer)?;
+            let item = self.plate.items().iter().find(|item| item.id == id)?;
+            let (placement, face) = (item.placement, place::face(&item.model.mesh, triangle, direction));
             ui.set_cursor_icon(if face.is_some() { CursorIcon::PointingHand } else { CursorIcon::NotAllowed });
 
             if response.clicked() {
+                self.plate.select(Some(id), false);
+
                 match face {
                     Some(face) => {
                         self.error = None;
-                        self.place(self.wanted.placement.laid_on(face.normal));
+                        self.place(id, placement.laid_on(face.normal));
                     }
                     None => {
                         self.error = Some("The model cannot lie on that side: another part sticks out further".into())
@@ -610,12 +767,31 @@ impl App {
                 return None;
             }
 
-            return face;
+            return face.map(|face| (id, face));
+        }
+
+        let is_more = ui.input(|input| input.modifiers.shift || input.modifiers.command);
+
+        if response.clicked() {
+            let found = response.interact_pointer_pos().and_then(|pointer| pick(&self.plate, pointer));
+            self.plate.select(found.map(|(hit, _)| hit.id), is_more);
+        }
+
+        if self.tool != Some(Tool::Move) {
+            self.grabbed = None;
+            return None;
         }
 
         if response.drag_started_by(PointerButton::Primary) {
-            let found = ui.input(|input| input.pointer.press_origin()).and_then(pick);
-            self.grabbed = found.map(|(_, found, _)| Grabbed { height: found.z, to_middle: -found.truncate() });
+            let pressed = ui.input(|input| input.pointer.press_origin());
+            self.grabbed = pressed.and_then(|pointer| pick(&self.plate, pointer)).map(|(hit, _)| {
+                if !self.plate.is_selected(hit.id) {
+                    self.plate.select(Some(hit.id), is_more);
+                }
+
+                let stood = self.plate.selected().map(|item| (item.id, item.at())).collect();
+                Grabbed { from: hit.place, stood }
+            });
         } else if !response.dragged() {
             self.grabbed = None;
         }
@@ -623,30 +799,39 @@ impl App {
         if let Some(grabbed) = &self.grabbed {
             ui.set_cursor_icon(CursorIcon::Grabbing);
             let (eye, direction) = ray(response.interact_pointer_pos()?);
-            let distance = (grabbed.height - eye.z) / direction.z;
+            let distance = (grabbed.from.z - eye.z) / direction.z;
 
             // Not towards the sky.
             if distance.is_finite() && distance > 0.0 {
                 let most = Flat::from(self.bed.size);
-                let to = (eye + direction * distance).truncate() + grabbed.to_middle;
-                let at = to.clamp(-most, most).to_array();
-                self.place(Placement { at, ..self.wanted.placement });
+                let mut change = (eye + direction * distance - grabbed.from).truncate();
+
+                // Together they stay as they are.
+                for (_, stood) in &grabbed.stood {
+                    change = (*stood + change).min(most).max(-most) - *stood;
+                }
+
+                let stood: HashMap<u64, Flat> = grabbed.stood.iter().copied().collect();
+                let moved: Vec<(u64, Placement)> = self
+                    .plate
+                    .selected()
+                    .filter_map(|item| {
+                        let at = (*stood.get(&item.id)? + change).to_array();
+                        Some((item.id, Placement { at, ..item.placement }))
+                    })
+                    .collect();
+
+                for (id, placement) in moved {
+                    self.place(id, placement);
+                }
+
                 ui.ctx().request_repaint();
             }
-        } else if response.hover_pos().and_then(pick).is_some() {
+        } else if response.hover_pos().and_then(|pointer| pick(&self.plate, pointer)).is_some() {
             ui.set_cursor_icon(CursorIcon::Grab);
         }
 
         None
-    }
-
-    /// Whether some of the model is beside the bed.
-    fn is_outside(&self) -> bool {
-        self.model.as_ref().is_some_and(|(_, model)| {
-            (0..2).any(|axis| {
-                self.wanted.placement.at[axis].abs() + model.size[axis] / 2.0 > self.bed.size[axis] / 2.0 + 0.01
-            })
-        })
     }
 
     fn show_bar(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
@@ -658,8 +843,8 @@ impl App {
                 ui.label(RichText::new("CrabSlicer").color(look.bar_accent).heading());
                 ui.add_space(10.0);
 
-                if let Some((model, _)) = &self.model {
-                    ui.label(RichText::new(&model.name).color(look.bar_ink));
+                if let Some(item) = self.plate.items().first() {
+                    ui.label(RichText::new(&item.model.name).color(look.bar_ink));
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -757,13 +942,26 @@ impl App {
                         ] {
                             let is_chosen = self.tool == Some(tool);
 
-                            if theme::tool(ui, look, icon, name, is_chosen, self.model.is_some()).clicked() {
+                            if theme::tool(ui, look, icon, name, is_chosen, !self.plate.is_empty()).clicked() {
                                 self.tool = (!is_chosen).then_some(tool);
                             }
                         }
                     });
                     group(ui, "Plate", &mut |ui| {
-                        theme::tool(ui, look, ARRANGE, "Arrange", false, false).on_hover_text("Not yet");
+                        if theme::tool(ui, look, ARRANGE, "Arrange", false, !self.plate.is_empty()).clicked() {
+                            self.arrange();
+                        }
+
+                        if theme::tool(ui, look, UNDO_ICON, "Undo", false, self.plate.can_undo()).clicked() {
+                            self.undo();
+                        }
+
+                        // In a narrow window there is only the shortcut.
+                        if ui.available_width() > 76.0
+                            && theme::tool(ui, look, REDO_ICON, "Redo", false, self.plate.can_redo()).clicked()
+                        {
+                            self.redo();
+                        }
                     });
                 }
                 Mode::Preview => {
@@ -823,7 +1021,7 @@ impl App {
                 ui.label(RichText::new("There is no printing with these profiles yet.").color(look.dim));
                 return;
             };
-            let changes = &mut self.wanted.changes;
+            let changes = &mut self.changes;
 
             ui.add(TextEdit::singleline(&mut self.search).hint_text("Search settings").desired_width(f32::INFINITY));
             let search = self.search.trim().to_lowercase();
@@ -894,17 +1092,30 @@ impl App {
         });
     }
 
-    fn show_object(&mut self, ui: &mut Ui, look: &Look, corner: egui::Pos2) {
-        let Some((_, model)) = &self.model else { return };
-        let (name, size) = (model.name.clone(), model.size);
-        let rows = match self.tool {
-            None => 0,
-            Some(Tool::Move) => 3,
-            Some(Tool::Rotate) => 4,
-            Some(Tool::LayFlat) => 1,
+    fn show_object(&mut self, ui: &mut Ui, look: &Look, free: Rect) {
+        let count = self.plate.items().len();
+
+        if count == 0 {
+            return;
+        }
+
+        let only = self.plate.only_selected().map(|item| (item.id, item.model.clone(), item.placement));
+        let selected = self.plate.selected().count();
+        let rows = match (self.tool, &only) {
+            (None, _) | (_, None) => 0,
+            (Some(Tool::Move), _) => 3,
+            (Some(Tool::Rotate), _) => 4,
+            (Some(Tool::LayFlat), _) => 1,
         };
-        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, 128.0 + 36.0 * rows as f32));
-        let mut placement = self.wanted.placement;
+        // Size and scale, or how many are selected.
+        let rows = rows + if only.is_some() { 2 } else { 1 };
+        // With the title, the copies, and the button to delete.
+        let others = 106.0 + 36.0 * rows as f32;
+        // Above the buttons for the camera.
+        let room = ((free.height() - 46.0 - others) / NAME_HEIGHT).max(2.0);
+        let list = if count > 1 { room.min(count.min(MOST_NAMES) as f32) * NAME_HEIGHT } else { 0.0 };
+        let height = if self.is_folded { FOLDED } else { others + list };
+        let rect = Rect::from_min_size(free.right_top() - vec2(236.0, 0.0), vec2(236.0, height));
         let number = |ui: &mut Ui, value: &mut f32, unit: &str, width: f32| {
             let least = usize::from(unit == " mm");
             let number = DragValue::new(value).suffix(unit).speed(0.5).min_decimals(least).max_decimals(1);
@@ -919,69 +1130,142 @@ impl App {
         };
 
         theme::panel(ui, look, "object", rect, vec2(12.0, 10.0), |ui| {
-            ui.add(egui::Label::new(RichText::new(name).heading()).truncate());
-            row(ui, "Size", &mut |ui| {
-                ui.label(format!("{:.1} × {:.1} × {:.1} mm", size[0], size[1], size[2]));
-            });
-            row(ui, "Scale", &mut |ui| {
-                if number(ui, &mut placement.scale, " %", 90.0) {
-                    placement.scale = placement.scale.clamp(1.0, 2000.0);
-                }
-            });
+            let title = match self.plate.items() {
+                [item] => item.model.name.clone(),
+                _ => format!("{count} objects"),
+            };
 
-            match self.tool {
-                None => {}
-                Some(Tool::Move) => {
-                    // As the printer counts, and not from the middle.
-                    for (axis, name) in ["X", "Y"].into_iter().enumerate() {
-                        row(ui, name, &mut |ui| {
-                            let mut value = placement.at[axis] + self.bed.middle[axis];
+            if show_title(ui, look, &title, &mut self.is_folded) {
+                return;
+            }
 
-                            if number(ui, &mut value, " mm", 90.0) {
-                                placement.at[axis] = value - self.bed.middle[axis];
-                            }
-                        });
+            if count > 1 {
+                self.show_names(ui, list - 8.0);
+            }
+
+            if let Some((id, model, before)) = only {
+                let (mut placement, size) = (before, model.size);
+
+                row(ui, "Size", &mut |ui| {
+                    ui.label(format!("{:.1} × {:.1} × {:.1} mm", size[0], size[1], size[2]));
+                });
+                row(ui, "Scale", &mut |ui| {
+                    if number(ui, &mut placement.scale, " %", 90.0) {
+                        placement.scale = placement.scale.clamp(1.0, 2000.0);
                     }
+                });
 
-                    row(ui, "", &mut |ui| {
-                        if ui.add_sized([90.0, 28.0], egui::Button::new("Center")).clicked() {
-                            placement.at = [0.0; 2];
-                        }
-                    });
-                }
-                Some(Tool::Rotate) => {
-                    for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
-                        row(ui, name, &mut |ui| {
-                            number(ui, &mut placement.turn[axis], "°", 72.0);
+                match self.tool {
+                    None => {}
+                    Some(Tool::Move) => {
+                        // As the printer counts, and not from the middle.
+                        for (axis, name) in ["X", "Y"].into_iter().enumerate() {
+                            row(ui, name, &mut |ui| {
+                                let mut value = placement.at[axis] + self.bed.middle[axis];
 
-                            for (text, degrees) in [("+90", 90.0), ("-90", -90.0)] {
-                                if ui.add_sized([44.0, 28.0], egui::Button::new(text)).clicked() {
-                                    placement = placement.turned(axis, degrees);
+                                if number(ui, &mut value, " mm", 90.0) {
+                                    placement.at[axis] = value - self.bed.middle[axis];
                                 }
+                            });
+                        }
+
+                        row(ui, "", &mut |ui| {
+                            if ui.add_sized([90.0, 28.0], egui::Button::new("Center")).clicked() {
+                                placement.at = [0.0; 2];
                             }
                         });
                     }
+                    Some(Tool::Rotate) => {
+                        for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                            row(ui, name, &mut |ui| {
+                                number(ui, &mut placement.turn[axis], "°", 72.0);
 
-                    row(ui, "", &mut |ui| {
-                        if ui.add_sized([90.0, 28.0], egui::Button::new("Reset")).clicked() {
-                            placement.turn = [0.0; 3];
+                                for (text, degrees) in [("+90", 90.0), ("-90", -90.0)] {
+                                    if ui.add_sized([44.0, 28.0], egui::Button::new(text)).clicked() {
+                                        placement = placement.turned(axis, degrees);
+                                    }
+                                }
+                            });
+                        }
+
+                        row(ui, "", &mut |ui| {
+                            if ui.add_sized([90.0, 28.0], egui::Button::new("Reset")).clicked() {
+                                placement.turn = [0.0; 3];
+                            }
+                        });
+                    }
+                    Some(Tool::LayFlat) => {
+                        ui.label(RichText::new("Click the side to put on the bed").color(look.dim));
+                    }
+                }
+
+                if placement != before {
+                    self.place(id, placement);
+                }
+            } else {
+                let text =
+                    if selected == 0 { "Click a model to select it".into() } else { format!("{selected} selected") };
+                row(ui, &text, &mut |_| {});
+            }
+
+            ui.separator();
+            ui.add_enabled_ui(selected > 0, |ui| {
+                ui.horizontal(|ui| {
+                    let clone = ui.add_sized([62.0, 28.0], egui::Button::new("Clone"));
+                    let hint = format!("Also {}", ui.ctx().format_shortcut(&CLONE));
+
+                    if clone.on_hover_text(hint).clicked() {
+                        self.copy_selected(self.copies);
+                    }
+
+                    let copies = DragValue::new(&mut self.copies).range(1..=MOST_COPIES).prefix("× ").speed(0.1);
+                    ui.add_sized([56.0, 28.0], copies).on_hover_text("How many copies to make");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_sized([62.0, 28.0], egui::Button::new("Delete")).clicked() {
+                            self.delete_selected();
                         }
                     });
-                }
-                Some(Tool::LayFlat) => {
-                    ui.label(RichText::new("Click the side to put on the bed").color(look.dim));
+                });
+            });
+        });
+    }
+
+    /// The models by name. Those with the same name are numbered.
+    fn show_names(&mut self, ui: &mut Ui, height: f32) {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let names: Vec<(u64, String)> = self
+            .plate
+            .items()
+            .iter()
+            .map(|item| {
+                let name = &item.model.name;
+                let count = counts.entry(name).or_default();
+                *count += 1;
+                (item.id, if *count == 1 { name.clone() } else { format!("{name} ({count})") })
+            })
+            .collect();
+        let is_more = ui.input(|input| input.modifiers.shift || input.modifiers.command);
+
+        ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+
+            for (id, name) in names {
+                let size = vec2(ui.available_width(), NAME_HEIGHT - 2.0);
+                let label = egui::Button::selectable(self.plate.is_selected(id), name).truncate().min_size(size);
+
+                if ui.add(label.right_text("")).clicked() {
+                    self.plate.select(Some(id), is_more);
                 }
             }
         });
-
-        if placement != self.wanted.placement {
-            self.place(placement);
-        }
+        ui.add_space(2.0);
     }
 
     fn show_legend(&mut self, ui: &mut Ui, look: &Look, corner: egui::Pos2) {
         let Some(finished) = &self.finished else { return };
-        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, 304.0));
+        let (took, lines) = (finished.took.as_secs_f32(), finished.lines);
+        let rect =
+            Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, if self.is_folded { FOLDED } else { 312.0 }));
         let names = [
             "Outer wall",
             "Inner wall",
@@ -994,7 +1278,12 @@ impl App {
         ];
 
         theme::panel(ui, look, "legend", rect, vec2(14.0, 10.0), |ui| {
-            ui.heading(if self.colors_speed { "Speeds, as set" } else { "Line types" });
+            let title = if self.colors_speed { "Speeds, as set" } else { "Line types" };
+
+            if show_title(ui, look, title, &mut self.is_folded) {
+                return;
+            }
+
             ui.spacing_mut().interact_size.y = 18.0;
 
             for ((name, color), speed) in names.into_iter().zip(self.line_colors()).zip(self.speeds()) {
@@ -1009,8 +1298,7 @@ impl App {
             }
 
             ui.separator();
-            let took = finished.took.as_secs_f32();
-            let count = thousands(finished.lines);
+            let count = thousands(lines);
             ui.label(RichText::new(format!("{count} lines, sliced in {took:.1} s")).color(look.dim).small());
             ui.label(
                 RichText::new("Not tried on a printer yet. Look through the G-code first.").color(look.dim).small(),
@@ -1041,13 +1329,13 @@ impl App {
     fn show_footer(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         theme::panel(ui, look, "footer", rect, vec2(14.0, 8.0), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let is_fresh = self.finished.as_ref().is_some_and(|finished| finished.wanted == self.wanted);
+                let is_fresh = self.finished.as_ref().is_some_and(|finished| finished.wanted == self.wanted());
 
                 if self.running.is_some() {
                     if theme::main_button(ui, look, "Cancel").clicked() {
                         self.running = None;
                     }
-                } else if self.model.is_some() {
+                } else if !self.plate.is_empty() {
                     if self.mode == Mode::Preview && is_fresh {
                         if theme::main_button(ui, look, "Save G-code").clicked() {
                             self.save_gcode();
@@ -1070,16 +1358,21 @@ impl App {
                     return;
                 }
 
-                let (text, color) = match (&self.running, &self.error, &self.model) {
+                let (text, color) = match (&self.running, &self.error, self.plate.items().len()) {
                     (Some(running), ..) => {
                         let seconds = running.since.elapsed().as_secs();
                         ui.ctx().request_repaint_after(Duration::from_millis(250));
                         (if seconds > 0 { format!("Slicing, {seconds} s") } else { "Slicing".into() }, look.ink)
                     }
                     (_, Some(error), _) => (error.clone(), look.error),
-                    _ if self.is_outside() => ("Part of the model is outside the bed".into(), look.error),
-                    (_, _, Some(_)) => ("One object on the plate".into(), look.dim),
-                    _ => ("Nothing on the plate".into(), look.dim),
+                    (_, _, count) if self.plate.outside(self.bed.size).contains(&true) => {
+                        let which = if count == 1 { "the model" } else { "a model" };
+                        (format!("Part of {which} is outside the bed"), look.error)
+                    }
+                    _ if self.plate.overlapping().contains(&true) => ("Some models may overlap".into(), look.error),
+                    (_, _, 0) => ("Nothing on the plate".into(), look.dim),
+                    (_, _, 1) => ("One object on the plate".into(), look.dim),
+                    (_, _, count) => (format!("{count} objects on the plate"), look.dim),
                 };
 
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -1174,9 +1467,9 @@ impl App {
     }
 
     fn save_gcode(&mut self) {
-        let (Some(finished), Some((model, _))) = (&self.finished, &self.model) else { return };
+        let (Some(finished), Some(item)) = (&self.finished, self.plate.items().first()) else { return };
 
-        if let Err(error) = files::save(&format!("{}.gcode", model.name), &finished.gcode) {
+        if let Err(error) = files::save(&format!("{}.gcode", item.model.name), &finished.gcode) {
             self.error = Some(error);
         }
     }
@@ -1205,6 +1498,7 @@ impl eframe::App for App {
             pos2(inside.right(), footer.top() - GAP),
         );
 
+        self.use_keyboard(&context);
         self.show_view(ui, look, below, free);
         self.show_bar(ui, look, bar);
         self.show_modes(ui, look, modes);
@@ -1217,7 +1511,7 @@ impl eframe::App for App {
         self.show_settings(ui, look, settings);
 
         match self.mode {
-            Mode::Prepare => self.show_object(ui, look, free.right_top()),
+            Mode::Prepare => self.show_object(ui, look, free),
             Mode::Preview => self.show_legend(ui, look, free.right_top()),
         }
 
@@ -1229,10 +1523,18 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         // Not before the profiles of the last time are open.
         if self.arriving.is_none() {
-            let Choice { printer, process, filament } = &self.wanted.choice;
+            let Choice { printer, process, filament } = &self.choice;
             storage.set_string(REMEMBERED, [&self.brand, printer, process, filament].map(|name| &name[..]).join("\n"));
         }
     }
+}
+
+fn pressed_keys(events: &[egui::Event]) -> Vec<(Key, Modifiers)> {
+    let keys = events.iter().filter_map(|event| match event {
+        egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+        _ => None,
+    });
+    keys.collect()
 }
 
 /// In the order of the kinds of lines.
@@ -1245,6 +1547,28 @@ fn speeds(speeds: &crabslicer_gcode::Speeds) -> [f64; LineKind::ALL.len()] {
         LineKind::Top => speeds.top,
         LineKind::Bridge => speeds.bridge,
     })
+}
+
+/// The title of a box that can be folded. Gives whether it is, as nothing else fits then.
+fn show_title(ui: &mut Ui, look: &Look, title: &str, is_folded: &mut bool) -> bool {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (icon, name) = if *is_folded { (UNFOLD, "Show more") } else { (FOLD, "Show less") };
+            let button = ui.add_sized([28.0, 28.0], egui::Button::new("").frame_when_inactive(false));
+            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+            theme::draw_icon(ui, icon, button.rect.center(), 16.0, look.ink);
+
+            if button.on_hover_text(name).clicked() {
+                *is_folded ^= true;
+            }
+
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(title).heading()).truncate());
+            });
+        });
+    });
+
+    *is_folded
 }
 
 /// A list to search in. Gives the number of the name that was chosen, if it is another one.
@@ -1395,6 +1719,20 @@ fn thousands(number: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_stay_in_order() {
+        let key =
+            |key, pressed, modifiers| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+        let events = [
+            key(Key::Z, true, Modifiers::COMMAND),
+            key(Key::Z, false, Modifiers::COMMAND),
+            egui::Event::PointerGone,
+            key(Key::Z, true, redo),
+        ];
+        assert_eq!(pressed_keys(&events), [(Key::Z, Modifiers::COMMAND), (Key::Z, redo)]);
+    }
 
     #[test]
     fn long_numbers_can_be_read() {

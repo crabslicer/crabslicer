@@ -116,7 +116,8 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] OrcaSlicer's profiles, for Marlin, Klipper, RepRapFirmware and Repetier, [but not Bambu Lab's](docs/porting.md#stages)
 - [x] An app for the desktop and the browser, [in egui and wgpu](docs/app.md)
 - [ ] The first cube from a real printer
-- [ ] Several models on the bed
+- [x] Several models on the bed, [sliced as one](docs/app.md#placing-the-models)
+- [ ] Several models each on their own, as OrcaSlicer prints them
 - [ ] Lines in thin walls and gaps, Arachne walls
 - [ ] The other infill patterns
 - [ ] Supports, brims, seams anywhere but at the back

@@ -61,6 +61,7 @@ impl Model {
     }
 
     /// Moved over the bed, in millimetres.
+    #[cfg(test)]
     pub fn moved(&self, [x, y]: [f32; 2]) -> Self {
         let vertices = self.mesh.vertices.iter().map(|vertex| [vertex[0] + x, vertex[1] + y, vertex[2]]).collect();
         let mesh = TriangleMesh::new(vertices, self.mesh.triangles.clone());
@@ -181,6 +182,7 @@ fn places(points: &[Point], scale: Scale) -> impl Iterator<Item = [f32; 2]> {
 mod tests {
     use crate::choice::tests::example;
     use crate::choice::{Choice, Profiles};
+    use crate::plate::Plate;
     use crate::settings::{Changes, change};
 
     use super::*;
@@ -308,6 +310,49 @@ mod tests {
         let (usual, moved) = (printed([0.0; 2]).unwrap(), printed([-40.0, 25.0]).unwrap());
         assert!((middle(&usual) - middle(&moved) - 40.0).abs() < 0.01);
         assert!(printed([105.0, 0.0]).map(|_| ()).unwrap_err().contains("fit"));
+    }
+
+    /// Millimetres of filament for each cube of 20 mm, and how far apart the print reaches in x.
+    fn printed(at: &[f32]) -> (f64, f64) {
+        let mut plate = Plate::default();
+
+        for &x in at {
+            let id = plate.add(cube(), [220.0, 200.0]);
+            plate.place(id, Placement { at: [x, 0.0], ..Placement::default() });
+        }
+
+        let sliced = slice(&plate.joined().unwrap(), &generic(), TIME, &|| false).unwrap();
+        // After the first layer, which has the skirt.
+        let layers = sliced.gcode.split(";LAYER_CHANGE").skip(2);
+        let words = layers.flat_map(str::lines).filter(|line| line.starts_with("G1 X")).map(|line| {
+            let word = |axis: char| line.split(' ').find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok());
+            (word('X').unwrap(), word('E').unwrap_or(0.0))
+        });
+        let (places, filament): (Vec<f64>, Vec<f64>) = words.unzip();
+        let (low, high) = (places.iter().copied().fold(f64::MAX, f64::min), places.iter().copied().fold(0.0, f64::max));
+
+        (filament.iter().sum(), high - low)
+    }
+
+    #[test]
+    fn several_models_are_printed_as_one_each() {
+        let (one, width) = printed(&[0.0]);
+        let (three, all) = printed(&[-50.0, 0.0, 50.0]);
+
+        assert!((three / one - 3.0).abs() < 0.01, "{three} of {one}");
+        assert!((all - width - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn models_in_the_same_place_are_printed_once() {
+        let (one, width) = printed(&[0.0]);
+        let (same, _) = printed(&[0.0, 0.0]);
+        assert!((same / one - 1.0).abs() < 0.01, "{same} of {one}");
+
+        // Half over each other, they are one block.
+        let (half, all) = printed(&[-5.0, 5.0]);
+        assert!((1.3..1.5).contains(&(half / one)), "{half} of {one}");
+        assert!((all - width - 10.0).abs() < 0.01);
     }
 
     /// As wide as the bed, with no room for the skirt.

@@ -1,0 +1,681 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The models on the bed: which there are, where they stand, and which are selected. Each step can be undone.
+
+use std::collections::BTreeSet;
+
+use crabslicer_mesh::TriangleMesh;
+use crabslicer_view::glam::{Vec2, Vec3};
+
+use crate::job::Model;
+use crate::place::{self, Placement};
+
+/// Between models, and around them on the bed, in millimetres.
+const GAP: f32 = 5.0;
+
+/// Places closer than this are the same, in millimetres.
+const PRECISION: f32 = 0.01;
+
+const MOST_STEPS: usize = 100;
+
+#[derive(Clone)]
+pub struct Item {
+    pub id: u64,
+    /// The same for all copies of a model from a file.
+    file: u64,
+    /// As in the file, on the middle of the bed.
+    original: Model,
+    /// As large and turned as it is wanted, but still on the middle of the bed.
+    pub model: Model,
+    /// The same only if `model` is.
+    pub shape: u64,
+    /// Around the model as seen from above, counter-clockwise.
+    outline: Vec<Vec2>,
+    pub placement: Placement,
+}
+
+impl PartialEq for Item {
+    /// The rest follows from these.
+    fn eq(&self, other: &Self) -> bool {
+        (self.id, self.placement) == (other.id, other.placement)
+    }
+}
+
+impl Item {
+    pub fn at(&self) -> Vec2 {
+        self.placement.at.into()
+    }
+
+    fn area(&self) -> Area {
+        Area::around(self.at(), self.size())
+    }
+
+    fn size(&self) -> Vec2 {
+        Vec3::from(self.model.size).truncate()
+    }
+
+    /// Whether the model may stand in the other's way. What is inside a dent counts too.
+    fn overlaps(&self, other: &Self) -> bool {
+        self.area().is_near(&other.area(), 0.0) && !has_line_between(self, other) && !has_line_between(other, self)
+    }
+
+    /// Whether a ray may meet the model.
+    fn is_in_way(&self, origin: Vec3, direction: Vec3) -> bool {
+        let half = self.size() / 2.0;
+        let low = (self.at() - half).extend(0.0);
+        let high = (self.at() + half).extend(self.model.size[2]);
+        let (one, other) = ((low - origin) / direction, (high - origin) / direction);
+
+        one.min(other).max_element() <= one.max(other).min_element() + PRECISION
+    }
+}
+
+/// Whether a side of the first model's outline has all of the second on its other side.
+fn has_line_between(first: &Item, second: &Item) -> bool {
+    let apart = second.at() - first.at();
+
+    (0..first.outline.len()).any(|index| {
+        let from = first.outline[index];
+        let side = first.outline[(index + 1) % first.outline.len()] - from;
+        let length = side.length();
+
+        second.outline.iter().all(|&point| side.perp_dot(point + apart - from) <= PRECISION * length)
+    })
+}
+
+/// A rectangle on the bed.
+#[derive(Clone, Copy)]
+struct Area {
+    low: Vec2,
+    high: Vec2,
+}
+
+impl Area {
+    fn around(middle: Vec2, size: Vec2) -> Self {
+        Self { low: middle - size / 2.0, high: middle + size / 2.0 }
+    }
+
+    fn is_near(&self, other: &Self, gap: f32) -> bool {
+        let gap = gap - PRECISION;
+        self.low.cmplt(other.high + gap).all() && other.low.cmplt(self.high + gap).all()
+    }
+
+    fn is_on(&self, bed: Vec2) -> bool {
+        let most = bed / 2.0 + PRECISION;
+        self.low.cmpge(-most).all() && self.high.cmple(most).all()
+    }
+
+    fn with(self, other: Self) -> Self {
+        Self { low: self.low.min(other.low), high: self.high.max(other.high) }
+    }
+}
+
+/// Where models are put first.
+#[derive(Clone, Copy)]
+enum Start {
+    Middle,
+    /// The front left. More fits, as the middle stays free.
+    Corner,
+}
+
+/// What a ray meets first.
+pub struct Hit {
+    pub id: u64,
+    pub triangle: usize,
+    /// On the bed.
+    pub place: Vec3,
+}
+
+#[derive(Default)]
+pub struct Plate {
+    items: Vec<Item>,
+    selected: BTreeSet<u64>,
+    /// Given to items, files and shapes.
+    last_number: u64,
+    /// The models before each step that can be undone, and after each that was.
+    past: Vec<Vec<Item>>,
+    future: Vec<Vec<Item>>,
+    /// The models after the last step.
+    settled: Vec<Item>,
+}
+
+impl Plate {
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn is_selected(&self, id: u64) -> bool {
+        self.selected.contains(&id)
+    }
+
+    pub fn selected(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|item| self.is_selected(item.id))
+    }
+
+    /// The one that is selected, if it is only one.
+    pub fn only_selected(&self) -> Option<&Item> {
+        let mut selected = self.selected();
+        selected.next().filter(|_| selected.next().is_none())
+    }
+
+    /// Selects one model, or none. With `is_more` the others stay as they are, and this one changes.
+    pub fn select(&mut self, id: Option<u64>, is_more: bool) {
+        if !is_more {
+            self.selected = id.into_iter().collect();
+        } else if let Some(id) = id
+            && !self.selected.remove(&id)
+        {
+            self.selected.insert(id);
+        }
+
+        self.tidy_selection();
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.items.iter().map(|item| item.id).collect();
+    }
+
+    /// Without those that are gone. A model on its own is always selected.
+    fn tidy_selection(&mut self) {
+        let items = &self.items;
+        self.selected.retain(|id| items.iter().any(|item| item.id == *id));
+
+        if let [item] = &items[..] {
+            self.selected = [item.id].into();
+        }
+    }
+
+    fn next_number(&mut self) -> u64 {
+        self.last_number += 1;
+        self.last_number
+    }
+
+    /// Adds a model where there is room on a bed of this size, and selects it. Gives its number.
+    pub fn add(&mut self, model: Model, bed: [f32; 2]) -> u64 {
+        let [id, file, shape] = [(); 3].map(|()| self.next_number());
+        let (original, outline) = (model.clone(), outline(&model.mesh));
+        self.insert(vec![Item { id, file, original, model, shape, outline, placement: Placement::default() }], bed);
+        id
+    }
+
+    /// Makes so many copies of each model that is selected, and selects them.
+    pub fn copy_selected(&mut self, count: usize, bed: [f32; 2]) {
+        let originals: Vec<Item> = self.selected().cloned().collect();
+        let copies = (0..count).flat_map(|_| &originals);
+        let copies = copies.map(|item| Item { id: self.next_number(), ..item.clone() }).collect();
+        self.insert(copies, bed);
+    }
+
+    /// The others stay where they are if there is room beside them.
+    fn insert(&mut self, mut new: Vec<Item>, bed: [f32; 2]) {
+        if new.is_empty() {
+            return;
+        }
+
+        let bed = Vec2::from(bed);
+        let before = self.items.len();
+        self.selected = new.iter().map(|item| item.id).collect();
+        self.items.append(&mut new);
+
+        let mut taken: Vec<Area> = self.items[..before].iter().map(Item::area).collect();
+        let mut places = Vec::new();
+
+        for item in &self.items[before..] {
+            let place = free_place(&taken, item.size(), bed, Start::Middle);
+            places.push(place);
+            taken.push(Area::around(place, item.size()));
+        }
+
+        // If not, all are arranged, but only when that helps.
+        if !taken[before..].iter().all(|area| area.is_on(bed))
+            && let (arranged, true) = arranged(&self.items, bed)
+        {
+            self.put(0, &arranged);
+        } else {
+            self.put(before, &places);
+        }
+    }
+
+    fn put(&mut self, first: usize, places: &[Vec2]) {
+        for (item, place) in self.items[first..].iter_mut().zip(places) {
+            item.placement.at = place.to_array();
+        }
+    }
+
+    /// Spreads all models over the bed. Gives whether all fit; the others are beside it.
+    pub fn arrange(&mut self, bed: [f32; 2]) -> bool {
+        let (places, all_fit) = arranged(&self.items, bed.into());
+        self.put(0, &places);
+        all_fit
+    }
+
+    pub fn delete_selected(&mut self) {
+        let selected = std::mem::take(&mut self.selected);
+        self.items.retain(|item| !selected.contains(&item.id));
+        self.tidy_selection();
+    }
+
+    pub fn delete(&mut self, id: u64) {
+        self.items.retain(|item| item.id != id);
+        self.tidy_selection();
+    }
+
+    pub fn place(&mut self, id: u64, placement: Placement) {
+        let shape = self.last_number + 1;
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else { return };
+        let before = std::mem::replace(&mut item.placement, placement);
+
+        if (before.scale, before.turn) != (placement.scale, placement.turn) {
+            item.model = item.original.placed(&placement);
+            item.outline = outline(&item.model.mesh);
+            item.shape = shape;
+            self.last_number = shape;
+        }
+    }
+
+    /// Ends a step, if anything has changed since the last one.
+    pub fn settle(&mut self) {
+        if self.items != self.settled {
+            self.past.push(std::mem::replace(&mut self.settled, self.items.clone()));
+            self.future.clear();
+
+            if self.past.len() > MOST_STEPS {
+                self.past.remove(0);
+            }
+        }
+    }
+
+    /// What there is now cannot be undone.
+    pub fn forget_steps(&mut self) {
+        self.past.clear();
+        self.future.clear();
+        self.settled = self.items.clone();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty() || self.items != self.settled
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty() && self.items == self.settled
+    }
+
+    pub fn undo(&mut self) {
+        self.settle();
+
+        if let Some(items) = self.past.pop() {
+            let after = self.go_to(items);
+            self.future.push(after);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        self.settle();
+
+        if let Some(items) = self.future.pop() {
+            let before = self.go_to(items);
+            self.past.push(before);
+        }
+    }
+
+    /// Selects what is different. Gives what there was.
+    fn go_to(&mut self, items: Vec<Item>) -> Vec<Item> {
+        self.selected = items.iter().filter(|item| !self.items.contains(item)).map(|item| item.id).collect();
+        self.items = items.clone();
+        self.tidy_selection();
+        std::mem::replace(&mut self.settled, items)
+    }
+
+    /// What a ray meets first.
+    pub fn pick(&self, origin: Vec3, direction: Vec3) -> Option<Hit> {
+        let hits = self.items.iter().filter(|item| item.is_in_way(origin, direction)).filter_map(|item| {
+            let at = item.at().extend(0.0);
+            let (triangle, place) = place::pick(&item.model.mesh, origin - at, direction)?;
+            Some(Hit { id: item.id, triangle, place: place + at })
+        });
+
+        hits.min_by(|one, other| one.place.distance(origin).total_cmp(&other.place.distance(origin)))
+    }
+
+    /// For each model, whether some of it is beside the bed.
+    pub fn outside(&self, bed: [f32; 2]) -> Vec<bool> {
+        self.items.iter().map(|item| !item.area().is_on(bed.into())).collect()
+    }
+
+    /// For each model, whether it may stand in another one's way.
+    pub fn overlapping(&self) -> Vec<bool> {
+        let mut found = vec![false; self.items.len()];
+
+        for (index, item) in self.items.iter().enumerate() {
+            for (other, _) in self.items[..index].iter().enumerate().filter(|(_, other)| item.overlaps(other)) {
+                (found[index], found[other]) = (true, true);
+            }
+        }
+
+        found
+    }
+
+    /// The middle and the size of what all models take up together.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let area = self.items.iter().map(Item::area).reduce(Area::with)?;
+        let height = self.items.iter().map(|item| item.model.size[2]).fold(0.0, f32::max);
+        Some((((area.low + area.high) / 2.0).extend(height / 2.0), (area.high - area.low).extend(height)))
+    }
+
+    /// The same for the same models in the same places.
+    pub fn contents(&self) -> Vec<(u64, Placement)> {
+        self.items.iter().map(|item| (item.file, item.placement)).collect()
+    }
+
+    /// All as one, where they are on the bed. It has the first one's name, as in OrcaSlicer.
+    pub fn joined(&self) -> Option<Model> {
+        let (_, size) = self.bounds()?;
+        let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+
+        for item in &self.items {
+            let first = vertices.len() as u32;
+            let [x, y] = item.placement.at;
+            vertices.extend(item.model.mesh.vertices.iter().map(|vertex| [vertex[0] + x, vertex[1] + y, vertex[2]]));
+            triangles.extend(item.model.mesh.triangles.iter().map(|corners| corners.map(|corner| corner + first)));
+        }
+
+        let mesh = TriangleMesh::new(vertices, triangles).into();
+        Some(Model { name: self.items[0].model.name.clone(), mesh, size: size.into() })
+    }
+}
+
+/// The smallest shape without dents around a mesh, as seen from above.
+fn outline(mesh: &TriangleMesh) -> Vec<Vec2> {
+    let corners = mesh.triangles.iter().flatten().map(|&corner| Vec3::from(mesh.vertices[corner as usize]).truncate());
+    let mut points: Vec<Vec2> = corners.collect();
+    points.sort_by(|one, other| one.x.total_cmp(&other.x).then(one.y.total_cmp(&other.y)));
+    points.dedup();
+
+    let half = |points: &mut dyn Iterator<Item = &Vec2>| {
+        let mut line: Vec<Vec2> = Vec::new();
+
+        for &point in points {
+            while let [.., before, last] = line[..]
+                && (last - before).perp_dot(point - last) <= 0.0
+            {
+                line.pop();
+            }
+
+            line.push(point);
+        }
+
+        // The other half starts with it.
+        line.pop();
+        line
+    };
+
+    let mut outline = half(&mut points.iter());
+    outline.extend(half(&mut points.iter().rev()));
+    outline
+}
+
+/// Places for all items, and whether all are on the bed.
+fn arranged(items: &[Item], bed: Vec2) -> (Vec<Vec2>, bool) {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    // The largest first. Those of the same size stay in order.
+    order.sort_by(|&one, &other| items[other].size().element_product().total_cmp(&items[one].size().element_product()));
+
+    let tries = [Start::Middle, Start::Corner].map(|from| {
+        let mut taken: Vec<Area> = Vec::new();
+        let mut places = vec![Vec2::ZERO; items.len()];
+
+        for &index in &order {
+            let size = items[index].size();
+            places[index] = free_place(&taken, size, bed, from);
+            taken.push(Area::around(places[index], size));
+        }
+
+        let outside = taken.iter().filter(|area| !area.is_on(bed)).count();
+
+        // Together they stand in the middle.
+        if outside == 0
+            && let Some(all) = taken.into_iter().reduce(Area::with)
+        {
+            let middle = (all.low + all.high) / 2.0;
+            places.iter_mut().for_each(|place| *place -= middle);
+        }
+
+        (places, outside)
+    });
+    let [middle, corner] = tries;
+    let (places, outside) = if corner.1 < middle.1 { corner } else { middle };
+
+    (places, outside == 0)
+}
+
+/// The best place for a model of this size, beside what is taken. It is on the bed if there is room, and with some room
+/// left for a skirt if possible.
+fn free_place(taken: &[Area], size: Vec2, bed: Vec2, from: Start) -> Vec2 {
+    // In the middle, at the edges of the bed, and beside or in line with each other model.
+    let along = |axis: usize| {
+        let (half, edge) = (size[axis] / 2.0, bed[axis] / 2.0);
+        let mut places = vec![0.0, GAP + half - edge, half - edge, edge - half - GAP, edge - half];
+
+        for area in taken {
+            let (low, high) = (area.low[axis], area.high[axis]);
+            places.extend([low - GAP - half, low + half, (low + high) / 2.0, high - half, high + GAP + half]);
+        }
+
+        places.sort_by(f32::total_cmp);
+        places.dedup_by(|one, other| (*one - *other).abs() < PRECISION);
+        places
+    };
+    let (across, deep) = (along(0), along(1));
+
+    for (bed, from) in [(bed - 2.0 * GAP, from), (bed, from), (Vec2::INFINITY, Start::Middle)] {
+        let mut best: Option<(f32, Vec2)> = None;
+
+        for place in across.iter().flat_map(|&x| deep.iter().map(move |&y| Vec2::new(x, y))) {
+            let score = match from {
+                Start::Middle => place.length(),
+                // Row by row.
+                Start::Corner => (place.y - size.y / 2.0) * 1000.0 + place.x,
+            };
+
+            // The cheapest question first.
+            if best.is_none_or(|best| score < best.0) {
+                let area = Area::around(place, size);
+
+                if area.is_on(bed) && !taken.iter().any(|other| area.is_near(other, GAP)) {
+                    best = Some((score, place));
+                }
+            }
+        }
+
+        if let Some((_, place)) = best {
+            return place;
+        }
+    }
+
+    // There is always room beyond the last one.
+    Vec2::ZERO
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BED: [f32; 2] = [220.0, 200.0];
+
+    fn cube() -> Model {
+        Model::read("Cube.obj", include_bytes!("../../../tests/data/20mm_cube.obj")).unwrap()
+    }
+
+    /// Of this width and depth, and 20 mm high.
+    fn block(x: f32, y: f32) -> Model {
+        let cube = cube();
+        let vertices = cube.mesh.vertices.iter().map(|vertex| [vertex[0] * x / 20.0, vertex[1] * y / 20.0, vertex[2]]);
+        let mesh = TriangleMesh::new(vertices.collect(), cube.mesh.triangles.clone());
+        Model { name: "Block".into(), mesh: mesh.into(), size: [x, y, 20.0] }
+    }
+
+    fn places(plate: &Plate) -> Vec<[f32; 2]> {
+        plate.items().iter().map(|item| item.placement.at).collect()
+    }
+
+    fn is_fine(plate: &Plate) -> bool {
+        !plate.outside(BED).contains(&true) && !plate.overlapping().contains(&true)
+    }
+
+    fn move_to(plate: &mut Plate, index: usize, at: [f32; 2]) {
+        let item = &plate.items()[index];
+        plate.place(item.id, Placement { at, ..item.placement });
+    }
+
+    #[test]
+    fn a_new_model_stands_beside_the_others() {
+        let mut plate = Plate::default();
+        plate.add(cube(), BED);
+        assert_eq!(places(&plate), [[0.0; 2]]);
+        move_to(&mut plate, 0, [3.0, 4.0]);
+        plate.add(cube(), BED);
+
+        // The first one stays where it was put.
+        assert_eq!(places(&plate)[0], [3.0, 4.0]);
+        assert!(is_fine(&plate));
+        assert_eq!(plate.only_selected().unwrap().id, plate.items()[1].id);
+    }
+
+    #[test]
+    fn copies_are_as_large_and_turned_as_the_model() {
+        let mut plate = Plate::default();
+        let id = plate.add(block(30.0, 10.0), BED);
+        plate.place(id, Placement { scale: 200.0, ..Placement::default().turned(2, 90.0) });
+        plate.copy_selected(5, BED);
+
+        assert_eq!(plate.items().len(), 6);
+        assert_eq!(plate.selected().count(), 5);
+        assert!(!plate.is_selected(id) && is_fine(&plate));
+        assert!(plate.items().iter().all(|item| item.model.size == [20.0, 60.0, 40.0]));
+        // They are drawn from the same triangles.
+        assert!(plate.items().iter().all(|item| item.shape == plate.items()[0].shape));
+    }
+
+    #[test]
+    fn all_are_arranged_when_there_is_no_room_otherwise() {
+        let mut plate = Plate::default();
+        plate.add(block(150.0, 80.0), BED);
+        plate.add(block(150.0, 80.0), BED);
+        assert!(is_fine(&plate) && places(&plate)[0] != [0.0; 2]);
+
+        // A third one does not fit at all, and moves no other.
+        let before = places(&plate);
+        plate.add(block(150.0, 80.0), BED);
+        assert_eq!(places(&plate)[..2], before);
+        assert_eq!(plate.outside(BED), [false, false, true]);
+        assert!(!plate.overlapping().contains(&true));
+        assert!(!plate.arrange(BED));
+    }
+
+    #[test]
+    fn a_full_bed_is_arranged_with_a_gap() {
+        let mut plate = Plate::default();
+        plate.add(cube(), BED);
+        plate.copy_selected(55, BED);
+        assert!(plate.arrange(BED) && is_fine(&plate));
+
+        for (index, item) in plate.items().iter().enumerate() {
+            assert!(!plate.items()[..index].iter().any(|other| item.area().is_near(&other.area(), GAP)));
+        }
+
+        // Together they are in the middle.
+        assert!(plate.bounds().unwrap().0.truncate().length() < 0.01);
+    }
+
+    #[test]
+    fn models_overlap_by_their_outlines() {
+        let mut plate = Plate::default();
+        plate.add(block(100.0, 2.0), BED);
+        plate.add(block(100.0, 2.0), BED);
+        let placement = Placement::default().turned(2, 45.0);
+
+        // Side by side, though the rectangles around them overlap.
+        for (index, at) in [[0.0, 0.0], [10.0, 0.0]].into_iter().enumerate() {
+            plate.place(plate.items()[index].id, Placement { at, ..placement });
+        }
+
+        assert_eq!(plate.overlapping(), [false, false]);
+        move_to(&mut plate, 1, [2.0, 0.0]);
+        assert_eq!(plate.overlapping(), [true, true]);
+        move_to(&mut plate, 1, [100.0, 0.0]);
+        assert_eq!((plate.overlapping(), plate.outside(BED)), (vec![false; 2], vec![false, true]));
+    }
+
+    #[test]
+    fn steps_can_be_undone_and_redone() {
+        let mut plate = Plate::default();
+        let id = plate.add(cube(), BED);
+        plate.forget_steps();
+        assert!(!plate.can_undo());
+
+        // Much of one drag is one step.
+        move_to(&mut plate, 0, [1.0, 0.0]);
+        move_to(&mut plate, 0, [9.0, 0.0]);
+        plate.settle();
+        plate.place(id, Placement { scale: 50.0, ..plate.items()[0].placement });
+        plate.settle();
+        plate.copy_selected(1, BED);
+        plate.settle();
+        plate.select_all();
+        plate.delete_selected();
+        assert!(plate.is_empty());
+
+        plate.undo();
+        assert_eq!((plate.items().len(), plate.selected().count()), (2, 2));
+        plate.undo();
+        assert_eq!((plate.items().len(), plate.items()[0].model.size), (1, [10.0; 3]));
+        plate.undo();
+        assert_eq!((plate.items()[0].model.size, places(&plate)), ([20.0; 3], vec![[9.0, 0.0]]));
+        plate.undo();
+        assert_eq!((places(&plate), plate.can_undo()), (vec![[0.0; 2]], false));
+
+        plate.redo();
+        assert_eq!(places(&plate), [[9.0, 0.0]]);
+        // Another step instead of the ones that were undone.
+        move_to(&mut plate, 0, [5.0, 5.0]);
+        plate.settle();
+        assert!(!plate.can_redo());
+    }
+
+    #[test]
+    fn selects_one_or_more() {
+        let mut plate = Plate::default();
+        let first = plate.add(cube(), BED);
+        plate.select(None, false);
+        // On its own it is always selected.
+        assert!(plate.is_selected(first));
+
+        let second = plate.add(cube(), BED);
+        plate.select(Some(first), true);
+        assert_eq!(plate.selected().count(), 2);
+        plate.select(Some(second), true);
+        assert_eq!(plate.only_selected().unwrap().id, first);
+        plate.select(None, false);
+        assert_eq!(plate.selected().count(), 0);
+    }
+
+    #[test]
+    fn finds_the_nearest_model_under_the_pointer() {
+        let mut plate = Plate::default();
+        plate.add(cube(), BED);
+        plate.add(cube(), BED);
+        move_to(&mut plate, 0, [-30.0, 0.0]);
+        move_to(&mut plate, 1, [30.0, 0.0]);
+        let from = |x: f32, direction| plate.pick(Vec3::new(x, 1.0, 5.0), direction);
+
+        let hit = from(-100.0, Vec3::X).unwrap();
+        assert!(hit.id == plate.items()[0].id && hit.place.abs_diff_eq(Vec3::new(-40.0, 1.0, 5.0), 1e-3));
+        let hit = from(100.0, Vec3::NEG_X).unwrap();
+        assert!(hit.id == plate.items()[1].id && hit.place.abs_diff_eq(Vec3::new(40.0, 1.0, 5.0), 1e-3));
+        assert!(from(0.0, Vec3::NEG_Z).is_none());
+    }
+}

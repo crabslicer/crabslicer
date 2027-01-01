@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The 3D view: the bed, a model, and the lines of a print. It draws to a texture and knows of no window or interface,
+//! The 3D view: the bed, models, and the lines of a print. It draws to a texture and knows of no window or interface,
 //! so that any program with wgpu can show it.
 
 mod camera;
 mod lines;
+
+use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3};
@@ -22,7 +24,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const SAMPLES: u32 = 4;
 
 /// After those of the [`Palette`] before `lines`.
-const FIRST_LINE_COLOR: u32 = 7;
+const FIRST_LINE_COLOR: u32 = 6;
 
 /// Buffers are split so that none is larger than this. A browser may allow no more than 256 MiB.
 const LARGEST_BUFFER: usize = 128 << 20;
@@ -40,7 +42,6 @@ pub struct Palette {
     pub bed: Color,
     /// Of the bed's grid: every centimetre, every fifth of those, and the edge.
     pub grid: [Color; 3],
-    pub model: Color,
     /// For each [`LineKind`].
     pub lines: [Color; LineKind::ALL.len()],
 }
@@ -48,17 +49,27 @@ pub struct Palette {
 /// What is on the bed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shown {
-    Model,
+    Models,
     Lines {
         /// How many layers, from the lowest up.
         layers: usize,
-        /// The rest of the model is a shadow above this height.
+        /// The rest of the models is a shadow above this height.
         shadow_above: Option<f32>,
     },
 }
 
-/// All that a picture depends on, besides the model and the lines.
+/// A model on the bed.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Standing {
+    /// What it was called in [`View::set_shape`].
+    pub shape: u64,
+    /// How far it is moved from where its corners are.
+    pub at: Vec2,
+    pub color: Color,
+}
+
+/// All that a picture depends on, besides the shapes and the lines.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
     /// Width and height in pixels.
     pub size: [u32; 2],
@@ -67,24 +78,24 @@ pub struct Picture {
     pub shift: Vec2,
     pub palette: Palette,
     pub shown: Shown,
-    /// How far the model is moved from where its corners are. The lines stay.
-    pub model_at: Vec2,
+    /// The lines do not go with them.
+    pub models: Vec<Standing>,
 }
 
 impl Picture {
     /// Where a place in the world is in the picture: from -1 at the left and lower edge to 1. None behind the camera.
     pub fn find(&self, place: Vec3) -> Option<Vec2> {
-        let clip = self.to_clip() * place.extend(1.0);
+        let clip = self.clip_matrix() * place.extend(1.0);
         (clip.w > 0.0).then(|| clip.truncate().truncate() / clip.w)
     }
 
     /// The camera's place, and the direction to what is here in the picture.
     pub fn ray(&self, place: Vec2) -> (Vec3, Vec3) {
         let eye = self.camera.eye();
-        (eye, (self.to_clip().inverse().project_point3(place.extend(0.5)) - eye).normalize())
+        (eye, (self.clip_matrix().inverse().project_point3(place.extend(0.5)) - eye).normalize())
     }
 
-    fn to_clip(self) -> Mat4 {
+    fn clip_matrix(&self) -> Mat4 {
         self.camera.to_clip(self.size[0] as f32 / self.size[1].max(1) as f32, self.shift)
     }
 }
@@ -116,7 +127,7 @@ struct Pipelines {
     backdrop: wgpu::RenderPipeline,
     bed: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
-    model: wgpu::RenderPipeline,
+    models: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
 }
@@ -134,7 +145,8 @@ pub struct View {
     line_indices: wgpu::Buffer,
     bed: wgpu::Buffer,
     grid: wgpu::Buffer,
-    model: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// The corners and triangles of each.
+    shapes: HashMap<u64, (wgpu::Buffer, wgpu::Buffer)>,
     lines: Vec<LineBuffer>,
     layer_ends: Vec<u32>,
     target: Option<Target>,
@@ -178,7 +190,7 @@ impl View {
             line_indices: buffer(device, "line indices", &LINE_INDICES, wgpu::BufferUsages::INDEX),
             bed,
             grid,
-            model: None,
+            shapes: HashMap::new(),
             lines: Vec::new(),
             layer_ends: Vec::new(),
             target: None,
@@ -192,15 +204,25 @@ impl View {
         self.drawn = None;
     }
 
-    /// Triangles by the numbers of their corners, in millimetres. None at all takes the model away.
-    pub fn set_model(&mut self, device: &wgpu::Device, corners: &[[f32; 3]], triangles: &[[u32; 3]]) {
-        self.model = (!triangles.is_empty()).then(|| {
-            (
-                buffer(device, "model", corners, wgpu::BufferUsages::VERTEX),
-                buffer(device, "model indices", triangles, wgpu::BufferUsages::INDEX),
-            )
-        });
-        self.drawn = None;
+    /// Keeps a shape to draw, by any number that stands for it from now on. Its triangles are given by the numbers of
+    /// their corners, which are in millimetres.
+    pub fn set_shape(&mut self, device: &wgpu::Device, shape: u64, corners: &[[f32; 3]], triangles: &[[u32; 3]]) {
+        // A buffer may not be empty.
+        if !triangles.is_empty() {
+            let corners = buffer(device, "corners", corners, wgpu::BufferUsages::VERTEX);
+            let triangles = buffer(device, "triangles", triangles, wgpu::BufferUsages::INDEX);
+            self.shapes.insert(shape, (corners, triangles));
+            self.drawn = None;
+        }
+    }
+
+    pub fn has_shape(&self, shape: u64) -> bool {
+        self.shapes.contains_key(&shape)
+    }
+
+    /// Forgets the others.
+    pub fn keep_shapes(&mut self, is_kept: impl Fn(u64) -> bool) {
+        self.shapes.retain(|shape, _| is_kept(*shape));
     }
 
     pub fn set_lines(&mut self, device: &wgpu::Device, lines: Lines) {
@@ -265,23 +287,34 @@ impl View {
         }
 
         let model = match picture.shown {
-            Shown::Model => Some(&self.pipelines.model),
+            Shown::Models => Some(&self.pipelines.models),
             Shown::Lines { layers, shadow_above } => {
                 self.draw_lines(&mut pass, layers);
                 shadow_above.map(|_| &self.pipelines.shadow)
             }
         };
 
-        if let (Some(pipeline), Some((corners, triangles))) = (model, &self.model) {
+        if let Some(pipeline) = model.filter(|_| !picture.models.is_empty()) {
+            let places: Vec<[f32; 5]> = picture
+                .models
+                .iter()
+                .map(|Standing { at, color: [red, green, blue], .. }| [at.x, at.y, *red, *green, *blue])
+                .collect();
             pass.set_pipeline(pipeline);
-            pass.set_vertex_buffer(0, corners.slice(..));
-            pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..(triangles.size() / 4) as u32, 0, 0..1);
+            pass.set_vertex_buffer(1, buffer(device, "places", &places, wgpu::BufferUsages::VERTEX).slice(..));
+
+            for (index, model) in (0..).zip(&picture.models) {
+                if let Some((corners, triangles)) = self.shapes.get(&model.shape) {
+                    pass.set_vertex_buffer(0, corners.slice(..));
+                    pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..(triangles.size() / 4) as u32, 0, index..index + 1);
+                }
+            }
         }
 
         drop(pass);
         queue.submit([encoder.finish()]);
-        self.drawn = Some(*picture);
+        self.drawn = Some(picture.clone());
         true
     }
 
@@ -378,11 +411,18 @@ impl Pipelines {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
         }];
-        let model = [wgpu::VertexBufferLayout {
-            array_stride: 12,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-        }];
+        let model = [
+            wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            },
+            wgpu::VertexBufferLayout {
+                array_stride: size_of::<[f32; 5]>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x3],
+            },
+        ];
         let lines = [wgpu::VertexBufferLayout {
             array_stride: size_of::<lines::Line>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
@@ -394,7 +434,7 @@ impl Pipelines {
             backdrop: make("backdrop", triangles, &[], false, None),
             bed: make("bed", triangles, &bed, false, None),
             grid: make("bed", wgpu::PrimitiveTopology::LineList, &bed, false, None),
-            model: make("model", triangles, &model, true, None),
+            models: make("model", triangles, &model, true, None),
             shadow: make("model", triangles, &model, false, Some(wgpu::BlendState::ALPHA_BLENDING)),
             lines: make("line", triangles, &lines, true, None),
         }
@@ -441,11 +481,10 @@ fn bed_buffers(device: &wgpu::Device, size: [f32; 2]) -> (wgpu::Buffer, wgpu::Bu
 }
 
 fn scene(picture: &Picture) -> Scene {
-    let Palette { backdrop, bed, grid, model, lines } = picture.palette;
+    let Palette { backdrop, bed, grid, lines } = picture.palette;
     let mut colors = [[0.0; 4]; 16];
 
-    for (slot, [red, green, blue]) in
-        colors.iter_mut().zip(backdrop.into_iter().chain([bed]).chain(grid).chain([model]).chain(lines))
+    for (slot, [red, green, blue]) in colors.iter_mut().zip(backdrop.into_iter().chain([bed]).chain(grid).chain(lines))
     {
         *slot = [red, green, blue, 1.0];
     }
@@ -456,10 +495,10 @@ fn scene(picture: &Picture) -> Scene {
     };
 
     Scene {
-        to_clip: picture.to_clip().to_cols_array_2d(),
+        to_clip: picture.clip_matrix().to_cols_array_2d(),
         eye: picture.camera.eye().extend(1.0).to_array(),
         light: picture.camera.light().extend(0.0).to_array(),
-        model: [lowest, opacity, picture.model_at.x, picture.model_at.y],
+        model: [lowest, opacity, 0.0, 0.0],
         colors,
     }
 }
