@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use crabslicer_app::{Changes, Choice, ColorBy, Model, Profiles, change, slice};
+use crabslicer_app::{Changes, Choice, ColorBy, Model, Object, Profiles, change, slice};
 use crabslicer_view::glam::{Vec2, Vec3};
 use crabslicer_view::{Camera, LineKind, Moment, Palette, Picture, Shown, Standing, View, wgpu};
 
@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ]);
     let plan = change(&Profiles::generic().choose(&Choice::default())?.plan?, &changes)?;
     let start = Instant::now();
-    let sliced = slice(&model, &plan, Default::default(), &|| false)?;
+    let sliced = slice(&[Object::alone(model.clone())], &plan, Default::default(), &|| false)?;
     let (layers, count) = (sliced.lines.layer_count(), sliced.lines.len());
 
     println!("{:.0?} mm, {layers} layers, {count} lines, {} MB of G-code", model.size, sliced.gcode.len() / 1_000_000);

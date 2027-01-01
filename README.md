@@ -118,8 +118,8 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] The print time of G-code, [as OrcaSlicer estimates it](docs/porting.md#stages)
 - [x] An app for the desktop and the browser, [in egui and wgpu](docs/app.md)
 - [ ] The first cube from a real printer
-- [x] Several models on the bed, [sliced as one](docs/app.md#placing-the-models)
-- [ ] Several models each on their own, as OrcaSlicer prints them
+- [x] [Several models on the bed](docs/app.md#placing-the-models), in the same order as OrcaSlicer prints them
+- [ ] Several models one after the other, each from bottom to top
 - [ ] Lines in thin walls and gaps, Arachne walls
 - [ ] The other infill patterns
 - [ ] Supports, brims, seams anywhere but at the back

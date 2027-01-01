@@ -258,7 +258,7 @@ pub struct GcodeParams {
     pub seam_gap: f64,
     /// Added to every height, in millimetres.
     pub height_offset: f64,
-    /// Where on the bed the model's own origin is.
+    /// Where on the bed the objects count from, such as its middle.
     pub position: Point,
     /// Lines may be off by this much, in millimetres, to need fewer commands.
     pub resolution: f64,

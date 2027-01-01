@@ -93,7 +93,9 @@ And where it differs:
 Left out of the G-code so far:
 
 - **Seams** that are aligned, nearest or random. They go to the back, and are lined up from layer to layer.
-- **Brims, supports and ironing**, and several objects or materials, with their tool changes and wipe towers.
+- **Brims, supports and ironing**, and several materials, with their tool changes and wipe towers.
+- **Several objects one after the other** (`print_sequence`), or in the order of their list (`print_order`). They are
+  printed layer by layer, in the order that OrcaSlicer usually takes.
 - **Travel around walls** (`reduce_crossing_wall`) and **slower overhangs** (`enable_overhang_speed`).
 - **Vase mode** from start to end, arcs, scarf seams, input shaping, and pressure advance that adapts to the speed.
 - **Firmware other than Marlin, Klipper, RepRapFirmware and Repetier.**
@@ -148,7 +150,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
 | `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | |
-| `fff_print/test_printgcode.cpp`, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, several objects, estimates and the list of settings |
+| `fff_print/test_printgcode.cpp`, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates and the list of settings |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Those of speeds for each extruder, which 2.4.2 has no settings for |
 | `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs` | The change to a second filament |
 | `libslic3r/test_config.cpp` | | All: they are about the C++ interface to the settings, and files that are not read here |

@@ -34,7 +34,13 @@ static ExtrusionEntityCollection makeBrimInfillFromPlateCoordinates(const ExPoly
 
 bool Print::has_brim() const { return false; }
 size_t Print::get_extruder_id(unsigned int) const { return 0; }
-unsigned int Print::num_object_instances() const { return 1; }
+unsigned int Print::num_object_instances() const
+{
+    unsigned int count = 0;
+    for (const PrintObject *object : m_objects)
+        count += (unsigned int) object->instances().size();
+    return count;
+}
 std::vector<unsigned int> Print::extruders(bool) const { return { 0 }; }
 Points Print::first_layer_wipe_tower_corners(bool) const { return {}; }
 std::vector<size_t> Print::layers_sorted_for_object(float, float, std::vector<LayerPtrs> &, std::vector<BoundingBox> &,
@@ -200,35 +206,66 @@ static void simplify(ExtrusionEntityCollection &collection, double resolution)
                 path.simplify(resolution);
 }
 
+// Some of the layers as an object of its own, and where its copies are.
+struct Part
+{
+    std::vector<ExPolygons> layers;
+    std::vector<Point>      copies;
+};
+
+static std::vector<Part> read_parts(const std::vector<ExPolygons> &layers)
+{
+    std::vector<Part> parts;
+    for (size_t i = 0; i < job_text.texts["object"].size(); ++ i) {
+        std::istringstream words(job_text.text("object", i));
+        size_t             from, to;
+        words >> from >> to;
+        parts.push_back({ { layers.begin() + from, layers.begin() + to }, {} });
+        for (long long x, y; words >> x >> y; )
+            parts.back().copies.emplace_back(coord_t(x), coord_t(y));
+    }
+    return parts;
+}
+
 void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers, const char *heading)
 {
-    FilledPrint  filled = make_filled_print(layers, numbers);
-    Print       &print  = *filled.print;
-    PrintObject &object = *filled.object;
-    PrintRegion &region = *object.m_shared_regions->all_regions.front();
-    Point        shift  = read_settings(print.m_config, object.m_config, region.m_config, numbers);
+    Print *all = nullptr;
+    size_t layer_count = 0;
+    for (const Part &part : read_parts(layers)) {
+        FilledPrint  filled = make_filled_print(part.layers, numbers);
+        PrintObject &object = *filled.object;
+        PrintRegion &region = *object.m_shared_regions->all_regions.front();
+        if (!all)
+            all = filled.print;
+        Point shift = read_settings(all->m_config, object.m_config, region.m_config, numbers);
+        all->m_objects.push_back(&object);
+        region.m_print_region_id = 0;
+        object.m_print = all;
+        object.m_model_object = static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+        for (const Point &copy : part.copies) {
+            PrintInstance instance {};
+            instance.print_object   = &object;
+            instance.model_instance = static_cast<ModelInstance*>(calloc(1, sizeof(ModelInstance)));
+            instance.shift          = shift + copy;
+            object.m_instances.push_back(instance);
+        }
+        layer_count = std::max(layer_count, object.m_layers.size());
+    }
 
-    new (&print.m_default_object_config) PrintObjectConfig(object.m_config);
+    Print       &print  = *all;
+    PrintRegion &region = *print.m_objects.front()->m_shared_regions->all_regions.front();
+    new (&print.m_default_object_config) PrintObjectConfig(print.m_objects.front()->m_config);
     new (&print.m_default_region_config) PrintRegionConfig(region.m_config);
     new (&print.m_brimMap) decltype(print.m_brimMap)();
     new (&print.m_supportBrimMap) decltype(print.m_supportBrimMap)();
     new (&print.m_objectBrimAreas) decltype(print.m_objectBrimAreas)();
     new (&print.m_supportBrimAreas) decltype(print.m_supportBrimAreas)();
-    print.m_objects.push_back(&object);
     print.m_print_regions.push_back(&region);
-    region.m_print_region_id = 0;
     // With no filament, the bed would be turned off.
     new (&print.m_slice_used_filaments) std::vector<unsigned int>{ 0 };
     new (&print.m_slice_used_filaments_first_layer) std::vector<unsigned int>{ 0 };
-    object.m_print = &print;
-    object.m_model_object = static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
-    PrintInstance instance {};
-    instance.print_object   = &object;
-    instance.model_instance = static_cast<ModelInstance*>(calloc(1, sizeof(ModelInstance)));
-    instance.shift          = shift;
-    object.m_instances.push_back(instance);
 
-    for (Layer *layer : object.m_layers) {
+    for (PrintObject *object : print.m_objects) for (Layer *layer : object->m_layers) {
         LayerRegion &only = *layer->get_region(0);
         layer->make_fills(nullptr, nullptr, nullptr);
         simplify(only.perimeters, scaled<double>(print.m_config.resolution.value));
@@ -244,7 +281,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     GCodeProcessor::s_IsBBLPrinter = false;
     GCode &gcode = *new GCode();
     gcode.m_print = &print;
-    gcode.m_layer_count = object.m_layers.size();
+    gcode.m_layer_count = layer_count;
     gcode.m_curr_print = &print;
     GCodeWriter::full_gcode_comment = false;
     gcode.m_is_role_based_fan_on.fill(false);
@@ -289,21 +326,26 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     gcode.m_seam_placer.init(print, [] {});
     file.write(gcode.set_extruder(0, 0.));
 
-    for (size_t i = 0; i < object.m_layers.size(); ++ i) {
-        Layer     *layer = object.m_layers[i];
-        LayerTools tools(layer->print_z);
+    for (size_t i = 0; i < layer_count; ++ i) {
+        // As GCode::collect_layers_to_print() does, with nothing for an object that is not as high.
+        std::vector<GCode::LayerToPrint> to_print(print.m_objects.size());
+        double                           print_z = 0.;
+        for (size_t object = 0; object < to_print.size(); ++ object)
+            if (i < print.m_objects[object]->m_layers.size()) {
+                to_print[object].object_layer    = print.m_objects[object]->m_layers[i];
+                to_print[object].original_object = print.m_objects[object];
+                print_z = to_print[object].object_layer->print_z;
+            }
+        LayerTools tools(print_z);
         tools.extruders  = { 0 };
         tools.has_object = true;
         tools.has_skirt  = true;
-        GCode::LayerToPrint to_print;
-        to_print.object_layer    = layer;
-        to_print.original_object = &object;
         for (auto *part : { &print.m_config, static_cast<PrintConfig*>(&gcode.m_config) }) {
             part->before_layer_change_gcode.value = job_text.text("before", i);
             part->time_lapse_gcode.value          = job_text.text("timelapse", i);
             part->layer_change_gcode.value        = job_text.text("after", i);
         }
-        LayerResult result = gcode.process_layer(print, { to_print }, tools, layer == object.m_layers.back(), nullptr, 0);
+        LayerResult result = gcode.process_layer(print, to_print, tools, i + 1 == layer_count, nullptr, size_t(-1));
         file.write(heading);
         file.write(getenv("BEFORE_COOLING") ? result.gcode :
                    gcode.m_cooling_buffer->process_layer(std::move(result.gcode), result.layer_id, true));

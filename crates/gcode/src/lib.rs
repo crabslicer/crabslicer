@@ -2,7 +2,7 @@
 
 //! Turns toolpaths into G-code, the commands that a printer follows.
 //!
-//! [`make_gcode`] puts the lines of [`crabslicer_toolpaths`] in order, opens the walls where their seams go, and adds
+//! [`make_gcode`] prints one object after the other in each layer. It puts the lines of [`crabslicer_toolpaths`] in order, opens the walls where their seams go, and adds
 //! travel, retraction, speeds, temperatures and cooling. What a printer needs before and after, such as finding its
 //! corner, is up to the caller: see [`CustomGcode`].
 
@@ -24,7 +24,7 @@ use std::fmt;
 use crabslicer_clipper::ClipError;
 use crabslicer_toolpaths::ToolpathError;
 
-pub use export::{CustomGcode, Gcode, first_layer_outline, make_gcode};
+pub use export::{CustomGcode, Gcode, Object, Solid, first_layer_outline, make_gcode};
 pub use format::general;
 pub use params::{
     Accelerations, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios,

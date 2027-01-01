@@ -16,13 +16,15 @@ const MOST_EXTRUDERS: usize = 256;
 /// What is known about a print before its G-code is made. Everything is in millimetres on the bed.
 #[derive(Clone, Debug, Default)]
 pub struct PrintFacts {
-    /// Of the model, such as that of its file without the ending.
+    /// Of the first model, such as that of its file without the ending.
     pub name: String,
+    /// How many models are printed, with every copy.
+    pub count: usize,
     pub layer_count: usize,
     pub height: f64,
     /// The hull around all that the first layer has, also the skirt.
     pub first_layer_outline: Vec<[f64; 2]>,
-    /// The middle of the first layer of the model itself.
+    /// The middle of the first layer of the models themselves.
     pub center: [f64; 2],
     /// In mm².
     pub first_layer_area: f64,
@@ -153,9 +155,10 @@ impl Placeholders {
             self.set(name, i32::from(number));
         }
 
-        self.set("num_objects", 1);
-        self.set("num_instances", 1);
-        self.set("scale", &["x:100% y:100% z:100%"][..]);
+        // A copy is an object of its own.
+        self.set("num_objects", facts.count as i32);
+        self.set("num_instances", facts.count as i32);
+        self.set("scale", &vec!["x:100% y:100% z:100%"; facts.count][..]);
         self.set("first_object_name", &facts.name[..]);
         self.set("input_filename", &format!("{}.gcode", facts.name)[..]);
         self.set("input_filename_base", &facts.name[..]);

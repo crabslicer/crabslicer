@@ -15,7 +15,7 @@ mod task;
 mod theme;
 
 pub use choice::{Choice, Profiles};
-pub use job::{Model, Sliced, slice};
+pub use job::{Model, Object, Sliced, slice};
 pub use playback::ColorBy;
 pub use settings::{Changes, change};
 

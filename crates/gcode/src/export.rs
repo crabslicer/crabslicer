@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCode.cpp.
+// Ported from OrcaSlicer 2.4.2: GCode.cpp and ShortestPath.cpp (chain_print_object_instances).
 
 //! Prints layer after layer: which line comes next, how the head gets there, and how fast.
 
@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use std::fmt::Write;
 
 use crabslicer_geometry::{Bounds, Point, Region, Scale, path_length, simplify_path};
-use crabslicer_toolpaths::{Flow, Infill, InfillParams, LayerWalls, order_with_directions};
+use crabslicer_toolpaths::{Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_with_directions};
 
 use crate::cooling::{
     Cooler, INTERNAL_BRIDGE_END, INTERNAL_BRIDGE_START, LINE_END, OUTER_WALL, OVERHANG_END, OVERHANG_START, SET_SPEED,
@@ -48,6 +48,36 @@ pub struct CustomGcode {
     pub end: String,
 }
 
+/// A model of its own, and where it is printed.
+#[derive(Clone, Copy, Debug)]
+pub struct Solid<'a> {
+    /// The solid regions of each layer, from the lowest up.
+    pub layers: &'a [Vec<Region>],
+    /// Where the origin of each copy is, counted from [`GcodeParams::position`].
+    pub copies: &'a [Point],
+}
+
+impl Solid<'_> {
+    /// The corners of the outlines of the lowest layers, for all copies, on the bed.
+    pub fn corners(&self, layers: usize, position: Point) -> impl Iterator<Item = Point> {
+        let layers = &self.layers[..self.layers.len().min(layers)];
+
+        self.copies.iter().flat_map(move |copy| {
+            let (x, y) = (position.x + copy.x, position.y + copy.y);
+            let points = layers.iter().flatten().flat_map(|region| &region.outline.points);
+            points.map(move |point| Point::new(point.x + x, point.y + y))
+        })
+    }
+}
+
+/// A model with the lines that [`crabslicer_toolpaths`] made of it, all with the same settings.
+#[derive(Clone, Copy, Debug)]
+pub struct Object<'a> {
+    pub solid: Solid<'a>,
+    pub walls: &'a [LayerWalls],
+    pub infill: &'a [Vec<Infill>],
+}
+
 /// Tells programs that show G-code that what follows is the printer's own.
 const CUSTOM: &str = ";TYPE:Custom\n";
 
@@ -58,20 +88,26 @@ struct Fill {
     keeps_order: bool,
 }
 
-/// What is printed in one layer.
+/// What is printed of an object in one layer.
 struct Layer {
     islands: Vec<Vec<Loop>>,
     fills: Vec<Fill>,
 }
 
-/// Turns the lines of each layer, from the lowest up, into G-code.
+/// An object that is ready to be printed.
+struct Ready<'a> {
+    solid: Solid<'a>,
+    layers: Vec<Layer>,
+    seams: Seams,
+}
+
+/// Turns the lines of each layer, from the lowest up, into G-code. In each layer, one copy of an object is finished
+/// before the next.
 ///
-/// `layers` are the solid regions, `walls` and `infill` what [`crabslicer_toolpaths`] made of them with the settings
-/// `print`. `custom` is what the printer needs besides. `is_cancelled` is asked now and then, possibly from several threads.
+/// `print` are the settings that the lines were made with, and `custom` is what the printer needs besides.
+/// `is_cancelled` is asked now and then, possibly from several threads.
 pub fn make_gcode(
-    layers: &[Vec<Region>],
-    walls: &[LayerWalls],
-    infill: &[Vec<Infill>],
+    objects: &[Object],
     print: &InfillParams,
     params: &GcodeParams,
     custom: &CustomGcode,
@@ -80,40 +116,26 @@ pub fn make_gcode(
     print.check()?;
     params.check()?;
 
-    if layers.len() != walls.len() || layers.len() != infill.len() {
-        return Err(GcodeError::LayersDiffer);
-    }
-
-    let scale = print.scale;
-    let toolpaths =
-        for_each_layer(layers.len(), |layer| Ok(Layer::new(&walls[layer], &infill[layer], scale, params.resolution)))?;
-    let input: Vec<LayerInput> = (0..layers.len())
-        .map(|layer| LayerInput {
-            islands: &toolpaths[layer].islands,
-            regions: &layers[layer],
-            middle: print.top_of(layer) - 0.5 * print.height_of(layer),
-            height: print.height_of(layer),
-            width: print.outer_wall_width(layer) as f32,
-            nozzle_diameter: print.nozzle_diameter,
-        })
-        .collect();
-    let seams = Seams::new(&input, scale, is_cancelled)?;
+    let objects: Vec<Ready> =
+        objects.iter().map(|object| Ready::new(object, print, params, is_cancelled)).collect::<Result<_, _>>()?;
+    let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
+    let count = objects.iter().map(|object| object.layers.len()).max().unwrap_or(0);
 
     let skirt_width = skirt_width(print, params);
     let skirt_flow = Flow::new(skirt_width, print.first_layer_height as f32)?;
-    let SkirtLines { loops: skirt, .. } = make_skirt(layers, &skirt_flow, params, scale)?;
+    let SkirtLines { loops: skirt, .. } = make_skirt(&solids, &skirt_flow, params, print.scale)?;
 
-    let mut printer = Printer::new(print, params, custom, &seams);
+    let mut printer = Printer::new(print, params, custom);
     let start = printer.start();
-    let mut texts = Vec::with_capacity(layers.len());
+    let mut texts = Vec::with_capacity(count);
 
-    for (number, layer) in toolpaths.iter().enumerate() {
+    for number in 0..count {
         if is_cancelled() {
             return Err(GcodeError::Cancelled);
         }
 
         let skirt = if number < params.skirt.height as usize { &skirt[..] } else { &[] };
-        texts.push(printer.print_layer(number, layer, &layers[number], skirt, skirt_width)?);
+        texts.push(printer.print_layer(number, &objects, skirt, skirt_width)?);
     }
 
     Ok(Gcode { start, layers: texts, end: printer.end() })
@@ -129,7 +151,7 @@ fn skirt_width(print: &InfillParams, params: &GcodeParams) -> f32 {
 /// The corners of what is printed on the bed, the skirt included, counter-clockwise and without dents. Some printers
 /// measure their bed only there.
 pub fn first_layer_outline(
-    layers: &[Vec<Region>],
+    solids: &[Solid],
     print: &InfillParams,
     params: &GcodeParams,
 ) -> Result<Vec<Point>, GcodeError> {
@@ -137,17 +159,62 @@ pub fn first_layer_outline(
     params.check()?;
 
     let flow = Flow::new(skirt_width(print, params), print.first_layer_height as f32)?;
-    let skirt = make_skirt(layers, &flow, params, print.scale)?;
+    let skirt = make_skirt(solids, &flow, params, print.scale)?;
 
     if !skirt.outline.is_empty() {
         return Ok(convex_hull(skirt.outline).points);
     }
 
-    let position = params.position;
-    let first = layers.first().into_iter().flatten().flat_map(|region| &region.outline.points);
-    let on_bed = first.map(|point| Point::new(point.x + position.x, point.y + position.y));
+    Ok(convex_hull(solids.iter().flat_map(|solid| solid.corners(1, params.position)).collect()).points)
+}
 
-    Ok(convex_hull(on_bed.collect()).points)
+impl<'a> Ready<'a> {
+    fn new(
+        object: &Object<'a>,
+        print: &InfillParams,
+        params: &GcodeParams,
+        is_cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Self, GcodeError> {
+        let &Object { solid, walls, infill } = object;
+        let count = solid.layers.len();
+
+        if count != walls.len() || count != infill.len() {
+            return Err(GcodeError::LayersDiffer);
+        }
+
+        let layer = |layer: usize| Ok(Layer::new(&walls[layer], &infill[layer], print.scale, params.resolution));
+        let layers = for_each_layer(count, layer)?;
+        let input: Vec<LayerInput> = (0..count)
+            .map(|layer| LayerInput {
+                islands: &layers[layer].islands,
+                regions: &solid.layers[layer],
+                middle: print.top_of(layer) - 0.5 * print.height_of(layer),
+                height: print.height_of(layer),
+                width: print.outer_wall_width(layer) as f32,
+                nozzle_diameter: print.nozzle_diameter,
+            })
+            .collect();
+        let seams = Seams::new(&input, print.scale, is_cancelled)?;
+
+        Ok(Self { solid, layers, seams })
+    }
+
+    /// What is printed in a layer, if anything.
+    fn islands(&self, layer: usize) -> Option<Vec<Island<'_>>> {
+        let islands = sort_into_islands(self.layers.get(layer)?, &self.solid.layers[layer]);
+        islands.iter().any(|(walls, fills)| !walls.is_empty() || !fills.is_empty()).then_some(islands)
+    }
+}
+
+/// Which of these to print after which: always the closest next. Gives their numbers.
+///
+/// OrcaSlicer ends at the corner of the bed, or next to it: it means the place of a wipe tower, in millimetres, but
+/// takes the numbers as they are.
+fn order_copies(places: &[Point]) -> impl Iterator<Item = usize> {
+    const WIPE_TOWER: Point = Point { x: 15, y: 220 };
+
+    let places: Vec<_> = places.iter().map(|&place| (place, place)).collect();
+    order_by_distance(&places, Some(WIPE_TOWER)).into_iter().rev().map(|(copy, _)| copy)
 }
 
 impl Layer {
@@ -178,7 +245,6 @@ struct Printer<'a> {
     print: &'a InfillParams,
     params: &'a GcodeParams,
     custom: &'a CustomGcode,
-    seams: &'a Seams,
     scale: Scale,
     writer: Writer,
     cooler: Cooler,
@@ -206,14 +272,13 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    fn new(print: &'a InfillParams, params: &'a GcodeParams, custom: &'a CustomGcode, seams: &'a Seams) -> Self {
+    fn new(print: &'a InfillParams, params: &'a GcodeParams, custom: &'a CustomGcode) -> Self {
         let filament = &params.filament;
 
         Self {
             print,
             params,
             custom,
-            seams,
             scale: print.scale,
             writer: Writer::new(params),
             cooler: Cooler::new(params),
@@ -321,8 +386,7 @@ impl<'a> Printer<'a> {
     fn print_layer(
         &mut self,
         number: usize,
-        layer: &Layer,
-        regions: &[Region],
+        objects: &[Ready],
         skirt: &[Vec<Point>],
         skirt_width: f32,
     ) -> Result<String, GcodeError> {
@@ -339,20 +403,33 @@ impl<'a> Printer<'a> {
         self.set_origin(Point::default());
         self.print_skirt(skirt, skirt_width)?;
 
-        let mut islands = sort_into_islands(layer, regions);
+        let position = self.params.position;
+        let mut here: Vec<_> = objects
+            .iter()
+            .filter_map(|object| {
+                let islands = object.islands(number)?;
+                let turned = vec![Vec::new(); islands.len()];
+                Some((object, islands, turned))
+            })
+            .collect();
+        let copies = here.iter().enumerate();
+        let copies = copies.flat_map(|(index, (object, ..))| object.solid.copies.iter().map(move |copy| (index, copy)));
+        let (copies, places): (Vec<_>, Vec<_>) =
+            copies.map(|(index, copy)| (index, Point::new(position.x + copy.x, position.y + copy.y))).unzip();
 
-        if islands.iter().any(|(walls, fills)| !walls.is_empty() || !fills.is_empty()) {
-            self.set_origin(self.params.position);
-        }
+        for copy in order_copies(&places) {
+            let (object, islands, turned) = &mut here[copies[copy]];
+            self.set_origin(places[copy]);
 
-        for (walls, fills) in &mut islands {
-            for ring in walls.iter().copied().flatten() {
-                let mut ring = ring.clone();
-                self.seams.open(number, &mut ring);
-                self.print_loop(&ring);
+            for ((walls, fills), turned) in islands.iter().zip(turned) {
+                for ring in walls.iter().copied().flatten() {
+                    let mut ring = ring.clone();
+                    object.seams.open(number, &mut ring);
+                    self.print_loop(&ring);
+                }
+
+                self.print_fills(fills, turned);
             }
-
-            self.print_fills(fills);
         }
 
         let text = std::mem::take(&mut self.writer.text);
@@ -488,7 +565,10 @@ impl<'a> Printer<'a> {
     }
 
     /// Prints whatever is closest next: single lines, or all of a group whose order is fixed.
-    fn print_fills(&mut self, fills: &[&Fill]) {
+    ///
+    /// `turned` tells which of them the last copy of the object has printed from their ends, and is empty before the
+    /// first. OrcaSlicer leaves them that way round for the next copy, which decides between ends that are as close.
+    fn print_fills(&mut self, fills: &[&Fill], turned: &mut Vec<bool>) {
         let mut items: Vec<(&[Line], bool)> = Vec::new();
 
         for fill in fills {
@@ -502,13 +582,21 @@ impl<'a> Printer<'a> {
         let ends = |lines: &[Line]| Some((*lines.first()?.points.first()?, *lines.last()?.points.last()?));
         items.retain(|(lines, _)| ends(lines).is_some());
 
-        let places: Vec<(Point, Point)> = items.iter().filter_map(|(lines, _)| ends(lines)).collect();
+        turned.resize(items.len(), false);
+
+        let places = items.iter().zip(&*turned).filter_map(|((lines, _), is_turned)| {
+            let (first, last) = ends(lines)?;
+            Some(if *is_turned { (last, first) } else { (first, last) })
+        });
+        let places: Vec<(Point, Point)> = places.collect();
 
         for (index, is_reversed) in order_with_directions(&places, self.place(), |index| items[index].1) {
+            turned[index] ^= is_reversed;
+
             for line in items[index].0 {
                 let mut line = line.clone();
 
-                if is_reversed {
+                if turned[index] {
                     line.points.reverse();
                 }
 

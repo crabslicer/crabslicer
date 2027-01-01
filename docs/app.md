@@ -78,8 +78,9 @@ above without dents, so a model that stands in another one's dent turns red too,
 
 **Help**, F1 or ? shows what the mouse and the keyboard do.
 
-The engine gets all models as one mesh. So the nozzle goes to what is nearest, and not from model to model as in
-OrcaSlicer, and the G-code for several models is not the same as OrcaSlicer's.
+Each model is sliced on its own, and copies with the same size and rotation only once. All are printed together, layer
+by layer, and within a layer each model is finished before the next, in the same order as in OrcaSlicer. Models that
+overlap are both printed in full, so there is too much plastic where they meet.
 
 ## Simulation
 

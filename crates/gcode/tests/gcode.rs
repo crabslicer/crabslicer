@@ -3,7 +3,7 @@
 //! OrcaSlicer's tests of its export (test_printgcode.cpp and test_skirt_brim.cpp), as far as they are about what the
 //! port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
-use crabslicer_gcode::{CustomGcode, Gcode, GcodeError, GcodeParams, make_gcode};
+use crabslicer_gcode::{CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{SurfaceParams, find_surfaces};
 use crabslicer_toolpaths::{InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
@@ -28,7 +28,15 @@ fn try_print(
     let areas = find_fill_areas(layers, &surfaces, &walls, print, &|| false).unwrap();
     let infill = make_infill(&areas, print, &|| false).unwrap();
 
-    make_gcode(layers, &walls, &infill, print, params, &CustomGcode::default(), is_cancelled)
+    let solid = Solid { layers, copies: &[Point::default()] };
+
+    make_gcode(
+        &[Object { solid, walls: &walls, infill: &infill }],
+        print,
+        params,
+        &CustomGcode::default(),
+        is_cancelled,
+    )
 }
 
 /// A cube of 20 mm, or its lowest layers.
@@ -221,5 +229,39 @@ fn stops_when_cancelled_or_given_other_layers() {
 
     assert_eq!(try_print(&layers, &print, &params, &|| true), Err(GcodeError::Cancelled));
     let custom = CustomGcode::default();
-    assert_eq!(make_gcode(&layers, &[], &[], &print, &params, &custom, &|| false), Err(GcodeError::LayersDiffer));
+    let solid = Solid { layers: &layers, copies: &[Point::default()] };
+    let object = Object { solid, walls: &[], infill: &[] };
+    assert_eq!(make_gcode(&[object], &print, &params, &custom, &|| false), Err(GcodeError::LayersDiffer));
+}
+
+#[test]
+fn finishes_each_copy_before_the_next() {
+    let (print, params) = (InfillParams::usual(0.4, 0.2), GcodeParams::usual(0.4));
+    let [high, low] = [10, 4].map(|count| vec![vec![block(20)]; count]);
+    let lines = |layers: &[Vec<Region>]| {
+        let walls = make_walls(layers, &WallParams::usual(0.4, 0.2).unwrap(), &|| false).unwrap();
+        let surfaces = find_surfaces(layers, &SurfaceParams::default(), &|| false).unwrap();
+        let areas = find_fill_areas(layers, &surfaces, &walls, &print, &|| false).unwrap();
+        (walls, make_infill(&areas, &print, &|| false).unwrap())
+    };
+    let (of_high, of_low) = (lines(&high), lines(&low));
+    let at = |x: i64| Point::new(x * MM, 0);
+    let (two, one) = ([at(0), at(100)], [at(50)]);
+    let objects = [
+        Object { solid: Solid { layers: &high, copies: &two }, walls: &of_high.0, infill: &of_high.1 },
+        Object { solid: Solid { layers: &low, copies: &one }, walls: &of_low.0, infill: &of_low.1 },
+    ];
+    let gcode = make_gcode(&objects, &print, &params, &CustomGcode::default(), &|| false).unwrap();
+    assert_eq!(gcode.layers.len(), 10);
+
+    for (number, layer) in gcode.layers.iter().enumerate() {
+        // The skirt is around all of them.
+        let own = layer.split_once(";TYPE:Inner wall").unwrap().1;
+        let lines = own.lines().filter(|line| line.starts_with("G1 X") && line.contains(" E"));
+        let mut visits: Vec<i64> = lines.map(|line| (word(line, 'X').unwrap() / 50.0) as i64).collect();
+        visits.dedup();
+
+        // The low one is between the others until it is done, and the last is the closest to the corner of the bed.
+        assert_eq!(visits, if number < 4 { &[2, 1, 0][..] } else { &[2, 0] }, "{number}");
+    }
 }

@@ -24,14 +24,14 @@ mod whole;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use crabslicer_gcode::{CustomGcode, make_gcode};
+use crabslicer_gcode::{CustomGcode, Object, make_gcode};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_mesh::{TriangleMesh, read_obj, read_stl};
 use crabslicer_slicing::{SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces, slice_mesh, slice_regions};
 use crabslicer_toolpaths::{find_fill_areas, make_infill, make_walls};
 
 use cases::{Case, Stage};
-use gcode::{gcode_numbers, named_gcode};
+use gcode::{MadePart, gcode_numbers, named_gcode, part_lines};
 use infill::{infill_numbers, named_area, named_infill};
 use walls::{NUMBERS, named_walls, wall_numbers};
 
@@ -112,21 +112,12 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             Ok(areas.into_iter().zip(fills).map(named).collect())
         }
         Stage::Gcode(settings) => {
-            let (print, params) = &**settings;
-            let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
-            let walls = make_walls(&layers, &print.walls, &|| false)?;
-            let areas = find_fill_areas(&layers, &surfaces, &walls, &print.infill, &|| false)?;
-            let infill = make_infill(&areas, &print.infill, &|| false)?;
+            let (print, params, parts) = &**settings;
+            let parts: Vec<MadePart> =
+                parts.iter().map(|part| MadePart::new(&layers, part, print)).collect::<Result<_, _>>()?;
+            let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();
 
-            Ok(named_gcode(make_gcode(
-                &layers,
-                &walls,
-                &infill,
-                &print.infill,
-                params,
-                &CustomGcode::default(),
-                &|| false,
-            )?))
+            Ok(named_gcode(make_gcode(&objects, &print.infill, params, &CustomGcode::default(), &|| false)?))
         }
         _ => {
             let to_named = |layer: Vec<Region>| layer.into_iter().map(|region| (PLAIN.to_owned(), region)).collect();
@@ -366,6 +357,10 @@ fn encode(case: &Case) -> Vec<u8> {
     case.mesh.vertices.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.mesh.triangles.iter().flatten().for_each(|value| bytes.extend(value.to_ne_bytes()));
     case.heights.iter().for_each(|value| bytes.extend(value.to_ne_bytes()));
+
+    if let Stage::Gcode(settings) = &case.stage {
+        bytes.extend(part_lines(&settings.2).into_bytes());
+    }
 
     bytes
 }

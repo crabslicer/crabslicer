@@ -9,6 +9,7 @@ use crabslicer_clipper::{ClipError, Corner, offset_outline, simplify_to_polygons
 use crabslicer_geometry::{Point, Polygon, Region, Scale, math, path_length};
 use crabslicer_toolpaths::Flow;
 
+use crate::export::Solid;
 use crate::params::GcodeParams;
 
 /// How far round corners may be off, and points left out, in millimetres.
@@ -26,23 +27,15 @@ pub struct SkirtLines {
     pub outline: Vec<Point>,
 }
 
-pub fn make_skirt(
-    layers: &[Vec<Region>],
-    flow: &Flow,
-    params: &GcodeParams,
-    scale: Scale,
-) -> Result<SkirtLines, ClipError> {
+pub fn make_skirt(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Scale) -> Result<SkirtLines, ClipError> {
     let skirt = &params.skirt;
 
     if skirt.loops == 0 || skirt.height == 0 {
         return Ok(SkirtLines::default());
     }
 
-    let around = &layers[..layers.len().min(skirt.height as usize)];
-    let outlines = around.iter().flatten().flat_map(|region| &region.outline.points);
-    let hull = convex_hull(
-        outlines.map(|point| Point::new(point.x + params.position.x, point.y + params.position.y)).collect(),
-    );
+    let corners = solids.iter().flat_map(|solid| solid.corners(skirt.height as usize, params.position));
+    let hull = convex_hull(corners.collect());
 
     if hull.points.len() < 3 {
         return Ok(SkirtLines::default());
@@ -163,7 +156,10 @@ mod tests {
         let mut count = |loops, least_filament| {
             params.skirt.loops = loops;
             params.skirt.least_filament = least_filament;
-            make_skirt(&layers, &flow, &params, scale).unwrap().loops.len()
+            make_skirt(&[Solid { layers: &layers, copies: &[Point::default()] }], &flow, &params, scale)
+                .unwrap()
+                .loops
+                .len()
         };
 
         assert_eq!([count(0, 100.0), count(1, 0.0), count(3, 0.0)], [0, 1, 3]);

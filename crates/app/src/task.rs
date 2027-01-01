@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, channel};
 use crabslicer_profiles::{LocalTime, Plan};
 use eframe::egui::Context;
 
-use crate::job::{Model, Sliced, slice};
+use crate::job::{Object, Sliced, slice};
 
 /// Stops when it is dropped.
 pub struct Task {
@@ -27,7 +27,7 @@ impl Task {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Task {
-    pub fn start(context: &Context, model: Model, plan: &Plan) -> Self {
+    pub fn start(context: &Context, objects: Vec<Object>, plan: &Plan) -> Self {
         use std::sync::atomic::Ordering;
 
         let (sender, result) = channel();
@@ -35,7 +35,7 @@ impl Task {
         let (cancelled, context, plan) = (is_cancelled.clone(), context.clone(), plan.clone());
 
         std::thread::spawn(move || {
-            let _ = sender.send(slice(&model, &plan, now(), &|| cancelled.load(Ordering::Relaxed)));
+            let _ = sender.send(slice(&objects, &plan, now(), &|| cancelled.load(Ordering::Relaxed)));
             context.request_repaint();
         });
 
@@ -52,10 +52,10 @@ impl Drop for Task {
 
 #[cfg(target_arch = "wasm32")]
 impl Task {
-    pub fn start(context: &Context, model: Model, plan: &Plan) -> Self {
+    pub fn start(context: &Context, objects: Vec<Object>, plan: &Plan) -> Self {
         let (sender, result) = channel();
         let context = context.clone();
-        let worker = web::Worker::start(&model, plan, move |answer| {
+        let worker = web::Worker::start(&objects, plan, move |answer| {
             let _ = sender.send(answer);
             context.request_repaint();
         });
@@ -99,7 +99,7 @@ mod web {
     use web_sys::{Event, MessageEvent, WorkerOptions, WorkerType};
 
     use super::*;
-    use crate::job::middle_of_bed;
+    use crate::job::{Model, middle_of_bed};
     use crate::playback::{Playback, Step};
 
     /// The address of worker.js.
@@ -116,7 +116,7 @@ mod web {
     }
 
     impl Worker {
-        pub fn start(model: &Model, plan: &Plan, answer: impl Fn(Result<Sliced, String>) + 'static) -> Self {
+        pub fn start(objects: &[Object], plan: &Plan, answer: impl Fn(Result<Sliced, String>) + 'static) -> Self {
             let options = WorkerOptions::new();
             options.set_type(WorkerType::Module);
 
@@ -139,10 +139,7 @@ mod web {
             // What slice_in_worker takes, after the engine.
             let order = Array::of(&[
                 wasm_bindgen::module(),
-                Float32Array::from(model.mesh.vertices.as_flattened()).into(),
-                Uint32Array::from(model.mesh.triangles.as_flattened()).into(),
-                Float32Array::from(&model.size[..]).into(),
-                model.name.as_str().into(),
+                objects.iter().map(to_parts).collect::<Array>().into(),
                 plan.settings.to_texts().into_iter().map(JsValue::from).collect::<Array>().into(),
             ]);
 
@@ -163,22 +160,39 @@ mod web {
         }
     }
 
+    /// The vertices, the triangles, the size, the name and the places.
+    fn to_parts(object: &Object) -> Array {
+        let Object { model, places } = object;
+
+        Array::of(&[
+            Float32Array::from(model.mesh.vertices.as_flattened()).into(),
+            Uint32Array::from(model.mesh.triangles.as_flattened()).into(),
+            Float32Array::from(&model.size[..]).into(),
+            model.name.as_str().into(),
+            Float32Array::from(places.as_flattened()).into(),
+        ])
+    }
+
+    fn from_parts(parts: &Array) -> Object {
+        let floats = |index| parts.get(index).unchecked_into::<Float32Array>().to_vec();
+        let triangles = parts.get(1).unchecked_into::<Uint32Array>().to_vec();
+        let mesh = TriangleMesh::new(floats(0).as_chunks().0.to_vec(), triangles.as_chunks().0.to_vec());
+        let size = floats(2);
+        let name = parts.get(3).as_string().unwrap_or_default();
+        let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]] };
+
+        Object { model, places: floats(4).as_chunks().0.to_vec() }
+    }
+
     /// Runs in the worker. Gives what went wrong in words, or what `read` takes.
     #[wasm_bindgen]
-    pub fn slice_in_worker(
-        vertices: &[f32],
-        triangles: &[u32],
-        size: &[f32],
-        name: String,
-        settings: Vec<String>,
-    ) -> JsValue {
-        let mesh = TriangleMesh::new(vertices.as_chunks().0.to_vec(), triangles.as_chunks().0.to_vec());
-        let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]] };
+    pub fn slice_in_worker(objects: Array, settings: Vec<String>) -> JsValue {
+        let objects: Vec<Object> = objects.iter().map(|parts| from_parts(parts.unchecked_ref())).collect();
 
         // Stopping the worker is how it is cancelled.
         let sliced = Plan::from_settings(Settings::from_texts(&settings))
             .map_err(crate::choice::in_words)
-            .and_then(|plan| slice(&model, &plan, now(), &|| false));
+            .and_then(|plan| slice(&objects, &plan, now(), &|| false));
 
         match sliced {
             Ok(sliced) => Array::<JsValue>::of(&[

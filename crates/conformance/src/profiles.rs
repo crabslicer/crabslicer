@@ -180,6 +180,7 @@ const NOT_IN_PORT: [&str; 7] = [
 fn facts() -> PrintFacts {
     PrintFacts {
         name: "calibration cube".to_owned(),
+        count: 1,
         layer_count: 100,
         height: 20.1,
         first_layer_outline: vec![[88.25, 87.5], [131.5, 88.0], [132.0, 131.5], [88.0, 132.25]],

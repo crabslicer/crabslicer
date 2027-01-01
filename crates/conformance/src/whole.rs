@@ -8,13 +8,13 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crabslicer_gcode::{CustomGcode, Gcode, make_gcode};
+use crabslicer_gcode::{CustomGcode, Gcode, Object, Solid, make_gcode};
 use crabslicer_mesh::TriangleMesh;
 use crabslicer_profiles::{Definition, Kind, LocalTime, Plan, Preset, Settings};
-use crabslicer_slicing::{find_surfaces, slice_regions};
-use crabslicer_toolpaths::{find_fill_areas, make_infill, make_walls};
+use crabslicer_slicing::slice_regions;
 
-use crate::cases::{Case, Stage};
+use crate::cases::{Case, Part, Stage};
+use crate::gcode::MadePart;
 use crate::infill::Print;
 use crate::profiles::{escaped, read_brands};
 use crate::{Failure, Layers, encode, gcode, read_model};
@@ -36,9 +36,10 @@ pub struct Task {
     pub name: String,
     pub settings: Settings,
     asks_for_places: bool,
+    has_several: bool,
 }
 
-/// Prints on every printer, each with another process and filament that go with it.
+/// Prints on every printer, each with another process and filament that go with it. Every third one has several objects.
 pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
     let brands = read_brands(folder)?;
     let mut tasks = Vec::new();
@@ -67,6 +68,7 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
                 name: format!("{} with {} and {}", printer.name, process.name, filament.name),
                 settings,
                 asks_for_places: number % 2 == 0,
+                has_several: number % 3 == 2,
             });
         }
     }
@@ -91,7 +93,7 @@ pub struct Made {
     pub plan: Plan,
     mesh: TriangleMesh,
     heights: Vec<f32>,
-    layers: usize,
+    parts: Vec<Part>,
     custom: CustomGcode,
     gcode: Gcode,
 }
@@ -116,21 +118,23 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let heights: Vec<f32> = plan.layer_middles((high - low).into()).collect();
     let never = || false;
     let layers = slice_regions(&mesh, &heights, &plan.regions, &never)?;
-    let surfaces = find_surfaces(&layers, &plan.surfaces, &never)?;
-    let walls = make_walls(&layers, &plan.walls, &never)?;
-    let areas = find_fill_areas(&layers, &surfaces, &walls, &plan.infill, &never)?;
-    let infill = make_infill(&areas, &plan.infill, &never)?;
+    let parts = if task.has_several { Part::several(layers.len()) } else { Part::whole(layers.len()) };
+    let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
+    let made: Vec<MadePart> =
+        parts.iter().map(|part| MadePart::new(&layers, part, &print)).collect::<Result<_, _>>()?;
+    let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
+    let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
 
     let time = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
-    let facts = plan.facts("model", time, &layers)?;
+    let facts = plan.facts("model", time, &solids)?;
     let custom = match plan.custom_gcode(&facts) {
         Ok(custom) => custom,
         Err(error) => return Ok(Err(error.to_string())),
     };
     let custom = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom };
-    let gcode = make_gcode(&layers, &walls, &infill, &plan.infill, &plan.gcode, &custom, &never)?;
+    let gcode = make_gcode(&objects, &plan.infill, &plan.gcode, &custom, &never)?;
 
-    Ok(Ok(Made { plan, mesh, heights, layers: layers.len(), custom, gcode }))
+    Ok(Ok(Made { plan, mesh, heights, parts, custom, gcode }))
 }
 
 fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) -> Result<Outcome, Failure> {
@@ -143,11 +147,12 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
         std::fs::write(job.with_extension("gcode"), made.text())?;
     }
 
-    let Made { plan, mesh, heights, layers, custom, gcode: actual } = made;
+    let Made { plan, mesh, heights, parts, custom, gcode: actual } = made;
 
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
-    let case =
-        Case { name: "whole", mesh, stage: Stage::Gcode(Box::new((print, plan.gcode))), params: plan.regions, heights };
+    let layers = heights.len();
+    let stage = Stage::Gcode(Box::new((print, plan.gcode, parts)));
+    let case = Case { name: "whole", mesh, stage, params: plan.regions, heights };
     let mut bytes = encode(&case);
     bytes.extend(settings_and_texts(&plan.settings, &custom, layers, task.asks_for_places).into_bytes());
     std::fs::write(job, bytes)?;

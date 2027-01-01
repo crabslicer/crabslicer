@@ -3,13 +3,53 @@
 //! G-code in the form in which the reference prints it, and its settings in the form in which it reads them.
 
 use crabslicer_gcode::{
-    Accelerations, Cooling, Filament, Flavor, Gcode, GcodeParams, LiftKind, Retraction, Skirt, Speeds, Temperatures,
+    Accelerations, Cooling, Filament, Flavor, Gcode, GcodeParams, LiftKind, Object, Retraction, Skirt, Solid, Speeds,
+    Temperatures,
 };
 use crabslicer_geometry::{Point, Region};
-use crabslicer_toolpaths::{InfillParams, Length, LineWidths, OverhangReversal, Pattern, WallParams, WallSequence};
+use crabslicer_slicing::find_surfaces;
+use crabslicer_toolpaths::{
+    Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, WallParams, WallSequence,
+    find_fill_areas, make_infill, make_walls,
+};
 
-use crate::Layers;
+use crate::cases::Part;
 use crate::infill::{Print, infill_numbers};
+use crate::{Failure, Layers};
+
+/// A part with its lines.
+pub struct MadePart<'a> {
+    solid: Solid<'a>,
+    walls: Vec<LayerWalls>,
+    infill: Vec<Vec<Infill>>,
+}
+
+impl<'a> MadePart<'a> {
+    pub fn new(layers: &'a [Vec<Region>], part: &'a Part, print: &Print) -> Result<Self, Failure> {
+        let solid = Solid { layers: &layers[part.layers.clone()], copies: &part.copies };
+        let never = || false;
+        let surfaces = find_surfaces(solid.layers, &print.surfaces, &never)?;
+        let walls = make_walls(solid.layers, &print.walls, &never)?;
+        let areas = find_fill_areas(solid.layers, &surfaces, &walls, &print.infill, &never)?;
+        let infill = make_infill(&areas, &print.infill, &never)?;
+
+        Ok(Self { solid, walls, infill })
+    }
+
+    pub fn object(&self) -> Object<'_> {
+        Object { solid: self.solid, walls: &self.walls, infill: &self.infill }
+    }
+}
+
+/// What reference/gcode_text.cpp reads of the parts: for each the first layer, the one after the last, and the copies.
+pub fn part_lines(parts: &[Part]) -> String {
+    let line = |part: &Part| {
+        let copies: String = part.copies.iter().map(|copy| format!(" {} {}", copy.x, copy.y)).collect();
+        format!("text\tobject\t{} {}{copies}\n", part.layers.start, part.layers.end)
+    };
+
+    parts.iter().map(line).collect()
+}
 
 /// Each line of a part, in place of the regions of other stages.
 fn lines(text: &str) -> Vec<(String, Region)> {

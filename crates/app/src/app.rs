@@ -546,7 +546,11 @@ impl App {
     }
 
     fn slice(&mut self, context: &egui::Context) {
-        let (Some(model), Ok(plan)) = (self.plate.joined(), &self.choices.plan) else { return };
+        let Ok(plan) = &self.choices.plan else { return };
+
+        if self.plate.is_empty() {
+            return;
+        }
 
         match settings::change(plan, &self.changes) {
             Ok(plan) => {
@@ -555,7 +559,7 @@ impl App {
                     wanted: self.wanted(),
                     filament: Filament { diameter: plan.printer().filament_diameter, density: plan.filament_density() },
                     since: Instant::now(),
-                    task: Task::start(context, model, &plan),
+                    task: Task::start(context, self.plate.objects(), &plan),
                 });
             }
             Err(error) => self.error = Some(format!("Could not slice: {error}")),

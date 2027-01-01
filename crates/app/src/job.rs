@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use crabslicer_gcode::make_gcode;
-use crabslicer_geometry::{Point, Scale};
+use crabslicer_gcode::{Solid, make_gcode};
+use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
 use crabslicer_simulation::simulate;
 use crabslicer_slicing::{find_surfaces, slice_regions};
-use crabslicer_toolpaths::{FillKind, WallKind, find_fill_areas, make_infill, make_walls};
+use crabslicer_toolpaths::{FillKind, Infill, LayerWalls, WallKind, find_fill_areas, make_infill, make_walls};
 use crabslicer_view::glam::Vec3;
 use crabslicer_view::{LineKind, Lines};
 
@@ -61,15 +61,6 @@ impl Model {
 
         Self { name: self.name.clone(), mesh: mesh.into(), size }
     }
-
-    /// Moved over the bed, in millimetres.
-    #[cfg(test)]
-    pub fn moved(&self, [x, y]: [f32; 2]) -> Self {
-        let vertices = self.mesh.vertices.iter().map(|vertex| [vertex[0] + x, vertex[1] + y, vertex[2]]).collect();
-        let mesh = TriangleMesh::new(vertices, self.mesh.triangles.clone());
-
-        Self { name: self.name.clone(), mesh: mesh.into(), size: self.size }
-    }
 }
 
 /// Puts a mesh on the middle of the bed. Gives its size.
@@ -102,79 +93,132 @@ pub struct Sliced {
     pub playback: Playback,
 }
 
-/// Everything the printer needs to print the model where it is on the bed, and the lines to show. `time` is now.
+/// A model that is sliced once, and printed in one or more places.
+#[derive(Clone)]
+pub struct Object {
+    pub model: Model,
+    /// The middle of each copy, in millimetres from the middle of the bed.
+    pub places: Vec<[f32; 2]>,
+}
+
+impl Object {
+    /// In the middle of the bed.
+    pub fn alone(model: Model) -> Self {
+        Self { model, places: vec![[0.0; 2]] }
+    }
+}
+
+/// An object with its lines.
+struct Made {
+    layers: Vec<Vec<Region>>,
+    walls: Vec<LayerWalls>,
+    infill: Vec<Vec<Infill>>,
+    /// As the engine counts.
+    copies: Vec<Point>,
+}
+
+impl Made {
+    fn new(object: &Object, plan: &Plan, is_cancelled: &(dyn Fn() -> bool + Sync)) -> Result<Self, String> {
+        let Object { model, places } = object;
+        let height = f64::from(model.size[2]);
+
+        if height / plan.infill.layer_height > MAX_LAYERS {
+            return Err(format!("that would be more than {MAX_LAYERS} layers, which is the most that is sliced here"));
+        }
+
+        let heights: Vec<f32> = plan.layer_middles(height).collect();
+        let layers = slice_regions(&model.mesh, &heights, &plan.regions_of(Transform::IDENTITY), is_cancelled);
+        let layers = layers.map_err(words)?;
+        let surfaces = find_surfaces(&layers, &plan.surfaces, is_cancelled).map_err(words)?;
+        let walls = make_walls(&layers, &plan.walls, is_cancelled).map_err(words)?;
+
+        if walls.iter().all(|layer| layer.islands.iter().all(Vec::is_empty)) {
+            return Err(format!("all of {} is thinner than a line", model.name));
+        }
+
+        let areas = find_fill_areas(&layers, &surfaces, &walls, &plan.infill, is_cancelled).map_err(words)?;
+        let infill = make_infill(&areas, &plan.infill, is_cancelled).map_err(words)?;
+        let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
+        let copies = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
+
+        Ok(Self { layers, walls, infill, copies })
+    }
+
+    fn solid(&self) -> Solid<'_> {
+        Solid { layers: &self.layers, copies: &self.copies }
+    }
+
+    /// The lines of a layer, if the object is that high, for each copy.
+    fn add_lines(&self, layer: usize, lines: &mut Lines, [top, height]: [f32; 2], scale: Scale) {
+        let (Some(walls), Some(infill)) = (self.walls.get(layer), self.infill.get(layer)) else { return };
+
+        for &copy in &self.copies {
+            for path in walls.islands.iter().flatten().flat_map(|wall| &wall.paths) {
+                let kind = match path.kind {
+                    WallKind::Outer => LineKind::OuterWall,
+                    WallKind::Inner => LineKind::InnerWall,
+                    WallKind::Overhang => LineKind::Overhang,
+                };
+                lines.add_path(places(&path.points, copy, scale), top, path.flow.width(), height, kind);
+            }
+
+            for infill in infill {
+                let kind = match infill.kind {
+                    FillKind::Sparse => LineKind::Sparse,
+                    FillKind::Solid => LineKind::Solid,
+                    FillKind::Top => LineKind::Top,
+                    FillKind::Bottom => LineKind::Bottom,
+                    FillKind::Bridge | FillKind::InternalBridge => LineKind::Bridge,
+                };
+
+                for path in &infill.paths {
+                    lines.add_path(places(path, copy, scale), top, infill.flow.width(), height, kind);
+                }
+            }
+        }
+    }
+}
+
+fn words(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Everything the printer needs to print the objects where they are on the bed, and the lines to show. `time` is now.
 pub fn slice(
-    model: &Model,
+    objects: &[Object],
     plan: &Plan,
     time: LocalTime,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Sliced, String> {
-    let words = |error: &dyn std::fmt::Display| error.to_string();
-    let height = f64::from(model.size[2]);
+    let name = objects.first().map_or("", |object| &object.model.name);
+    let made: Vec<Made> =
+        objects.iter().map(|object| Made::new(object, plan, is_cancelled)).collect::<Result<_, _>>()?;
+    let solids: Vec<Solid> = made.iter().map(Made::solid).collect();
 
-    if height / plan.infill.layer_height > MAX_LAYERS {
-        return Err(format!("that would be more than {MAX_LAYERS} layers, which is the most that is sliced here"));
-    }
-
-    let heights: Vec<f32> = plan.layer_middles(height).collect();
-    let layers = slice_regions(&model.mesh, &heights, &plan.regions_of(Transform::IDENTITY), is_cancelled);
-    let layers = layers.map_err(|error| words(&error))?;
-    let surfaces = find_surfaces(&layers, &plan.surfaces, is_cancelled).map_err(|error| words(&error))?;
-    let walls = make_walls(&layers, &plan.walls, is_cancelled).map_err(|error| words(&error))?;
-
-    if walls.iter().all(|layer| layer.islands.iter().all(Vec::is_empty)) {
-        return Err("all of the model is thinner than a line".into());
-    }
-
-    let areas =
-        find_fill_areas(&layers, &surfaces, &walls, &plan.infill, is_cancelled).map_err(|error| words(&error))?;
-    let infill = make_infill(&areas, &plan.infill, is_cancelled).map_err(|error| words(&error))?;
-
-    let facts = plan.facts(&model.name, time, &layers).map_err(in_words)?;
-    plan.check_place(&facts, &layers).map_err(in_words)?;
-    let custom = plan.custom_gcode(&facts).map_err(|error| words(&error))?;
-    let gcode = make_gcode(&layers, &walls, &infill, &plan.infill, &plan.gcode, &custom, is_cancelled)
-        .map_err(|error| words(&error))?;
+    let facts = plan.facts(name, time, &solids).map_err(in_words)?;
+    plan.check_place(&facts, &solids).map_err(in_words)?;
+    let custom = plan.custom_gcode(&facts).map_err(words)?;
+    let printed: Vec<_> = made
+        .iter()
+        .map(|made| crabslicer_gcode::Object { solid: made.solid(), walls: &made.walls, infill: &made.infill })
+        .collect();
+    let gcode = make_gcode(&printed, &plan.infill, &plan.gcode, &custom, is_cancelled).map_err(words)?;
     let header = format!("; generated by CrabSlicer {}\n", env!("CARGO_PKG_VERSION"));
     let names = ["printer_settings_id", "print_settings_id", "filament_settings_id"];
     let profiles = format!("; for {}\n", names.map(|key| plan.settings.text(key)).join(", "));
     let gcode = [&header, &profiles, &gcode.start[..], &gcode.layers.concat(), &gcode.end].concat();
 
-    let layer_tops: Vec<f32> = (0..layers.len()).map(|layer| plan.infill.top_of(layer) as f32).collect();
+    let layer_tops: Vec<f32> = (0..facts.layer_count).map(|layer| plan.infill.top_of(layer) as f32).collect();
     let mut lines = Lines::default();
     let mut bottom = 0.0;
 
-    for ((walls, infill), &top) in walls.iter().zip(&infill).zip(&layer_tops) {
-        let height = top - bottom;
-        bottom = top;
-
-        for path in walls.islands.iter().flatten().flat_map(|wall| &wall.paths) {
-            let kind = match path.kind {
-                WallKind::Outer => LineKind::OuterWall,
-                WallKind::Inner => LineKind::InnerWall,
-                WallKind::Overhang => LineKind::Overhang,
-            };
-            lines.add_path(places(&path.points, plan.infill.scale), top, path.flow.width(), height, kind);
-        }
-
-        for infill in infill {
-            let kind = match infill.kind {
-                FillKind::Sparse => LineKind::Sparse,
-                FillKind::Solid => LineKind::Solid,
-                FillKind::Top => LineKind::Top,
-                FillKind::Bottom => LineKind::Bottom,
-                FillKind::Bridge | FillKind::InternalBridge => LineKind::Bridge,
-            };
-
-            for path in &infill.paths {
-                lines.add_path(places(path, plan.infill.scale), top, infill.flow.width(), height, kind);
-            }
-        }
-
+    for (layer, &top) in layer_tops.iter().enumerate() {
+        made.iter().for_each(|made| made.add_lines(layer, &mut lines, [top, top - bottom], plan.infill.scale));
         lines.end_layer();
+        bottom = top;
     }
 
-    let simulation = simulate(&gcode, &plan.printer(), is_cancelled).map_err(|error| words(&error))?;
+    let simulation = simulate(&gcode, &plan.printer(), is_cancelled).map_err(words)?;
     let playback = Playback::new(&simulation, layer_tops.len(), middle_of_bed(plan));
 
     Ok(Sliced { lines, layer_tops, gcode, playback })
@@ -186,8 +230,9 @@ pub fn middle_of_bed(plan: &Plan) -> [f32; 2] {
     [0, 1].map(|axis| (high[axis] + low[axis]) as f32 / 2.0)
 }
 
-fn places(points: &[Point], scale: Scale) -> impl Iterator<Item = [f32; 2]> {
-    points.iter().map(move |point| [point.x, point.y].map(|value| (value as f64 * scale.mm_per_unit()) as f32))
+fn places(points: &[Point], copy: Point, scale: Scale) -> impl Iterator<Item = [f32; 2]> {
+    let places = points.iter().map(move |point| [point.x + copy.x, point.y + copy.y]);
+    places.map(move |place| place.map(|value| (value as f64 * scale.mm_per_unit()) as f32))
 }
 
 #[cfg(test)]
@@ -211,6 +256,10 @@ mod tests {
         Profiles::generic().choose(&Choice::default()).unwrap().plan.unwrap()
     }
 
+    fn slice_alone(model: &Model, plan: &Plan) -> Result<Sliced, String> {
+        slice(&[Object::alone(model.clone())], plan, TIME, &|| false)
+    }
+
     #[test]
     fn a_model_stands_on_the_middle_of_the_bed() {
         let cube = cube().scaled(2.0);
@@ -225,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_cube_becomes_lines_and_gcode() {
-        let sliced = slice(&cube(), &generic(), TIME, &|| false).unwrap();
+        let sliced = slice_alone(&cube(), &generic()).unwrap();
 
         assert_eq!((sliced.lines.layer_count(), sliced.layer_tops.len()), (100, 100));
         assert_eq!(sliced.gcode.lines().filter(|line| *line == ";LAYER_CHANGE").count(), 100);
@@ -261,7 +310,7 @@ mod tests {
     #[test]
     fn a_cube_can_be_printed_with_a_profile() {
         // 0.25 mm for the first layer, and 0.2 mm for the others.
-        let sliced = slice(&cube(), &example().plan.unwrap(), TIME, &|| false).unwrap();
+        let sliced = slice_alone(&cube(), &example().plan.unwrap()).unwrap();
         let lines: Vec<&str> = sliced.gcode.lines().collect();
         let position = |text: &str| lines.iter().position(|line| line.starts_with(text)).unwrap();
         let places = |axis: char| {
@@ -288,9 +337,9 @@ mod tests {
         let (cube, plan) = (cube(), generic());
         let changed = |key: &'static str, text: &str| {
             let plan = change(&plan, &Changes::from([(key, text.to_owned())])).unwrap();
-            slice(&cube, &plan, TIME, &|| false).unwrap()
+            slice_alone(&cube, &plan).unwrap()
         };
-        let usual = slice(&cube, &plan, TIME, &|| false).unwrap();
+        let usual = slice_alone(&cube, &plan).unwrap();
 
         assert_eq!(changed("layer_height", "0.1").lines.layer_count(), 199);
         assert!(changed("sparse_infill_density", "40%").lines.len() > usual.lines.len());
@@ -321,7 +370,7 @@ mod tests {
     #[test]
     fn makes_no_gcode_that_cannot_be_printed() {
         let plan = example().plan.unwrap();
-        let of_size = |scale: f32| slice(&cube().scaled(scale), &plan, TIME, &|| false).map(|_| ());
+        let of_size = |scale: f32| slice_alone(&cube().scaled(scale), &plan).map(|_| ());
 
         assert!(Model::read("a.stl", b"hello").is_err());
         assert!(Model::read("a.obj", b"v 0 0 0").is_err());
@@ -329,13 +378,13 @@ mod tests {
         // The printer reaches 180 mm, and has a bed of 220 by 200.
         assert!(of_size(9.5).unwrap_err().contains("high"));
         let flat = Model::read("flat.obj", FLAT.as_bytes()).unwrap();
-        assert!(slice(&flat, &plan, TIME, &|| false).map(|_| ()).unwrap_err().contains("fit"));
+        assert!(slice_alone(&flat, &plan).map(|_| ()).unwrap_err().contains("fit"));
     }
 
     #[test]
     fn a_model_is_printed_where_it_was_moved_to() {
         let plan = example().plan.unwrap();
-        let printed = |at| slice(&cube().moved(at), &plan, TIME, &|| false);
+        let printed = |at| slice(&[Object { model: cube(), places: vec![at] }], &plan, TIME, &|| false);
         let middle = |sliced: &Sliced| {
             let lines = sliced.gcode.lines().skip_while(|line| *line != ";LAYER_CHANGE");
             let words =
@@ -351,47 +400,73 @@ mod tests {
         assert!(printed([105.0, 0.0]).map(|_| ()).unwrap_err().contains("fit"));
     }
 
-    /// Millimetres of filament for each cube of 20 mm, and how far apart the print reaches in x.
-    fn printed(at: &[f32]) -> (f64, f64) {
+    /// Cubes of 20 mm with these heights, and where they are.
+    fn plate(cubes: &[(f32, f32)]) -> Vec<Object> {
         let mut plate = Plate::default();
 
-        for &x in at {
-            let id = plate.add(cube(), [220.0, 200.0]);
-            plate.place(id, Placement { at: [x, 0.0], ..Placement::default() });
+        plate.add(cube(), [220.0, 200.0]);
+        plate.copy_selected(cubes.len() - 1, [220.0, 200.0]);
+
+        for (index, &(height, x)) in cubes.iter().enumerate() {
+            let placement = Placement { at: [x, 0.0], scale: height * 5.0, ..Placement::default() };
+            plate.place(plate.items()[index].id, placement);
         }
 
-        let sliced = slice(&plate.joined().unwrap(), &generic(), TIME, &|| false).unwrap();
-        // After the first layer, which has the skirt.
-        let layers = sliced.gcode.split(";LAYER_CHANGE").skip(2);
-        let words = layers.flat_map(str::lines).filter(|line| line.starts_with("G1 X")).map(|line| {
-            let word = |axis: char| line.split(' ').find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok());
-            (word('X').unwrap(), word('E').unwrap_or(0.0))
-        });
-        let (places, filament): (Vec<f64>, Vec<f64>) = words.unzip();
-        let (low, high) = (places.iter().copied().fold(f64::MAX, f64::min), places.iter().copied().fold(0.0, f64::max));
+        plate.objects()
+    }
 
-        (filament.iter().sum(), high - low)
+    /// For each layer, where it prints: the middles of the cubes, one after the other. Without the skirt.
+    fn visits(sliced: &Sliced, middles: &[f32]) -> Vec<Vec<f32>> {
+        let steps = sliced.playback.steps();
+        let nearest = |x: f32| *middles.iter().min_by(|a, b| (*a - x).abs().total_cmp(&(*b - x).abs())).unwrap();
+
+        (0..sliced.layer_tops.len())
+            .map(|layer| {
+                let printed = steps[sliced.playback.layer(layer)].iter();
+                let printed = printed.filter(|step| step.name().contains("wall") || step.name().contains("infill"));
+                let mut visits: Vec<f32> = printed.map(|step| nearest(step.to[0])).collect();
+                visits.dedup();
+                visits
+            })
+            .collect()
     }
 
     #[test]
-    fn several_models_are_printed_as_one_each() {
-        let (one, width) = printed(&[0.0]);
-        let (three, all) = printed(&[-50.0, 0.0, 50.0]);
+    fn each_model_is_finished_before_the_next_in_a_layer() {
+        let objects = plate(&[(20.0, -50.0), (20.0, 0.0), (10.0, 50.0)]);
+        // The first two are one object, which is sliced once.
+        assert_eq!(objects.iter().map(|object| object.places.len()).collect::<Vec<_>>(), [2, 1]);
 
-        assert!((three / one - 3.0).abs() < 0.01, "{three} of {one}");
-        assert!((all - width - 100.0).abs() < 0.01);
+        let sliced = slice(&objects, &generic(), TIME, &|| false).unwrap();
+        let visits = visits(&sliced, &[-50.0, 0.0, 50.0]);
+        assert_eq!(visits.len(), 100);
+
+        for (layer, mut visits) in visits.into_iter().enumerate() {
+            visits.sort_by(f32::total_cmp);
+            // The low one is done halfway.
+            assert_eq!(visits, if layer < 50 { &[-50.0, 0.0, 50.0][..] } else { &[-50.0, 0.0] }, "{layer}");
+        }
     }
 
     #[test]
-    fn models_in_the_same_place_are_printed_once() {
-        let (one, width) = printed(&[0.0]);
-        let (same, _) = printed(&[0.0, 0.0]);
-        assert!((same / one - 1.0).abs() < 0.01, "{same} of {one}");
+    fn a_model_is_the_same_whatever_else_is_on_the_bed() {
+        let filament = |cubes: &[(f32, f32)]| {
+            let sliced = slice(&plate(cubes), &generic(), TIME, &|| false).unwrap();
+            // After the first layer, which has the skirt.
+            let layers = sliced.gcode.split(";LAYER_CHANGE").skip(2).flat_map(str::lines);
+            let moves = layers.filter(|line| line.starts_with("G1 X"));
+            let fed =
+                moves.filter_map(|line| line.split(' ').find_map(|word| word.strip_prefix('E')?.parse::<f64>().ok()));
+            (fed.sum::<f64>(), sliced.lines.len())
+        };
+        let (one, lines) = filament(&[(20.0, 0.0)]);
 
-        // Half over each other, they are one block.
-        let (half, all) = printed(&[-5.0, 5.0]);
-        assert!((1.3..1.5).contains(&(half / one)), "{half} of {one}");
-        assert!((all - width - 10.0).abs() < 0.01);
+        for cubes in [[(20.0, -50.0), (20.0, 50.0)], [(20.0, -5.0), (20.0, 5.0)]] {
+            // Also when they overlap: then both are printed.
+            let (both, all) = filament(&cubes);
+            assert!((both / one - 2.0).abs() < 0.01, "{both} of {one}");
+            assert_eq!(all, 2 * lines);
+        }
     }
 
     /// As wide as the bed, with no room for the skirt.
@@ -399,6 +474,6 @@ mod tests {
 
     #[test]
     fn can_be_stopped() {
-        assert!(slice(&cube(), &generic(), TIME, &|| true).is_err());
+        assert!(slice(&[Object::alone(cube())], &generic(), TIME, &|| true).is_err());
     }
 }

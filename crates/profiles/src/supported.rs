@@ -94,6 +94,7 @@ const RULES: &[Rule] = &[
     rule("zaa_enabled", &["0"], "0", "Layers are flat, also at the top"),
     rule("spiral_mode", &["0"], "0", "A vase is printed layer by layer, with a seam"),
     rule("print_sequence", &["by layer"], "by layer", ""),
+    rule("print_order", &["default"], "default", ""),
     rule("ironing_type", &["no ironing"], "no ironing", PARTS),
     rule("fuzzy_skin", &["none", "disabled_fuzzy"], "none", PARTS),
     rule("interlocking_beam", &["0"], "0", PARTS),

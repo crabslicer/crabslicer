@@ -6,7 +6,7 @@
 
 use crabslicer_gcode::{
     Accelerations, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits,
-    OtherFlowRatios, Retraction, Skirt, Speeds, Temperatures, first_layer_outline,
+    OtherFlowRatios, Retraction, Skirt, Solid, Speeds, Temperatures, first_layer_outline,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
@@ -36,7 +36,7 @@ pub struct Plan {
     pub surfaces: SurfaceParams,
     pub walls: WallParams,
     pub infill: InfillParams,
-    /// With the model's origin in the middle of the bed.
+    /// With the origin of the models in the middle of the bed.
     pub gcode: GcodeParams,
 }
 
@@ -110,31 +110,36 @@ impl Plan {
         RegionParams { slice: SliceParams { transform, ..self.regions.slice }, ..self.regions }
     }
 
-    /// What the profile's G-code may ask about a print. `layers` are the solid regions of the model, called `name`.
-    pub fn facts(&self, name: &str, time: LocalTime, layers: &[Vec<Region>]) -> Result<PrintFacts, ProfileError> {
-        let outline = first_layer_outline(layers, &self.infill, &self.gcode)
+    /// What the profile's G-code may ask about a print. `name` is that of the first model.
+    pub fn facts(&self, name: &str, time: LocalTime, solids: &[Solid]) -> Result<PrintFacts, ProfileError> {
+        let outline = first_layer_outline(solids, &self.infill, &self.gcode)
             .map_err(|error| ProfileError::new("skirt_loops", error.to_string()))?;
         let mm = self.infill.scale.mm_per_unit();
         let on_bed = |point: Point| [point.x as f64 * mm, point.y as f64 * mm];
-        let first = layers.first().map_or(&[][..], |layer| &layer[..]);
-        let Bounds { min, max } =
-            Bounds::of(first.iter().flat_map(|region| region.outline.points.iter().copied())).unwrap_or_default();
+        let first = solids.iter().flat_map(|solid| solid.corners(1, Point::default()));
+        let Bounds { min, max } = Bounds::of(first).unwrap_or_default();
         let ([left, front], [right, back]) = (on_bed(min), on_bed(max));
         let position = on_bed(self.gcode.position);
+        let layer_count = solids.iter().map(|solid| solid.layers.len()).max().unwrap_or(0);
+        let area = |solid: &Solid| {
+            let first = solid.layers.first().into_iter().flatten();
+            first.map(Region::area).sum::<f64>() * solid.copies.len() as f64
+        };
 
         Ok(PrintFacts {
             name: name.to_owned(),
-            layer_count: layers.len(),
-            height: layers.len().checked_sub(1).map_or(0.0, |last| self.infill.top_of(last)),
+            count: solids.iter().map(|solid| solid.copies.len()).sum(),
+            layer_count,
+            height: layer_count.checked_sub(1).map_or(0.0, |last| self.infill.top_of(last)),
             first_layer_outline: outline.into_iter().map(on_bed).collect(),
             center: [(left + right) / 2.0 + position[0], (front + back) / 2.0 + position[1]],
-            first_layer_area: first.iter().map(Region::area).sum::<f64>() * mm * mm,
+            first_layer_area: solids.iter().map(area).sum::<f64>() * mm * mm,
             time,
         })
     }
 
     /// Whether all of the print, with its skirt, is where the printer can print.
-    pub fn check_place(&self, facts: &PrintFacts, layers: &[Vec<Region>]) -> Result<(), ProfileError> {
+    pub fn check_place(&self, facts: &PrintFacts, solids: &[Solid]) -> Result<(), ProfileError> {
         let scale = Scale::default();
         let area = |key: &str| {
             let points = self.settings.points(key).into_iter();
@@ -148,9 +153,7 @@ impl Plan {
             return Err(ProfileError::new("printable_height", problem));
         }
 
-        let position = self.gcode.position;
-        let of_layers = layers.iter().flatten().flat_map(|region| &region.outline.points);
-        let of_layers = of_layers.map(|point| Point::new(point.x + position.x, point.y + position.y));
+        let of_layers = solids.iter().flat_map(|solid| solid.corners(usize::MAX, self.gcode.position));
         let of_skirt = facts.first_layer_outline.iter();
         let of_skirt = of_skirt.map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64));
 

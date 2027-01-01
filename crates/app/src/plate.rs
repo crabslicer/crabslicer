@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use crabslicer_mesh::TriangleMesh;
 use crabslicer_view::glam::{Vec2, Vec3};
 
-use crate::job::Model;
+use crate::job::{Model, Object};
 use crate::place::{self, Placement};
 
 /// Between models, and around them on the bed, in millimetres.
@@ -371,20 +371,22 @@ impl Plate {
         self.items.iter().map(|item| (item.file, item.placement)).collect()
     }
 
-    /// All as one, where they are on the bed. It has the first one's name, as in OrcaSlicer.
-    pub fn joined(&self) -> Option<Model> {
-        let (_, size) = self.bounds()?;
-        let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+    /// What is to be printed. Copies with the same size and rotation are one object.
+    pub fn objects(&self) -> Vec<Object> {
+        let mut objects: Vec<(&Item, Object)> = Vec::new();
 
         for item in &self.items {
-            let first = vertices.len() as u32;
-            let [x, y] = item.placement.at;
-            vertices.extend(item.model.mesh.vertices.iter().map(|vertex| [vertex[0] + x, vertex[1] + y, vertex[2]]));
-            triangles.extend(item.model.mesh.triangles.iter().map(|corners| corners.map(|corner| corner + first)));
+            let at = item.placement.at;
+            let is_same =
+                |other: &Item| other.file == item.file && Placement { at, ..other.placement } == item.placement;
+
+            match objects.iter_mut().find(|(other, _)| is_same(other)) {
+                Some((_, object)) => object.places.push(at),
+                None => objects.push((item, Object { model: item.model.clone(), places: vec![at] })),
+            }
         }
 
-        let mesh = TriangleMesh::new(vertices, triangles).into();
-        Some(Model { name: self.items[0].model.name.clone(), mesh, size: size.into() })
+        objects.into_iter().map(|(_, object)| object).collect()
     }
 }
 
@@ -556,7 +558,8 @@ mod tests {
         assert_eq!(plate.selected().count(), 5);
         assert!(!plate.is_selected(id) && is_fine(&plate));
         assert!(plate.items().iter().all(|item| item.model.size == [20.0, 60.0, 40.0]));
-        // They are drawn from the same triangles.
+        // They are drawn from the same triangles, and sliced once.
+        assert_eq!(plate.objects().iter().map(|object| object.places.len()).collect::<Vec<_>>(), [6]);
         assert!(plate.items().iter().all(|item| item.shape == plate.items()[0].shape));
     }
 

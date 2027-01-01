@@ -2,7 +2,10 @@
 
 //! What each model is tried with: ordinary layers, planes exactly on its flat faces, turned, and broken.
 
+use std::ops::Range;
+
 use crabslicer_gcode::GcodeParams;
+use crabslicer_geometry::Point;
 use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::{RegionParams, SliceParams, SlicingMode, SurfaceParams};
 use crabslicer_toolpaths::{
@@ -20,6 +23,31 @@ pub struct Case {
     pub heights: Vec<f32>,
 }
 
+/// Some of the model's layers, as an object of its own, and where its copies are.
+#[derive(Clone)]
+pub struct Part {
+    pub layers: Range<usize>,
+    pub copies: Vec<Point>,
+}
+
+impl Part {
+    /// All of a model, where it is.
+    pub fn whole(layers: usize) -> Vec<Self> {
+        vec![Self { layers: 0..layers, copies: vec![Point::default()] }]
+    }
+
+    /// Objects of several heights with copies all around, two of which are as far from the corner of the bed.
+    pub fn several(layers: usize) -> Vec<Self> {
+        let copies = |places: &[(i64, i64)]| places.iter().map(|&(x, y)| Point::new(x * 1_000, y * 1_000)).collect();
+
+        vec![
+            Self { layers: 0..layers, copies: copies(&[(0, 0), (70_123, -40_000), (-40_000, 70_123)]) },
+            Self { layers: layers / 3..layers, copies: copies(&[(-65_500, -60_001)]) },
+            Self { layers: 0..layers.div_ceil(2), copies: copies(&[(60_000, 60_000), (-130_000, 5_000)]) },
+        ]
+    }
+}
+
 #[derive(Clone)]
 pub enum Stage {
     Contours,
@@ -29,7 +57,7 @@ pub enum Stage {
     Areas(Box<Print>),
     /// Areas, and the lines in them.
     Fills(Box<Print>),
-    Gcode(Box<(Print, GcodeParams)>),
+    Gcode(Box<(Print, GcodeParams, Vec<Part>)>),
 }
 
 pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
@@ -160,8 +188,14 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
 
     for (index, (name, print, gcode)) in printed().into_iter().enumerate() {
         let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
-        let gcode = Stage::Gcode(Box::new((print, gcode)));
-        cases.push(Case { name, mesh: mesh.clone(), stage: gcode, params, heights: heights.clone() });
+
+        for (name, parts) in [
+            (name, Part::whole(heights.len())),
+            (format!("{name}, several objects").leak(), Part::several(heights.len())),
+        ] {
+            let gcode = Stage::Gcode(Box::new((print, gcode, parts)));
+            cases.push(Case { name, mesh: mesh.clone(), stage: gcode, params, heights: heights.clone() });
+        }
     }
 
     cases
