@@ -138,7 +138,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Multi-material ([#11](https://github.com/crabslicer/crabslicer/issues/11))
 - [ ] MCP server ([#13](https://github.com/crabslicer/crabslicer/issues/13)) and slicing service ([#14](https://github.com/crabslicer/crabslicer/issues/14)), [as planned here](docs/service.md), on one crate for the whole job ([#12](https://github.com/crabslicer/crabslicer/issues/12))
 - [x] [Downloads of the desktop app](https://crabslicer.org/desktop/) for macOS, Windows and Linux
-- [ ] Downloads that are signed, and tried by people on Windows and Linux
+- [ ] Downloads that are signed, and tried by people on Windows and Linux ([#27](https://github.com/crabslicer/crabslicer/issues/27))
 - [ ] Crates on crates.io ([#20](https://github.com/crabslicer/crabslicer/issues/20))
 
 Resin printing, CAD tools and Bambu Lab's closed networking plugin are not planned for now.
