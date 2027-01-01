@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 
-/// What a line is for, which gives it its colour.
+/// What a line is for, which gives it its color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
     OuterWall,
@@ -37,7 +37,7 @@ pub(crate) struct Line {
     /// x and y of the start, then of the end.
     ends: [f32; 4],
     top: f32,
-    /// From the lowest bit up: 12 bits of width and 12 of height, both in micrometres, and 8 for the colour.
+    /// From the lowest bit up: 12 bits of width and 12 of height, both in micrometres, and 8 for the color.
     shape: u32,
 }
 

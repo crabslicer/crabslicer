@@ -5,7 +5,7 @@ struct Scene {
     eye: vec4<f32>,
     /// Where the light comes from.
     light: vec4<f32>,
-    /// x: below this height the model is not drawn. y: how opaque the model is.
+    /// x: below this height the model is not drawn. y: how opaque the model is. zw: where it stands.
     model: vec4<f32>,
     colors: array<vec4<f32>, 16>,
 }
@@ -60,7 +60,8 @@ struct Model {
 
 @vertex
 fn model_vertex(@location(0) position: vec3<f32>) -> Model {
-    return Model(scene.to_clip * vec4<f32>(position, 1.0), position);
+    let place = position + vec3<f32>(scene.model.zw, 0.0);
+    return Model(scene.to_clip * vec4<f32>(place, 1.0), place);
 }
 
 @fragment

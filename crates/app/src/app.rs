@@ -7,8 +7,8 @@ use crabslicer_profiles::{Brand, Settings};
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Picture, Shown, View};
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, DragValue, FontId, Key, Layout, PointerButton, Rect, RichText, ScrollArea,
-    Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui, UiBuilder, pos2, vec2,
+    self, Align, Align2, Color32, ComboBox, CursorIcon, DragValue, FontId, Key, Layout, PointerButton, Rect, RichText,
+    ScrollArea, Sense, Slider, TextEdit, TextStyle, TextureId, Theme, Ui, UiBuilder, pos2, vec2,
 };
 use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
@@ -16,6 +16,7 @@ use web_time::Instant;
 use crate::choice::{Choice, Choices, Profiles};
 use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
+use crate::place::{self, Placement};
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
@@ -112,13 +113,34 @@ enum Mode {
     Preview,
 }
 
+/// What a pointer on the model does.
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Move,
+    Rotate,
+    LayFlat,
+}
+
+/// In millimetres, as the printer counts.
+struct Bed {
+    middle: [f32; 2],
+    size: [f32; 2],
+}
+
+/// The model follows the pointer.
+struct Grabbed {
+    /// How high above the bed it was taken.
+    height: f32,
+    /// From there to the model's middle.
+    to_middle: Flat,
+}
+
 /// All that G-code depends on.
 #[derive(Clone, PartialEq)]
 struct Wanted {
     /// Counts up with every file opened.
     file: usize,
-    /// In percent.
-    scale: f32,
+    placement: Placement,
     choice: Choice,
     changes: Changes,
 }
@@ -145,7 +167,7 @@ pub struct App {
     texture: Option<TextureId>,
     camera: Camera,
     arrived: (Sender<Arrived>, Receiver<Arrived>),
-    /// As in the file, and as large as it is wanted.
+    /// As in the file, and as large and turned as it is wanted. Both are on the middle of the bed.
     model: Option<(Model, Model)>,
     wanted: Wanted,
     profiles: Profiles,
@@ -161,6 +183,9 @@ pub struct App {
     finished: Option<Finished>,
     error: Option<String>,
     mode: Mode,
+    bed: Bed,
+    tool: Option<Tool>,
+    grabbed: Option<Grabbed>,
     tab: Tab,
     search: String,
     layer: usize,
@@ -200,7 +225,7 @@ impl App {
             camera: Camera::home(Place::ZERO, 90.0),
             arrived,
             model: None,
-            wanted: Wanted { file: 0, scale: 100.0, choice, changes: Changes::new() },
+            wanted: Wanted { file: 0, placement: Placement::default(), choice, changes: Changes::new() },
             profiles,
             brands: vec![(Profiles::GENERIC.into(), Profiles::GENERIC.into())],
             // Until the others are there, this is the only one.
@@ -212,6 +237,9 @@ impl App {
             finished: None,
             error: None,
             mode: Mode::Prepare,
+            bed: Bed { middle: [110.0; 2], size: [220.0; 2] },
+            tool: None,
+            grabbed: None,
             tab: Tab::Strength,
             search: String::new(),
             layer: 0,
@@ -232,7 +260,9 @@ impl App {
                 self.running = None;
                 self.view.set_model(&self.graphics.device, &model.mesh.vertices, &model.mesh.triangles);
                 self.wanted.file += 1;
-                self.wanted.scale = 100.0;
+                self.wanted.placement = Placement::default();
+                self.tool = None;
+                self.grabbed = None;
                 self.model = Some((model.clone(), model));
                 self.finished = None;
                 self.error = None;
@@ -243,26 +273,36 @@ impl App {
         }
     }
 
-    fn rescale(&mut self) {
-        if let Some((original, model)) = &mut self.model {
-            let before = model.size[2];
-            *model = original.scaled(self.wanted.scale / 100.0);
+    fn place(&mut self, placement: Placement) {
+        let before = std::mem::replace(&mut self.wanted.placement, placement);
+        let Some((original, model)) = &mut self.model else { return };
 
-            // The model looks as large as before, and the bed smaller or larger.
-            if before > 0.0 {
-                self.camera.target *= model.size[2] / before;
-                self.camera.distance *= model.size[2] / before;
-            }
-
-            self.view.set_model(&self.graphics.device, &model.mesh.vertices, &model.mesh.triangles);
+        if (before.scale, before.turn) == (placement.scale, placement.turn) {
+            return;
         }
+
+        let height = model.size[2];
+        *model = original.placed(&placement);
+
+        if before.scale == placement.scale {
+            self.camera.target.z += (model.size[2] - height) / 2.0;
+        } else {
+            // The model looks as large as before, and the bed smaller or larger.
+            let change = placement.scale / before.scale;
+            let at = Flat::from(placement.at).extend(0.0);
+            self.camera.target = at + (self.camera.target - at) * change;
+            self.camera.distance *= change;
+        }
+
+        self.view.set_model(&self.graphics.device, &model.mesh.vertices, &model.mesh.triangles);
     }
 
     /// Puts all of the model in view.
     fn look_from(&mut self, turn: f32, tilt: f32) {
         let size = self.model.as_ref().map_or([120.0, 120.0, 0.0], |(_, model)| model.size);
         let radius = Place::from(size).length() / 2.0;
-        self.camera = Camera { turn, tilt, ..Camera::home(Place::new(0.0, 0.0, size[2] / 2.0), radius.max(5.0) * 1.2) };
+        let [x, y] = self.wanted.placement.at;
+        self.camera = Camera { turn, tilt, ..Camera::home(Place::new(x, y, size[2] / 2.0), radius.max(5.0) * 1.2) };
     }
 
     fn slice(&mut self, context: &egui::Context) {
@@ -275,7 +315,7 @@ impl App {
                     wanted: self.wanted.clone(),
                     speeds: speeds(&plan.gcode.speeds),
                     since: Instant::now(),
-                    task: Task::start(context, model.clone(), &plan),
+                    task: Task::start(context, model.moved(self.wanted.placement.at), &plan),
                 });
             }
             Err(error) => self.error = Some(format!("Could not slice: {error}")),
@@ -339,6 +379,8 @@ impl App {
                     Ok(plan) => {
                         let (low, high) = plan.settings.bed();
                         let size = [0, 1].map(|axis| (high[axis] - low[axis]) as f32);
+                        let middle = [0, 1].map(|axis| (high[axis] + low[axis]) as f32 / 2.0);
+                        self.bed = Bed { middle, size };
                         self.view.set_bed(&self.graphics.device, size);
                         self.error = None;
                     }
@@ -431,10 +473,36 @@ impl App {
     /// The 3D view, behind everything. The model is in the middle of `free`, where no panel is.
     fn show_view(&mut self, ui: &mut Ui, look: &Look, rect: Rect, free: Rect) {
         let response = ui.interact(rect, ui.scope_id().with("view"), Sense::click_and_drag());
+        let largest = self.graphics.device.limits().max_texture_dimension_2d as f32;
+        let size = (rect.size() * ui.pixels_per_point()).round();
+        let shift = (free.center() - rect.center()) / rect.size() * 2.0;
+        let shown = match (self.mode, &self.finished) {
+            (Mode::Preview, Some(finished)) => Shown::Lines {
+                layers: self.layer,
+                // Of a model that has been turned since, the rest does not go with the lines.
+                shadow_above: (self.shows_shadow
+                    && self.layer < finished.layer_tops.len()
+                    && finished.wanted.placement == self.wanted.placement)
+                    .then(|| self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last])),
+            },
+            _ => Shown::Model,
+        };
+        let mut picture = Picture {
+            size: [size.x.clamp(1.0, largest) as u32, size.y.clamp(1.0, largest) as u32],
+            camera: self.camera,
+            shift: Flat::new(shift.x, -shift.y),
+            palette: look.palette(self.line_colors()),
+            shown,
+            model_at: self.wanted.placement.at.into(),
+        };
+        let face = self.use_tool(ui, &response, rect, &picture);
+
         let moved = response.drag_delta();
         let moved = Flat::new(moved.x, moved.y);
 
-        if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
+        if self.grabbed.is_some() {
+            // The model moves, and not the camera.
+        } else if response.dragged_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
             self.camera.orbit(moved);
         } else if response.dragged() {
             self.camera.pan(moved, rect.height());
@@ -445,24 +513,8 @@ impl App {
             self.camera.zoom((scroll * 0.003).exp() * pinch);
         }
 
-        let largest = self.graphics.device.limits().max_texture_dimension_2d as f32;
-        let size = (rect.size() * ui.pixels_per_point()).round();
-        let shift = (free.center() - rect.center()) / rect.size() * 2.0;
-        let shown = match (self.mode, &self.finished) {
-            (Mode::Preview, Some(finished)) => Shown::Lines {
-                layers: self.layer,
-                shadow_above: (self.shows_shadow && self.layer < finished.layer_tops.len())
-                    .then(|| self.layer.checked_sub(1).map_or(0.0, |last| finished.layer_tops[last])),
-            },
-            _ => Shown::Model,
-        };
-        let picture = Picture {
-            size: [size.x.clamp(1.0, largest) as u32, size.y.clamp(1.0, largest) as u32],
-            camera: self.camera,
-            shift: Flat::new(shift.x, -shift.y),
-            palette: look.palette(self.line_colors()),
-            shown,
-        };
+        picture.camera = self.camera;
+        picture.model_at = self.wanted.placement.at.into();
         let before = self.view.texture().map(|texture| texture.size());
         self.view.draw(&self.graphics.device, &self.graphics.queue, &picture);
 
@@ -486,10 +538,105 @@ impl App {
             ui.painter().image(texture, rect, whole, Color32::WHITE);
         }
 
+        if let (Some(face), Some((_, model))) = (face, &self.model) {
+            let mut mesh = egui::Mesh::default();
+            let corners = face.triangles.iter().flat_map(|&triangle| place::corners(&model.mesh, triangle));
+
+            for corner in corners {
+                let found = picture.find(corner + picture.model_at.extend(0.0)).unwrap_or(Flat::ZERO);
+                mesh.indices.push(mesh.vertices.len() as u32);
+                mesh.colored_vertex(
+                    rect.center() + vec2(found.x, -found.y) * rect.size() / 2.0,
+                    look.accent.gamma_multiply(0.6),
+                );
+            }
+
+            ui.painter().add(mesh);
+        }
+
         if self.model.is_none() {
             let (text, font) = ("Open a model, or drop an STL or OBJ file here", FontId::proportional(17.0));
             ui.painter().text(free.center(), Align2::CENTER_CENTER, text, font, look.dim);
         }
+    }
+
+    /// Moves the model, or lays it flat. Gives the side under the pointer that it can be laid on.
+    fn use_tool(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture) -> Option<place::Face> {
+        let tool = self.tool.filter(|_| self.mode == Mode::Prepare);
+        let model = self.model.as_ref().map(|(_, model)| model.clone());
+        let (Some(tool @ (Tool::Move | Tool::LayFlat)), Some(model)) = (tool, model) else {
+            self.grabbed = None;
+            return None;
+        };
+        let at = Flat::from(self.wanted.placement.at);
+        let ray = |pointer: egui::Pos2| {
+            let place = (pointer - rect.center()) / rect.size() * 2.0;
+            picture.ray(Flat::new(place.x, -place.y))
+        };
+        let pick = |pointer| {
+            let (eye, direction) = ray(pointer);
+            let (triangle, found) = place::pick(&model.mesh, eye - at.extend(0.0), direction)?;
+            Some((triangle, found, direction))
+        };
+
+        if tool == Tool::LayFlat {
+            // Not while the camera turns.
+            let pointer = response.hover_pos().filter(|_| !response.dragged())?;
+            let (triangle, _, direction) = pick(pointer)?;
+            let face = place::face(&model.mesh, triangle, direction);
+            ui.set_cursor_icon(if face.is_some() { CursorIcon::PointingHand } else { CursorIcon::NotAllowed });
+
+            if response.clicked() {
+                match face {
+                    Some(face) => {
+                        self.error = None;
+                        self.place(self.wanted.placement.laid_on(face.normal));
+                    }
+                    None => {
+                        self.error = Some("The model cannot lie on that side: another part sticks out further".into())
+                    }
+                }
+
+                return None;
+            }
+
+            return face;
+        }
+
+        if response.drag_started_by(PointerButton::Primary) {
+            let found = ui.input(|input| input.pointer.press_origin()).and_then(pick);
+            self.grabbed = found.map(|(_, found, _)| Grabbed { height: found.z, to_middle: -found.truncate() });
+        } else if !response.dragged() {
+            self.grabbed = None;
+        }
+
+        if let Some(grabbed) = &self.grabbed {
+            ui.set_cursor_icon(CursorIcon::Grabbing);
+            let (eye, direction) = ray(response.interact_pointer_pos()?);
+            let distance = (grabbed.height - eye.z) / direction.z;
+
+            // Not towards the sky.
+            if distance.is_finite() && distance > 0.0 {
+                let most = Flat::from(self.bed.size);
+                let to = (eye + direction * distance).truncate() + grabbed.to_middle;
+                let at = to.clamp(-most, most).to_array();
+                self.place(Placement { at, ..self.wanted.placement });
+                ui.ctx().request_repaint();
+            }
+        } else if response.hover_pos().and_then(pick).is_some() {
+            ui.set_cursor_icon(CursorIcon::Grab);
+        }
+
+        None
+    }
+
+    /// Whether some of the model is beside the bed.
+    fn is_outside(&self) -> bool {
+        self.model.as_ref().is_some_and(|(_, model)| {
+            (0..2).any(|axis| {
+                self.wanted.placement.at[axis].abs() + model.size[axis] / 2.0 > self.bed.size[axis] / 2.0 + 0.01
+            })
+        })
     }
 
     fn show_bar(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
@@ -509,7 +656,7 @@ impl App {
                     let is_dark = ui.ctx().theme() == Theme::Dark;
                     let (name, other) = if is_dark { ("Light", Theme::Light) } else { ("Dark", Theme::Dark) };
 
-                    if ui.button(name).on_hover_text("Change the colours").clicked() {
+                    if ui.button(name).on_hover_text("Change the colors").clicked() {
                         ui.ctx().set_theme(other);
                     }
 
@@ -593,16 +740,24 @@ impl App {
                         });
                     });
                     group(ui, "Transform", &mut |ui| {
-                        for (icon, name) in [(MOVE, "Move"), (ROTATE, "Rotate"), (LAY_FLAT, "Lay flat")] {
-                            theme::tool(ui, look, icon, name, false, false);
+                        for (tool, icon, name) in [
+                            (Tool::Move, MOVE, "Move"),
+                            (Tool::Rotate, ROTATE, "Rotate"),
+                            (Tool::LayFlat, LAY_FLAT, "Lay flat"),
+                        ] {
+                            let is_chosen = self.tool == Some(tool);
+
+                            if theme::tool(ui, look, icon, name, is_chosen, self.model.is_some()).clicked() {
+                                self.tool = (!is_chosen).then_some(tool);
+                            }
                         }
                     });
                     group(ui, "Plate", &mut |ui| {
-                        theme::tool(ui, look, ARRANGE, "Arrange", false, false);
+                        theme::tool(ui, look, ARRANGE, "Arrange", false, false).on_hover_text("Not yet");
                     });
                 }
                 Mode::Preview => {
-                    group(ui, "Colour by", &mut |ui| {
+                    group(ui, "Color by", &mut |ui| {
                         if theme::tool(ui, look, LINES, "Line type", !self.colors_speed, true).clicked() {
                             self.colors_speed = false;
                         }
@@ -755,28 +910,85 @@ impl App {
     fn show_object(&mut self, ui: &mut Ui, look: &Look, corner: egui::Pos2) {
         let Some((_, model)) = &self.model else { return };
         let (name, size) = (model.name.clone(), model.size);
-        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, 128.0));
-        let mut is_rescaled = false;
+        let rows = match self.tool {
+            None => 0,
+            Some(Tool::Move) => 3,
+            Some(Tool::Rotate) => 4,
+            Some(Tool::LayFlat) => 1,
+        };
+        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, 128.0 + 36.0 * rows as f32));
+        let mut placement = self.wanted.placement;
+        let number = |ui: &mut Ui, value: &mut f32, unit: &str, width: f32| {
+            let least = usize::from(unit == " mm");
+            let number = DragValue::new(value).suffix(unit).speed(0.5).min_decimals(least).max_decimals(1);
+            let number = number.custom_parser(|text| text.trim().replace(',', ".").parse().ok());
+            ui.add_sized([width, 28.0], number).changed()
+        };
+        let row = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(name).color(look.dim));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
+            });
+        };
 
         theme::panel(ui, look, "object", rect, vec2(12.0, 10.0), |ui| {
             ui.add(egui::Label::new(RichText::new(name).heading()).truncate());
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Size").color(look.dim));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(format!("{:.1} × {:.1} × {:.1} mm", size[0], size[1], size[2]));
-                });
+            row(ui, "Size", &mut |ui| {
+                ui.label(format!("{:.1} × {:.1} × {:.1} mm", size[0], size[1], size[2]));
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Scale").color(look.dim));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let scale = DragValue::new(&mut self.wanted.scale).range(1.0..=2000.0).suffix(" %").speed(0.5);
-                    is_rescaled = ui.add_sized([90.0, 28.0], scale).changed();
-                });
+            row(ui, "Scale", &mut |ui| {
+                if number(ui, &mut placement.scale, " %", 90.0) {
+                    placement.scale = placement.scale.clamp(1.0, 2000.0);
+                }
             });
+
+            match self.tool {
+                None => {}
+                Some(Tool::Move) => {
+                    // As the printer counts, and not from the middle.
+                    for (axis, name) in ["X", "Y"].into_iter().enumerate() {
+                        row(ui, name, &mut |ui| {
+                            let mut value = placement.at[axis] + self.bed.middle[axis];
+
+                            if number(ui, &mut value, " mm", 90.0) {
+                                placement.at[axis] = value - self.bed.middle[axis];
+                            }
+                        });
+                    }
+
+                    row(ui, "", &mut |ui| {
+                        if ui.add_sized([90.0, 28.0], egui::Button::new("Center")).clicked() {
+                            placement.at = [0.0; 2];
+                        }
+                    });
+                }
+                Some(Tool::Rotate) => {
+                    for (axis, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                        row(ui, name, &mut |ui| {
+                            number(ui, &mut placement.turn[axis], "°", 72.0);
+
+                            for (text, degrees) in [("+90", 90.0), ("-90", -90.0)] {
+                                if ui.add_sized([44.0, 28.0], egui::Button::new(text)).clicked() {
+                                    placement = placement.turned(axis, degrees);
+                                }
+                            }
+                        });
+                    }
+
+                    row(ui, "", &mut |ui| {
+                        if ui.add_sized([90.0, 28.0], egui::Button::new("Reset")).clicked() {
+                            placement.turn = [0.0; 3];
+                        }
+                    });
+                }
+                Some(Tool::LayFlat) => {
+                    ui.label(RichText::new("Click the side to put on the bed").color(look.dim));
+                }
+            }
         });
 
-        if is_rescaled {
-            self.rescale();
+        if placement != self.wanted.placement {
+            self.place(placement);
         }
     }
 
@@ -878,6 +1090,7 @@ impl App {
                         (if seconds > 0 { format!("Slicing, {seconds} s") } else { "Slicing".into() }, look.ink)
                     }
                     (_, Some(error), _) => (error.clone(), look.error),
+                    _ if self.is_outside() => ("Part of the model is outside the bed".into(), look.error),
                     (_, _, Some(_)) => ("One object on the plate".into(), look.dim),
                     _ => ("Nothing on the plate".into(), look.dim),
                 };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The look: colours, sizes, and the few parts that egui does not have.
+//! The look: colors, sizes, and the few parts that egui does not have.
 
 use crabslicer_view::{Color, LineKind, Palette};
 use eframe::egui::{
@@ -265,7 +265,7 @@ pub fn tool(ui: &mut Ui, look: &Look, icon: Icon, name: &str, is_chosen: bool, i
     ui.painter().text(rect.center_bottom() - vec2(0.0, 7.0), Align2::CENTER_BOTTOM, name, font, ink);
     focus_ring(ui, look, &response);
 
-    if is_enabled { response } else { response.on_hover_text("Not yet") }
+    response
 }
 
 pub fn draw_icon(ui: &Ui, icon: Icon, center: eframe::egui::Pos2, size: f32, color: Color32) {

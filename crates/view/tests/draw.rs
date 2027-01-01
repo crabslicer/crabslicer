@@ -23,7 +23,7 @@ fn graphics() -> Option<(wgpu::Device, wgpu::Queue)> {
 
 fn picture(shown: Shown) -> Picture {
     let camera = Camera { target: Vec3::new(0.0, 0.0, 5.0), distance: 60.0, turn: 0.4, tilt: 0.6 };
-    Picture { size: SIZE, camera, shift: Vec2::ZERO, palette: PALETTE, shown }
+    Picture { size: SIZE, camera, shift: Vec2::ZERO, palette: PALETTE, shown, model_at: Vec2::ZERO }
 }
 
 /// How much red, green and blue there is in the middle of the picture.
@@ -77,6 +77,10 @@ fn shows_the_model_or_its_lines() {
         assert!(red == 0 && green > 80 && blue == 0);
     }
 
+    // Moved out of the middle.
+    assert!(view.draw(&device, &queue, &Picture { model_at: Vec2::new(0.0, 45.0), ..picture(Shown::Model) }));
+    assert_eq!(middle(&device, &queue, &view), [0, 0, 255]);
+
     // Two layers, the upper one in the middle of the picture.
     let mut lines = Lines::default();
 
@@ -98,4 +102,14 @@ fn shows_the_model_or_its_lines() {
     let [_, green, blue] = color(&mut view, shadow(1.0));
     assert!(green > 0 && green < 60 && blue > 180);
     assert_eq!(color(&mut view, shadow(6.0)), [0, 0, 255]);
+}
+
+#[test]
+fn a_ray_goes_through_what_is_there_in_the_picture() {
+    let picture = Picture { size: [300, 200], shift: Vec2::new(0.2, -0.1), ..picture(Shown::Model) };
+    let place = Vec3::new(7.0, -4.0, 3.0);
+    let (eye, direction) = picture.ray(picture.find(place).unwrap());
+
+    assert!((place - eye).normalize().abs_diff_eq(direction, 1e-4));
+    assert_eq!(picture.find(eye - direction * 50.0), None);
 }

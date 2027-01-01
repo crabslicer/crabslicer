@@ -53,6 +53,13 @@ graphics memory.
 In the browser it was tried with WebGPU, and with WebGL 2 for those without it, up to 577,686 lines. Drawing was not
 timed there.
 
+## Placing the model
+
+- **Move** drags the model over the bed, or takes the X and Y of its middle as the printer counts them.
+- **Rotate** turns it around the axes of the bed, which it goes on standing on.
+- **Lay flat** shows the side under the pointer, and puts it on the bed with a click. A side that another part sticks out
+  past cannot be chosen.
+
 ## Slicing beside the interface
 
 On the desktop, slicing has its own thread. In a browser, each slicing gets a new worker, which is handed the page's
@@ -62,7 +69,7 @@ and the page never stood still for more than 0.12 s. The worker uses one process
 ## What it does not do yet
 
 - The browser has to fetch 3.5 MB, compressed, and then the profiles.
-- One model at a time, always in the middle of the bed. It can be scaled, but not moved or turned.
+- One model at a time.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".
 - Profiles of your own cannot be opened.

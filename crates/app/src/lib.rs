@@ -6,6 +6,7 @@ mod app;
 mod choice;
 mod files;
 mod job;
+mod place;
 mod settings;
 mod task;
 mod theme;

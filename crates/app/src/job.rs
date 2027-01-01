@@ -10,14 +10,16 @@ use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
 use crabslicer_slicing::{find_surfaces, slice_regions};
 use crabslicer_toolpaths::{FillKind, WallKind, find_fill_areas, make_infill, make_walls};
+use crabslicer_view::glam::Vec3;
 use crabslicer_view::{LineKind, Lines};
 
 use crate::choice::in_words;
+use crate::place::Placement;
 
 /// More than any printer makes of one model.
 const MAX_LAYERS: f64 = 10_000.0;
 
-/// Stands on the bed, with the bed's middle at the origin.
+/// On the bed, with the bed's middle at the origin.
 #[derive(Clone)]
 pub struct Model {
     /// The file's, without its ending.
@@ -38,34 +40,55 @@ impl Model {
             return Err("the file has no triangles".into());
         }
 
-        let mut low = [f32::MAX; 3];
-        let mut high = [f32::MIN; 3];
-
-        for &index in mesh.triangles.iter().flatten() {
-            for axis in 0..3 {
-                let value = mesh.vertices[index as usize][axis];
-                low[axis] = low[axis].min(value);
-                high[axis] = high[axis].max(value);
-            }
-        }
-
-        let origin = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]];
-
-        for vertex in &mut mesh.vertices {
-            *vertex = [0, 1, 2].map(|axis| vertex[axis] - origin[axis]);
-        }
-
+        let size = stand(&mut mesh);
         let name = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-        Ok(Self { name: name.into(), mesh: mesh.into(), size: [0, 1, 2].map(|axis| high[axis] - low[axis]) })
+        Ok(Self { name: name.into(), mesh: mesh.into(), size })
     }
 
     /// Times its size in the file.
     pub fn scaled(&self, scale: f32) -> Self {
-        let vertices = self.mesh.vertices.iter().map(|vertex| vertex.map(|value| value * scale)).collect();
+        self.placed(&Placement { scale: scale * 100.0, ..Placement::default() })
+    }
+
+    /// Scaled and turned, and still standing on the middle of the bed.
+    pub fn placed(&self, placement: &Placement) -> Self {
+        let change = placement.rotation() * (placement.scale / 100.0);
+        let vertices = self.mesh.vertices.iter().map(|&vertex| (change * Vec3::from(vertex)).into()).collect();
+        let mut mesh = TriangleMesh::new(vertices, self.mesh.triangles.clone());
+        let size = stand(&mut mesh);
+
+        Self { name: self.name.clone(), mesh: mesh.into(), size }
+    }
+
+    /// Moved over the bed, in millimetres.
+    pub fn moved(&self, [x, y]: [f32; 2]) -> Self {
+        let vertices = self.mesh.vertices.iter().map(|vertex| [vertex[0] + x, vertex[1] + y, vertex[2]]).collect();
         let mesh = TriangleMesh::new(vertices, self.mesh.triangles.clone());
 
-        Self { name: self.name.clone(), mesh: mesh.into(), size: self.size.map(|length| length * scale) }
+        Self { name: self.name.clone(), mesh: mesh.into(), size: self.size }
     }
+}
+
+/// Puts a mesh on the middle of the bed. Gives its size.
+fn stand(mesh: &mut TriangleMesh) -> [f32; 3] {
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+
+    for &index in mesh.triangles.iter().flatten() {
+        for axis in 0..3 {
+            let value = mesh.vertices[index as usize][axis];
+            low[axis] = low[axis].min(value);
+            high[axis] = high[axis].max(value);
+        }
+    }
+
+    let origin = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0, low[2]];
+
+    for vertex in &mut mesh.vertices {
+        *vertex = [0, 1, 2].map(|axis| vertex[axis] - origin[axis]);
+    }
+
+    [0, 1, 2].map(|axis| high[axis] - low[axis])
 }
 
 pub struct Sliced {
@@ -75,7 +98,7 @@ pub struct Sliced {
     pub gcode: String,
 }
 
-/// Everything the printer needs to print the model in the middle of its bed, and the lines to show. `time` is now.
+/// Everything the printer needs to print the model where it is on the bed, and the lines to show. `time` is now.
 pub fn slice(
     model: &Model,
     plan: &Plan,
@@ -266,6 +289,25 @@ mod tests {
         assert!(of_size(9.5).unwrap_err().contains("high"));
         let flat = Model::read("flat.obj", FLAT.as_bytes()).unwrap();
         assert!(slice(&flat, &plan, TIME, &|| false).map(|_| ()).unwrap_err().contains("fit"));
+    }
+
+    #[test]
+    fn a_model_is_printed_where_it_was_moved_to() {
+        let plan = example().plan.unwrap();
+        let printed = |at| slice(&cube().moved(at), &plan, TIME, &|| false);
+        let middle = |sliced: &Sliced| {
+            let lines = sliced.gcode.lines().skip_while(|line| *line != ";LAYER_CHANGE");
+            let words =
+                lines.filter(|line| line.starts_with("G1 ") && line.contains(" E")).flat_map(|line| line.split(' '));
+            let places: Vec<f64> = words.filter_map(|word| word.strip_prefix('X')?.parse().ok()).collect();
+            let (low, high) =
+                (places.iter().copied().fold(f64::MAX, f64::min), places.iter().copied().fold(0.0, f64::max));
+            (low + high) / 2.0
+        };
+
+        let (usual, moved) = (printed([0.0; 2]).unwrap(), printed([-40.0, 25.0]).unwrap());
+        assert!((middle(&usual) - middle(&moved) - 40.0).abs() < 0.01);
+        assert!(printed([105.0, 0.0]).map(|_| ()).unwrap_err().contains("fit"));
     }
 
     /// As wide as the bed, with no room for the skirt.

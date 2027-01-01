@@ -7,7 +7,7 @@ mod camera;
 mod lines;
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec2;
+use glam::{Mat4, Vec2, Vec3};
 use wgpu::util::DeviceExt;
 
 pub use camera::Camera;
@@ -15,7 +15,7 @@ pub use glam;
 pub use lines::{LineKind, Lines};
 pub use wgpu;
 
-/// What [`View::texture`] is made of. The colours in it are ready for the screen (sRGB), though it does not say so.
+/// What [`View::texture`] is made of. The colors in it are ready for the screen (sRGB), though it does not say so.
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
@@ -67,6 +67,26 @@ pub struct Picture {
     pub shift: Vec2,
     pub palette: Palette,
     pub shown: Shown,
+    /// How far the model is moved from where its corners are. The lines stay.
+    pub model_at: Vec2,
+}
+
+impl Picture {
+    /// Where a place in the world is in the picture: from -1 at the left and lower edge to 1. None behind the camera.
+    pub fn find(&self, place: Vec3) -> Option<Vec2> {
+        let clip = self.to_clip() * place.extend(1.0);
+        (clip.w > 0.0).then(|| clip.truncate().truncate() / clip.w)
+    }
+
+    /// The camera's place, and the direction to what is here in the picture.
+    pub fn ray(&self, place: Vec2) -> (Vec3, Vec3) {
+        let eye = self.camera.eye();
+        (eye, (self.to_clip().inverse().project_point3(place.extend(0.5)) - eye).normalize())
+    }
+
+    fn to_clip(self) -> Mat4 {
+        self.camera.to_clip(self.size[0] as f32 / self.size[1].max(1) as f32, self.shift)
+    }
 }
 
 #[repr(C)]
@@ -430,17 +450,16 @@ fn scene(picture: &Picture) -> Scene {
         *slot = [red, green, blue, 1.0];
     }
 
-    let model = match picture.shown {
-        Shown::Lines { shadow_above: Some(height), .. } => [height, 0.12, 0.0, 0.0],
-        _ => [f32::MIN, 1.0, 0.0, 0.0],
+    let (lowest, opacity) = match picture.shown {
+        Shown::Lines { shadow_above: Some(height), .. } => (height, 0.12),
+        _ => (f32::MIN, 1.0),
     };
-    let aspect = picture.size[0] as f32 / picture.size[1] as f32;
 
     Scene {
-        to_clip: picture.camera.to_clip(aspect, picture.shift).to_cols_array_2d(),
+        to_clip: picture.to_clip().to_cols_array_2d(),
         eye: picture.camera.eye().extend(1.0).to_array(),
         light: picture.camera.light().extend(0.0).to_array(),
-        model,
+        model: [lowest, opacity, picture.model_at.x, picture.model_at.y],
         colors,
     }
 }

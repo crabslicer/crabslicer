@@ -61,7 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             camera.orbit(Vec2::new(15.0, 0.0));
             let shown = Shown::Lines { layers, shadow_above: Some(model.size[2] / 2.0) };
             let start = Instant::now();
-            view.draw(&device, &queue, &Picture { size: SIZE, camera, shift: Vec2::ZERO, palette: PALETTE, shown });
+            let (shift, model_at) = (Vec2::ZERO, Vec2::ZERO);
+            view.draw(&device, &queue, &Picture { size: SIZE, camera, shift, palette: PALETTE, shown, model_at });
             wait()?;
             times.push(start.elapsed());
         }
