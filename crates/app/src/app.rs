@@ -135,6 +135,14 @@ struct Grabbed {
     to_middle: Flat,
 }
 
+/// The list of profiles that is open.
+struct OpenList {
+    kind: &'static str,
+    search: String,
+    /// Whether what is chosen has been brought into view.
+    is_placed: bool,
+}
+
 /// All that G-code depends on.
 #[derive(Clone, PartialEq)]
 struct Wanted {
@@ -188,8 +196,7 @@ pub struct App {
     grabbed: Option<Grabbed>,
     tab: Tab,
     search: String,
-    /// Which list of profiles is open, and what is searched for in it.
-    list: Option<(&'static str, String)>,
+    list: Option<OpenList>,
     layer: usize,
     /// When the layer shown last changed.
     playing: Option<Instant>,
@@ -1244,7 +1251,7 @@ fn speeds(speeds: &crabslicer_gcode::Speeds) -> [f64; LineKind::ALL.len()] {
 fn show_list(
     ui: &mut Ui,
     look: &Look,
-    open: &mut Option<(&'static str, String)>,
+    open: &mut Option<OpenList>,
     kind: &'static str,
     chosen: &str,
     names: &[String],
@@ -1261,13 +1268,13 @@ fn show_list(
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .selected_text(chosen);
         let shown = list.show_ui(ui, |ui| {
-            let was_open = open.as_ref().is_some_and(|list| list.0 == kind);
+            let was_open = open.as_ref().is_some_and(|list| list.kind == kind);
 
             if !was_open {
-                *open = Some((kind, String::new()));
+                *open = Some(OpenList { kind, search: String::new(), is_placed: false });
             }
 
-            let (_, search) = open.as_mut()?;
+            let OpenList { search, is_placed, .. } = open.as_mut()?;
             let field = ui.add(TextEdit::singleline(search).hint_text("Search").desired_width(f32::INFINITY));
 
             if !was_open {
@@ -1290,8 +1297,10 @@ fn show_list(
                     let is_chosen = name == chosen;
                     let label = ui.selectable_label(is_chosen, name);
 
-                    if is_chosen && !was_open {
-                        label.scroll_to_me(Some(Align::Center));
+                    // At first egui only measures the list.
+                    if is_chosen && !*is_placed && !ui.is_sizing_pass() {
+                        label.scroll_to_me_animation(Some(Align::Center), egui::style::ScrollAnimation::none());
+                        *is_placed = true;
                     }
 
                     if label.clicked() {
@@ -1307,7 +1316,7 @@ fn show_list(
             clicked
         });
 
-        if shown.inner.is_none() && open.as_ref().is_some_and(|list| list.0 == kind) {
+        if shown.inner.is_none() && open.as_ref().is_some_and(|list| list.kind == kind) {
             *open = None;
         }
 
