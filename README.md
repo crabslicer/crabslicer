@@ -124,7 +124,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Supports, brims, seams anywhere but at the back
 - [ ] OrcaSlicer's project files, and profiles of your own
 - [ ] Multi-material
-- [ ] MCP server and slicing service
+- [ ] MCP server and slicing service, [as planned here](docs/service.md)
 
 Resin printing, CAD tools and Bambu Lab's closed networking plugin are not planned for now.
 
