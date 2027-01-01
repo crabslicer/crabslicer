@@ -665,11 +665,13 @@ dependencies = [
 name = "crabslicer-app"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "chrono",
  "crabslicer-gcode",
  "crabslicer-geometry",
  "crabslicer-mesh",
  "crabslicer-profiles",
+ "crabslicer-simulation",
  "crabslicer-slicing",
  "crabslicer-toolpaths",
  "crabslicer-view",

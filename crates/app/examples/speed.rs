@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use crabslicer_app::{Changes, Choice, Model, Profiles, change, slice};
 use crabslicer_view::glam::{Vec2, Vec3};
-use crabslicer_view::{Camera, LineKind, Palette, Picture, Shown, View, wgpu};
+use crabslicer_view::{Camera, LineKind, Moment, Palette, Picture, Shown, View, wgpu};
 
 const SIZE: [u32; 2] = [2880, 1800];
 const PICTURES: usize = 60;
@@ -53,13 +53,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wait()?;
     println!("on the {} in {:.2?}", adapter.get_info().name, start.elapsed());
 
-    for (name, layers) in [("all layers", layers), ("half of the layers", layers / 2)] {
+    let start = Instant::now();
+    let print = sliced.playback.print();
+    let moment = Moment {
+        lines: print.lines.len(),
+        nozzle: Some(Vec3::new(0.0, 0.0, model.size[2])),
+        pale_below: Some(model.size[2] / 2.0),
+        ..Moment::default()
+    };
+
+    view.set_print(&device, Some(&print));
+    wait()?;
+    println!("{} moves for the simulation in {:.2?}", sliced.playback.steps().len(), start.elapsed());
+
+    let shadow_above = Some(model.size[2] / 2.0);
+
+    for (name, shown) in [
+        ("all layers", Shown::Lines { layers, shadow_above }),
+        ("half of the layers", Shown::Lines { layers: layers / 2, shadow_above }),
+        ("simulation", Shown::Print { moment, shadow_above }),
+    ] {
         let mut camera = Camera::home(Vec3::new(0.0, 0.0, model.size[2] / 2.0), Vec3::from(model.size).length() / 2.0);
         let mut times = Vec::new();
 
         for _ in 0..PICTURES {
             camera.orbit(Vec2::new(15.0, 0.0));
-            let shown = Shown::Lines { layers, shadow_above: Some(model.size[2] / 2.0) };
             let start = Instant::now();
             let (shift, model_at) = (Vec2::ZERO, Vec2::ZERO);
             view.draw(&device, &queue, &Picture { size: SIZE, camera, shift, palette: PALETTE, shown, model_at });
@@ -80,4 +98,8 @@ const PALETTE: Palette = Palette {
     grid: [[0.3; 3]; 3],
     model: [0.6; 3],
     lines: [[0.8; 3]; LineKind::ALL.len()],
+    speeds: [[0.8; 3]; 3],
+    travel: [0.5; 3],
+    retraction: [0.5; 3],
+    nozzle: [[0.5; 3]; 2],
 };

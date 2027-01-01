@@ -7,6 +7,7 @@ mod choice;
 mod files;
 mod job;
 mod place;
+mod playback;
 mod settings;
 mod task;
 mod theme;

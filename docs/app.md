@@ -42,13 +42,15 @@ turns, with `extruder_idler.obj` scaled up:
 
 | Height | Layers | Lines | Slicing | One picture, typical |
 | --- | --- | --- | --- | --- |
-| 150 mm | 750 | 560,563 | 0.5 s | 3.7 ms |
-| 250 mm | 1,250 | 1,949,741 | 1.3 s | 10.9 ms |
-| 250 mm | 3,125 | 3,879,630 | 2.3 s | 24.5 ms |
+| 150 mm | 750 | 560,287 | 0.6 s | 4.1 ms |
+| 250 mm | 1,250 | 1,949,506 | 2.2 s | 12.1 ms |
+| 250 mm | 3,125 | 3,879,234 | 3.2 s | 26.0 ms |
 
 A screen that shows 60 pictures a second leaves 16.7 ms for each, so the last one is at about 40 a second. The view
 always draws every line; leaving out those hidden inside the model is the obvious next gain. A line takes 24 bytes of
-graphics memory.
+graphics memory. The simulation draws as fast, and has lines of its own, which take as much again once it is switched on.
+
+Slicing includes following the G-code, which is about a third of it. A move takes 36 bytes of memory.
 
 In the browser it was tried with WebGPU, and with WebGL 2 for those without it, up to 577,686 lines. Drawing was not
 timed there.
@@ -59,6 +61,21 @@ timed there.
 - **Rotate** turns it around the axes of the bed, which it goes on standing on.
 - **Lay flat** shows the side under the pointer, and puts it on the bed with a click. A side that another part sticks out
   past cannot be chosen.
+
+## Simulation
+
+**Simulation** in Preview plays the G-code move by move, at 1, 5, 20 or 100 times the speed of the printer. Without it,
+Preview shows whole layers.
+
+- The moves are read from the G-code itself, by [`crabslicer-simulation`](../crates/simulation), and so is the print
+  time. Both are as OrcaSlicer estimates them, without the time to heat up.
+- A panel tells what the printer does at that moment: the speed, flow, line, fan and place, and the lines of G-code
+  around it.
+- Travel, retractions and the nozzle can be shown or hidden. Travel and retractions are those of the current layer.
+- Space plays and pauses, and the left and right arrows go from move to move.
+- Within a move the nozzle goes at an even speed, though the time of the move counts speeding up and slowing down.
+
+Coloring by speed uses the speeds in the G-code, with the simulation or without.
 
 ## Slicing beside the interface
 

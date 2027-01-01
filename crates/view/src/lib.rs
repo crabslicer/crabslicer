@@ -5,6 +5,9 @@
 
 mod camera;
 mod lines;
+mod print;
+
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3};
@@ -12,7 +15,8 @@ use wgpu::util::DeviceExt;
 
 pub use camera::Camera;
 pub use glam;
-pub use lines::{LineKind, Lines};
+pub use lines::{LineKind, Lines, Stroke};
+pub use print::{Moment, Print};
 pub use wgpu;
 
 /// What [`View::texture`] is made of. The colors in it are ready for the screen (sRGB), though it does not say so.
@@ -21,8 +25,10 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 const SAMPLES: u32 = 4;
 
-/// After those of the [`Palette`] before `lines`.
-const FIRST_LINE_COLOR: u32 = 7;
+/// How many colors there are in a [`Palette`], and the first of some of them. The shader has the same numbers.
+const COLORS: usize = 24;
+const TRAVEL_COLOR: u32 = 16;
+const NOZZLE_COLOR: u32 = 18;
 
 /// Buffers are split so that none is larger than this. A browser may allow no more than 256 MiB.
 const LARGEST_BUFFER: usize = 128 << 20;
@@ -43,6 +49,12 @@ pub struct Palette {
     pub model: Color,
     /// For each [`LineKind`].
     pub lines: [Color; LineKind::ALL.len()],
+    /// Of slow, middling and fast lines.
+    pub speeds: [Color; 3],
+    pub travel: Color,
+    pub retraction: Color,
+    /// Its tip, and the block above.
+    pub nozzle: [Color; 2],
 }
 
 /// What is on the bed.
@@ -53,6 +65,11 @@ pub enum Shown {
         /// How many layers, from the lowest up.
         layers: usize,
         /// The rest of the model is a shadow above this height.
+        shadow_above: Option<f32>,
+    },
+    /// What [`View::set_print`] got, up to a moment.
+    Print {
+        moment: Moment,
         shadow_above: Option<f32>,
     },
 }
@@ -96,12 +113,14 @@ struct Scene {
     eye: [f32; 4],
     light: [f32; 4],
     model: [f32; 4],
-    colors: [[f32; 4]; 16],
+    nozzle: [f32; 4],
+    print: [f32; 4],
+    colors: [[f32; 4]; COLORS],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct BedVertex {
+struct Corner {
     position: [f32; 3],
     color: u32,
 }
@@ -119,12 +138,49 @@ struct Pipelines {
     model: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    dots: wgpu::RenderPipeline,
+    nozzle: wgpu::RenderPipeline,
 }
 
-/// Part of the lines, as many as fit in a buffer.
-struct LineBuffer {
-    buffer: wgpu::Buffer,
-    count: usize,
+/// Many of the same, in as many buffers as it takes.
+struct Parts(Vec<(wgpu::Buffer, usize)>);
+
+impl Parts {
+    fn new<T: Pod>(device: &wgpu::Device, label: &str, all: &[T]) -> Self {
+        let most = LARGEST_BUFFER.min(device.limits().max_buffer_size as usize) / size_of::<T>();
+        let parts = all.chunks(most);
+
+        Self(parts.map(|part| (buffer(device, label, part, wgpu::BufferUsages::VERTEX), part.len())).collect())
+    }
+
+    /// Calls `draw` with how many there are, for each buffer that has some of the range.
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        range: Range<usize>,
+        draw: impl Fn(&mut wgpu::RenderPass<'_>, u32),
+    ) {
+        let mut first = 0;
+
+        for (buffer, count) in &self.0 {
+            let (from, to) = (range.start.max(first), range.end.min(first + count));
+
+            if from < to {
+                let size = buffer.size() / *count as u64;
+                pass.set_vertex_buffer(0, buffer.slice((from - first) as u64 * size..));
+                draw(pass, (to - from) as u32);
+            }
+
+            first += count;
+        }
+    }
+}
+
+/// What a [`Print`] is drawn from.
+struct PrintParts {
+    lines: Parts,
+    travels: Parts,
+    retractions: Parts,
 }
 
 pub struct View {
@@ -135,8 +191,12 @@ pub struct View {
     bed: wgpu::Buffer,
     grid: wgpu::Buffer,
     model: Option<(wgpu::Buffer, wgpu::Buffer)>,
-    lines: Vec<LineBuffer>,
+    lines: Parts,
     layer_ends: Vec<u32>,
+    print: Option<PrintParts>,
+    /// The line and the travel that the nozzle is on.
+    unfinished: [wgpu::Buffer; 2],
+    nozzle: wgpu::Buffer,
     target: Option<Target>,
     /// What is in the texture now.
     drawn: Option<Picture>,
@@ -170,6 +230,14 @@ impl View {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: scene.as_entire_binding() }],
         });
         let (bed, grid) = bed_buffers(device, bed);
+        let unfinished = [size_of::<lines::Line>(), size_of::<[Corner; 2]>()].map(|size| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("unfinished"),
+                size: size as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
 
         Self {
             pipelines: Pipelines::new(device, &layout),
@@ -179,8 +247,11 @@ impl View {
             bed,
             grid,
             model: None,
-            lines: Vec::new(),
+            lines: Parts(Vec::new()),
             layer_ends: Vec::new(),
+            print: None,
+            unfinished,
+            nozzle: buffer(device, "nozzle", &print::nozzle(), wgpu::BufferUsages::VERTEX),
             target: None,
             drawn: None,
         }
@@ -204,15 +275,21 @@ impl View {
     }
 
     pub fn set_lines(&mut self, device: &wgpu::Device, lines: Lines) {
-        let most = LARGEST_BUFFER.min(device.limits().max_buffer_size as usize) / size_of::<lines::Line>();
-
         // Those of before first, so that there is never room needed for both.
-        self.lines.clear();
-        self.lines.extend(lines.lines.chunks(most).map(|chunk| LineBuffer {
-            buffer: buffer(device, "lines", chunk, wgpu::BufferUsages::VERTEX),
-            count: chunk.len(),
-        }));
+        self.lines.0.clear();
+        self.lines = Parts::new(device, "lines", &lines.lines);
         self.layer_ends = lines.into_layer_ends();
+        self.drawn = None;
+    }
+
+    /// What [`Shown::Print`] shows. None takes it away.
+    pub fn set_print(&mut self, device: &wgpu::Device, print: Option<&Print>) {
+        self.print = None;
+        self.print = print.map(|print| PrintParts {
+            lines: Parts::new(device, "printed", &print.lines.lines),
+            travels: Parts::new(device, "travels", &print.travels),
+            retractions: Parts::new(device, "retractions", &print.retractions),
+        });
         self.drawn = None;
     }
 
@@ -235,6 +312,18 @@ impl View {
 
         let Some(target) = &self.target else { return false };
         queue.write_buffer(&self.scene, 0, bytemuck::bytes_of(&scene(picture)));
+
+        if let Shown::Print { moment, .. } = &picture.shown {
+            let [line, travel] = &self.unfinished;
+
+            if let Some(stroke) = moment.line {
+                queue.write_buffer(line, 0, bytemuck::bytes_of(&lines::Line::from(stroke)));
+            }
+
+            if let Some([from, to]) = moment.travel {
+                queue.write_buffer(travel, 0, bytemuck::bytes_of(&print::travel(from, to)));
+            }
+        }
 
         let result = target.result.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("view") });
@@ -261,13 +350,18 @@ impl View {
         for (pipeline, vertices) in [(&self.pipelines.bed, &self.bed), (&self.pipelines.grid, &self.grid)] {
             pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw(0..(vertices.size() / size_of::<BedVertex>() as u64) as u32, 0..1);
+            pass.draw(0..(vertices.size() / size_of::<Corner>() as u64) as u32, 0..1);
         }
 
         let model = match picture.shown {
             Shown::Model => Some(&self.pipelines.model),
             Shown::Lines { layers, shadow_above } => {
-                self.draw_lines(&mut pass, layers);
+                self.prepare_lines(&mut pass);
+                self.lines.draw(&mut pass, lines::lowest(&self.layer_ends, layers), draw_lines);
+                shadow_above.map(|_| &self.pipelines.shadow)
+            }
+            Shown::Print { moment, shadow_above } => {
+                self.draw_print(&mut pass, &moment);
                 shadow_above.map(|_| &self.pipelines.shadow)
             }
         };
@@ -285,24 +379,45 @@ impl View {
         true
     }
 
-    fn draw_lines(&self, pass: &mut wgpu::RenderPass<'_>, layers: usize) {
-        let mut left = lines::lowest(&self.layer_ends, layers).len();
-
+    fn prepare_lines(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipelines.lines);
         pass.set_index_buffer(self.line_indices.slice(..), wgpu::IndexFormat::Uint16);
-
-        for lines in &self.lines {
-            let count = left.min(lines.count);
-
-            if count == 0 {
-                break;
-            }
-
-            pass.set_vertex_buffer(0, lines.buffer.slice(..));
-            pass.draw_indexed(0..LINE_INDICES.len() as u32, 0, 0..count as u32);
-            left -= count;
-        }
     }
+
+    fn draw_print(&self, pass: &mut wgpu::RenderPass<'_>, moment: &Moment) {
+        let Some(print) = &self.print else { return };
+        let [line, travel] = &self.unfinished;
+        let range = |[from, to]: [usize; 2]| from..to;
+
+        self.prepare_lines(pass);
+        print.lines.draw(pass, 0..moment.lines, draw_lines);
+
+        if moment.line.is_some() {
+            pass.set_vertex_buffer(0, line.slice(..));
+            draw_lines(pass, 1);
+        }
+
+        if moment.nozzle.is_some() {
+            pass.set_pipeline(&self.pipelines.nozzle);
+            pass.set_vertex_buffer(0, self.nozzle.slice(..));
+            pass.draw(0..(self.nozzle.size() / size_of::<Corner>() as u64) as u32, 0..1);
+        }
+
+        pass.set_pipeline(&self.pipelines.grid);
+        print.travels.draw(pass, range(moment.travels), |pass, count| pass.draw(0..2 * count, 0..1));
+
+        if moment.travel.is_some() {
+            pass.set_vertex_buffer(0, travel.slice(..));
+            pass.draw(0..2, 0..1);
+        }
+
+        pass.set_pipeline(&self.pipelines.dots);
+        print.retractions.draw(pass, range(moment.retractions), |pass, count| pass.draw(0..6, 0..count));
+    }
+}
+
+fn draw_lines(pass: &mut wgpu::RenderPass<'_>, count: u32) {
+    pass.draw_indexed(0..LINE_INDICES.len() as u32, 0, 0..count);
 }
 
 impl Target {
@@ -374,7 +489,7 @@ impl Pipelines {
             })
         };
         let bed = [wgpu::VertexBufferLayout {
-            array_stride: size_of::<BedVertex>() as u64,
+            array_stride: size_of::<Corner>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32],
         }];
@@ -388,6 +503,11 @@ impl Pipelines {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32, 2 => Uint32],
         }];
+        let dots = [wgpu::VertexBufferLayout {
+            array_stride: 12,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        }];
         let triangles = wgpu::PrimitiveTopology::TriangleList;
 
         Self {
@@ -397,6 +517,8 @@ impl Pipelines {
             model: make("model", triangles, &model, true, None),
             shadow: make("model", triangles, &model, false, Some(wgpu::BlendState::ALPHA_BLENDING)),
             lines: make("line", triangles, &lines, true, None),
+            dots: make("dot", triangles, &dots, false, None),
+            nozzle: make("nozzle", triangles, &bed, true, None),
         }
     }
 }
@@ -410,7 +532,7 @@ fn buffer<T: Pod>(device: &wgpu::Device, label: &str, contents: &[T], usage: wgp
 fn bed_buffers(device: &wgpu::Device, size: [f32; 2]) -> (wgpu::Buffer, wgpu::Buffer) {
     let [x, y] = size.map(|length| length / 2.0);
     // Just below the first layer.
-    let vertex = |x, y, color| BedVertex { position: [x, y, -0.02], color };
+    let vertex = |x, y, color| Corner { position: [x, y, -0.02], color };
     let surface = [[-x, -y], [x, -y], [x, y], [-x, -y], [x, y], [-x, y]].map(|[x, y]| vertex(x, y, 2));
     let steps = |half: f32| {
         let count = (half / 10.0).ceil() as i32 - 1;
@@ -441,25 +563,31 @@ fn bed_buffers(device: &wgpu::Device, size: [f32; 2]) -> (wgpu::Buffer, wgpu::Bu
 }
 
 fn scene(picture: &Picture) -> Scene {
-    let Palette { backdrop, bed, grid, model, lines } = picture.palette;
-    let mut colors = [[0.0; 4]; 16];
+    let Palette { backdrop, bed, grid, model, lines, speeds, travel, retraction, nozzle } = picture.palette;
+    let all = backdrop.into_iter().chain([bed]).chain(grid).chain([model]).chain(lines);
+    let mut colors = [[0.0; 4]; COLORS];
 
-    for (slot, [red, green, blue]) in
-        colors.iter_mut().zip(backdrop.into_iter().chain([bed]).chain(grid).chain([model]).chain(lines))
+    for (slot, [red, green, blue]) in colors.iter_mut().zip(all.chain([travel, retraction]).chain(nozzle).chain(speeds))
     {
         *slot = [red, green, blue, 1.0];
     }
 
-    let (lowest, opacity) = match picture.shown {
-        Shown::Lines { shadow_above: Some(height), .. } => (height, 0.12),
-        _ => (f32::MIN, 1.0),
+    let (moment, shadow) = match picture.shown {
+        Shown::Model => (None, None),
+        Shown::Lines { shadow_above, .. } => (None, shadow_above),
+        Shown::Print { moment, shadow_above } => (Some(moment), shadow_above),
     };
+    let (lowest, opacity) = shadow.map_or((f32::MIN, 1.0), |height| (height, 0.12));
+    let moment = moment.unwrap_or_default();
+    let [width, height] = picture.size.map(|size| moment.dot / size as f32);
 
     Scene {
         to_clip: picture.to_clip().to_cols_array_2d(),
         eye: picture.camera.eye().extend(1.0).to_array(),
         light: picture.camera.light().extend(0.0).to_array(),
         model: [lowest, opacity, picture.model_at.x, picture.model_at.y],
+        nozzle: moment.nozzle.unwrap_or_default().extend(0.0).to_array(),
+        print: [moment.pale_below.unwrap_or(f32::MIN), f32::from(moment.colors_speed), width, height],
         colors,
     }
 }

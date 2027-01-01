@@ -46,7 +46,7 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 ## Quickstart
 
 [Open the app](https://srs.github.io/crabslicer/), drop in an STL or OBJ file, choose your printer, slice, scroll through
-the layers, and save the G-code.
+the layers or play the print move by move, and save the G-code.
 
 Or slice from Rust. The crates are not on crates.io yet, so take them from here:
 
