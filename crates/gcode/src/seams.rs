@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCode/SeamPlacer.cpp.
+// Ported from OrcaSlicer 2.5.5: GCode/SeamPlacer.cpp.
 
 //! Decides where each wall starts and ends. That leaves a mark, so it goes to the back and into corners, in a smooth
 //! line from layer to layer.
@@ -8,6 +8,7 @@ use std::f32::consts::PI;
 
 use crabslicer_geometry::{Point, PointTree, Polygon, Region, Scale, math};
 
+use crate::contours::{Contour, Contours};
 use crate::lines::{Loop, Place, Role};
 use crate::outline_tree::OutlineTree;
 use crate::spline::Spline;
@@ -48,6 +49,9 @@ struct Candidate {
 struct Wall {
     start: usize,
     end: usize,
+    /// Whether the part is outside of it. `None` is as it is wound.
+    is_hole: bool,
+    is_reliable: bool,
     width: f32,
     seam: usize,
     /// Where the smooth line goes, once there is one.
@@ -55,6 +59,7 @@ struct Wall {
 }
 
 struct Layer {
+    nozzle_diameter: f64,
     /// How high its middle is.
     height: f32,
     candidates: Vec<Candidate>,
@@ -117,6 +122,8 @@ impl Seams {
         };
         let mut seams: Vec<Seam> = self.layers.iter().enumerate().flat_map(seams_of).collect();
 
+        let mut contours = Contours::new(self.layers.iter().map(Layer::contours).collect());
+
         merge_sort(&mut seams, &|&a, &b| self.candidate(a).is_better_than(self.candidate(b)));
 
         for seam in seams {
@@ -126,13 +133,13 @@ impl Seams {
                     return Err(GcodeError::Cancelled);
                 }
 
-                let mut row = self.row_from(seam);
+                let mut row = self.row_from(seam, &mut contours);
                 let step = 1 + row.len() / 20;
                 let mut start = 0;
 
                 while start < row.len() {
                     let (layer, _) = row[start];
-                    let other = self.row_from((layer, self.wall(row[start]).seam));
+                    let other = self.row_from((layer, self.wall(row[start]).seam), &mut contours);
 
                     if other.len() > row.len() {
                         row = other;
@@ -154,28 +161,32 @@ impl Seams {
     }
 
     /// Seams above and below that are close to one another, from `start` on.
-    fn row_from(&self, start: Seam) -> Vec<Seam> {
+    fn row_from(&self, start: Seam, contours: &mut Contours) -> Vec<Seam> {
         let count = self.layers.len();
         let reach = REACH * self.wall(start).width;
         let mut row = vec![start];
 
-        self.extend_row(&mut row, start, start.0 + 1..count, reach);
-
-        let has_reached_top = start.0 + row.len() == count;
-        // Unless it got to the top, OrcaSlicer leaves out the layer below the start.
-        let below = if has_reached_top { start.0 } else { start.0.saturating_sub(1) };
-
-        self.extend_row(&mut row, start, (0..below).rev(), reach);
+        self.extend_row(&mut row, start, start.0 + 1..count, reach, contours);
+        self.extend_row(&mut row, start, (0..start.0).rev(), reach, contours);
 
         row
     }
 
     /// Goes on from `last` for as long as there is a seam nearby.
-    fn extend_row(&self, row: &mut Vec<Seam>, mut last: Seam, layers: impl Iterator<Item = usize>, reach: f32) {
+    fn extend_row(
+        &self,
+        row: &mut Vec<Seam>,
+        mut last: Seam,
+        layers: impl Iterator<Item = usize>,
+        reach: f32,
+        contours: &mut Contours,
+    ) {
         for layer in layers {
-            let [x, y, _] = self.candidate(last).position;
+            let &Candidate { position: [x, y, _], wall, .. } = self.candidate(last);
+            let point = last.1 - self.wall(last).start;
+            let walls = contours.next((last.0, wall), point, layer > last.0, reach.into());
 
-            let Some(next) = self.next_in_row([x, y, self.layers[layer].height], layer, reach) else {
+            let Some(next) = self.next_in_row([x, y, self.layers[layer].height], layer, reach, walls) else {
                 break;
             };
 
@@ -184,9 +195,15 @@ impl Seams {
         }
     }
 
-    fn next_in_row(&self, place: [f32; 3], number: usize, reach: f32) -> Option<usize> {
+    /// Only on these walls, if any.
+    fn next_in_row(&self, place: [f32; 3], number: usize, reach: f32, walls: &[usize]) -> Option<usize> {
         let layer = &self.layers[number];
-        let nearby = layer.tree.within(place, reach);
+        let mut nearby = layer.tree.within(place, reach);
+
+        if !walls.is_empty() {
+            nearby.retain(|&index| walls.contains(&layer.candidates[index].wall));
+        }
+
         let candidate = |index: usize| &layer.candidates[index];
         let is_aligned = |index: usize| layer.walls[candidate(index).wall].aligned.is_some();
         let distance = |index: usize| length_squared(minus(candidate(index).position, place));
@@ -250,10 +267,18 @@ impl Seams {
             let own = math::powf(angle.abs() / SHARP, 3.0).min(1.0);
             let [x, y] = curve.at(position[2]);
             let smooth = [x, y, position[2]];
-            let wall = &mut self.layers[layer].walls[wall];
+            let layer = &mut self.layers[layer];
+            let wall = &mut layer.walls[wall];
+
+            let aligned = if own >= 1.0 {
+                position
+            } else {
+                let target = [0, 1].map(|axis| own * position[axis] + (1.0 - own) * smooth[axis]);
+                place_on_wall(&layer.candidates[wall.start..wall.end], index - wall.start, target)
+            };
 
             wall.seam = index;
-            wall.aligned = Some([0, 1, 2].map(|axis| own * position[axis] + (1.0 - own) * smooth[axis]));
+            wall.aligned = Some(aligned);
         }
     }
 
@@ -303,13 +328,17 @@ impl Seams {
     /// Where an inner wall starts so that its seam is in line with that of the outer wall. In a dent that is not the
     /// closest place, but its own corner.
     fn behind_corner(&self, layer: &Layer, wall: &Wall, position: [f32; 3], seam: Point, ring: &Loop) -> Point {
+        /// At sharper corners the other lines are too far away.
+        const LEAST_OPENING: f32 = 0.05;
+
         let corner = &layer.candidates[wall.seam];
         let Place { point: foot, .. } = ring.closest(seam, false);
         let [dx, dy] = [seam.x - foot.x, seam.y - foot.y].map(|value| value as f64 * self.scale.mm_per_unit());
         let depth = (dx * dx + dy * dy).sqrt() as f32;
         let is_at_corner = length_squared(minus(position, corner.position)) < depth;
+        let opening = math::cosf(corner.angle / 2.0);
 
-        if !is_at_corner || f64::from(corner.angle) >= -EPSILON {
+        if !is_at_corner || f64::from(corner.angle) >= -EPSILON || opening <= LEAST_OPENING {
             return foot;
         }
 
@@ -322,7 +351,7 @@ impl Seams {
         // A little further than the corner of the inner wall.
         #[allow(clippy::approx_constant)]
         const BEYOND: f64 = 1.4142;
-        let depth = (BEYOND * f64::from(depth) / f64::from(math::cosf(corner.angle / 2.0))) as f32;
+        let depth = (BEYOND * f64::from(depth) / f64::from(opening)) as f32;
         let place = [0, 1].map(|axis| corner.position[axis] + depth * ((from_before[axis] + from_after[axis]) * 0.5));
 
         ring.closest(self.to_point([place[0], place[1], 0.0]), false).point
@@ -337,8 +366,13 @@ impl Seams {
 
 impl Layer {
     fn new(input: &LayerInput, below: Option<&[Region]>, scale: Scale) -> Self {
-        let mut layer =
-            Self { height: input.middle as f32, candidates: Vec::new(), walls: Vec::new(), tree: PointTree::new(&[]) };
+        let mut layer = Self {
+            nozzle_diameter: input.nozzle_diameter.into(),
+            height: input.middle as f32,
+            candidates: Vec::new(),
+            walls: Vec::new(),
+            tree: PointTree::new(&[]),
+        };
         let mut has_outline = false;
 
         for island in input.islands {
@@ -346,24 +380,26 @@ impl Layer {
             let outer = island.iter().filter(|ring| {
                 // An open wall counts as what its first line is.
                 let count = if ring.is_closed { ring.lines.len() } else { 1 };
-                ring.lines.iter().take(count).any(|line| line.role == Role::OuterWall)
+                ring.is_closed && ring.is_outermost
+                    || ring.lines.iter().take(count).any(|line| line.role == Role::OuterWall)
             });
-            let mut outlines: Vec<Vec<Point>> = outer.map(points_of).collect();
+            let mut outlines: Vec<(Vec<Point>, Option<bool>)> =
+                outer.map(|ring| (points_of(ring), ring.is_closed.then_some(ring.is_hole))).collect();
 
-            // Where everything is an overhang, it all counts as one wall.
-            if outlines.is_empty() && !has_outline {
-                outlines.push(island.iter().flat_map(points_of).collect());
+            // Without an outer wall, it all counts as one wall.
+            if outlines.is_empty() {
+                outlines.push((island.iter().flat_map(points_of).collect(), None));
             }
 
-            has_outline |= !outlines.is_empty();
+            has_outline = true;
 
-            for outline in outlines {
-                layer.add_wall(outline, input.width, input.nozzle_diameter, scale);
+            for (outline, is_hole) in outlines {
+                layer.add_wall(outline, is_hole, input.width, input.nozzle_diameter, scale);
             }
         }
 
         if !has_outline {
-            layer.add_wall(vec![Point::default()], 0.0, 0.5, scale);
+            layer.add_wall(vec![Point::default()], None, 0.0, 0.5, scale);
         }
 
         if let Some(below) = below {
@@ -392,7 +428,19 @@ impl Layer {
         layer
     }
 
-    fn add_wall(&mut self, points: Vec<Point>, width: f32, nozzle_diameter: f32, scale: Scale) {
+    /// As [`Contours`] takes them.
+    fn contours(&self) -> Vec<Contour> {
+        let contour = |wall: &Wall| {
+            let points = self.candidates[wall.start..wall.end].iter();
+            let points = points.map(|&Candidate { position: [x, y, _], .. }| [f64::from(x), f64::from(y)]);
+
+            Contour::new(points.collect(), wall.is_hole, wall.is_reliable, wall.width.into(), self.nozzle_diameter)
+        };
+
+        self.walls.iter().map(contour).collect()
+    }
+
+    fn add_wall(&mut self, points: Vec<Point>, is_hole: Option<bool>, width: f32, nozzle_diameter: f32, scale: Scale) {
         if points.is_empty() {
             return;
         }
@@ -415,7 +463,15 @@ impl Layer {
             });
         }
 
-        self.walls.push(Wall { start, end: self.candidates.len(), width, seam: start, aligned: None });
+        self.walls.push(Wall {
+            start,
+            end: self.candidates.len(),
+            is_hole: is_hole.unwrap_or(is_clockwise),
+            is_reliable: is_hole.is_some(),
+            width,
+            seam: start,
+            aligned: None,
+        });
     }
 }
 
@@ -444,6 +500,108 @@ impl Candidate {
 
         self.position[1] + TOLERANCE > other.position[1]
     }
+}
+
+/// The place on a wall that is straight across from `target`, as one goes around the wall: of those the closest, or else
+/// the candidate `start` itself.
+fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3] {
+    /// In millimetres, to tell apart equations that have no square or no slope.
+    const NOTHING: f64 = 1e-12;
+
+    let count = wall.len();
+    let Candidate { position, .. } = wall[start];
+
+    if count < 2 {
+        return position;
+    }
+
+    let after = |index: usize| (index + 1) % count;
+    let before = |index: usize| (index + count - 1) % count;
+    let place = |index: usize| [f64::from(wall[index].position[0]), f64::from(wall[index].position[1])];
+    let minus = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
+    let length = |a: [f64; 2]| dot(a, a).sqrt();
+    // To the left of a line.
+    let across = |from: [f64; 2], to: [f64; 2]| {
+        let along = minus(to, from);
+        let length = length(along);
+        if length > 0.0 { [-along[1] / length, along[0] / length] } else { [0.0; 2] }
+    };
+    // The next point that is somewhere else.
+    let other = |index: usize, next: &dyn Fn(usize) -> usize| {
+        let all = std::iter::successors(Some(index), |&index| Some(next(index)));
+        all.take(count).find(|&other| place(other) != place(index)).unwrap_or(index)
+    };
+    let across_corner = |index: usize| {
+        let here = place(index);
+        let [a, b] = [across(place(other(index, &before)), here), across(here, place(other(index, &after)))];
+        let sum = [a[0] + b[0], a[1] + b[1]];
+        let length = length(sum);
+        if length > 0.0 { [sum[0] / length, sum[1] / length] } else { [0.0; 2] }
+    };
+
+    let target = target.map(f64::from);
+    let mut best = (None, f64::INFINITY);
+    // How far it has gone back and ahead, and where it is. The shorter side is next.
+    let mut gone = [0.0; 2];
+    let mut ends = [start; 2];
+
+    for _ in 0..count {
+        let is_ahead = gone[1] <= gone[0];
+        let end = &mut ends[usize::from(is_ahead)];
+        let next = if is_ahead { after(*end) } else { before(*end) };
+        let [a, b] = if is_ahead { [*end, next] } else { [next, *end] };
+        *end = next;
+
+        let along = minus(place(b), place(a));
+        let whole = length(along);
+        gone[usize::from(is_ahead)] += whole;
+
+        if whole <= 0.0 {
+            continue;
+        }
+
+        let to = minus(target, place(a));
+        let distance = |share: f64| {
+            let apart = minus(to, [share * along[0], share * along[1]]);
+            dot(apart, apart)
+        };
+        let closest = (dot(to, along) / (whole * whole)).clamp(0.0, 1.0);
+
+        if distance(closest) >= best.1 {
+            continue;
+        }
+
+        // What is straight across turns evenly from one corner to the other.
+        let [mut from, mut until] = [a, b].map(across_corner);
+
+        if dot(from, from) == 0.0 || dot(until, until) == 0.0 {
+            from = across(place(a), place(b));
+            until = from;
+        }
+
+        let turn = minus(until, from);
+        let (constant, slope, square) = (cross(to, from), cross(to, turn) - cross(along, from), -cross(along, turn));
+
+        let shares = if square.abs() < NOTHING && slope.abs() < NOTHING {
+            [(constant.abs() < NOTHING).then_some(closest), None]
+        } else if square.abs() < NOTHING {
+            [Some(-constant / slope), None]
+        } else {
+            let root = (slope * slope - 4.0 * square * constant).sqrt();
+            [-root, root].map(|root| (!root.is_nan()).then(|| (-slope + root) / (2.0 * square)))
+        };
+
+        for share in shares.into_iter().flatten().filter(|share| (0.0..=1.0).contains(share)) {
+            if distance(share) < best.1 {
+                let [x, y] = place(a);
+                best = (Some([x + share * along[0], y + share * along[1]]), distance(share));
+            }
+        }
+    }
+
+    best.0.map_or(position, |[x, y]| [x as f32, y as f32, position[2]])
 }
 
 /// How well a seam can be seen at a corner: least in dents, and less at sharp corners than on a straight wall.

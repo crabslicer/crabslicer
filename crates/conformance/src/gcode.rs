@@ -3,8 +3,8 @@
 //! G-code in the form in which the reference prints it, and its settings in the form in which it reads them.
 
 use crabslicer_gcode::{
-    Accelerations, Cooling, Filament, Flavor, Gcode, GcodeParams, LiftKind, Object, Retraction, Skirt, Solid, Speeds,
-    Temperatures,
+    Accelerations, Cooling, Filament, Flavor, Gcode, GcodeParams, LiftKind, Object, OverhangSpeed, Retraction, Skirt,
+    Solid, Speeds, Temperatures,
 };
 use crabslicer_geometry::{Point, Region};
 use crabslicer_slicing::find_surfaces;
@@ -72,7 +72,7 @@ pub fn named_gcode(gcode: Gcode) -> Layers {
 /// What reference/gcode_text.cpp reads.
 pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
     let yes = |value: bool| f64::from(u8::from(value));
-    let GcodeParams { speeds, accelerations, filament, retraction, cooling, skirt, temperatures, .. } = *params;
+    let GcodeParams { speeds, accelerations, filament, retraction, cooling, skirt, temperatures, .. } = params;
 
     let mut numbers = infill_numbers(print);
     numbers.push(yes(params.flavor == Flavor::Marlin));
@@ -110,6 +110,23 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
     numbers.extend([temperatures.first_layer_nozzle, temperatures.nozzle].map(f64::from));
     numbers.extend([temperatures.first_layer_bed, temperatures.bed].map(f64::from));
     numbers.extend([params.height_offset, params.position.x as f64, params.position.y as f64]);
+    numbers.push(cooling.first_layer_fan.map_or(-1.0, f64::from));
+    numbers.extend([yes(params.is_precise), retraction.after_wipe]);
+    // Which of OrcaSlicer's choices it is.
+    numbers.push(match cooling.overhang_overlap {
+        None => 0.0,
+        Some(overlap) if overlap >= 0.9 => 1.0,
+        Some(overlap) if overlap >= 0.75 => 2.0,
+        Some(overlap) if overlap >= 0.5 => 3.0,
+        Some(overlap) if overlap >= 0.25 => 4.0,
+        Some(_) => 5.0,
+    });
+    numbers.extend(speeds.overhangs.into_iter().flat_map(|speed| match speed {
+        OverhangSpeed::Absolute(speed) => [speed, 0.0],
+        OverhangSpeed::Percent(percent) => [percent, 1.0],
+    }));
+    numbers.push(params.bed.len() as f64);
+    numbers.extend(params.bed.iter().flat_map(|corner| [corner.x, corner.y].map(|value| value as f64 * 1e-6)));
 
     numbers
 }
@@ -134,7 +151,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
     };
 
     let plain = GcodeParams::usual(0.4);
-    let on_bed = GcodeParams { position: Point::new(110_000_000, 105_123_457), ..plain };
+    let on_bed = GcodeParams { position: Point::new(110_000_000, 105_123_457), ..plain.clone() };
     let modern = GcodeParams {
         flavor: Flavor::Marlin,
         speeds: Speeds {
@@ -173,28 +190,43 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
             ..plain.retraction
         },
         temperatures: Temperatures { first_layer_nozzle: 220, nozzle: 215, first_layer_bed: 60, bed: 55, chamber: 0 },
-        ..on_bed
+        ..on_bed.clone()
     };
-    let with_retraction = |params: GcodeParams, retraction| GcodeParams { retraction, ..params };
-    let with_cooling = |params: GcodeParams, cooling| GcodeParams { cooling, ..params };
-    let with_skirt = |params: GcodeParams, skirt| GcodeParams { skirt, ..params };
+    let precise = GcodeParams {
+        is_precise: true,
+        retraction: Retraction { before_wipe: 30.0, after_wipe: 20.0, ..modern.retraction },
+        ..modern.clone()
+    };
+    // Not much larger than some of the models, so that there is no room to circle next to the edge.
+    let corners = [(95, 90), (125, 90), (125, 120), (95, 120)];
+    let corners = corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000));
+    let little_room = GcodeParams { bed: corners.to_vec(), ..modern.clone() };
+    let overhang_speeds = [
+        OverhangSpeed::Percent(80.0),
+        OverhangSpeed::Absolute(50.0),
+        OverhangSpeed::Absolute(0.0),
+        OverhangSpeed::Percent(15.0),
+    ];
+    let with_retraction = |params: &GcodeParams, retraction| GcodeParams { retraction, ..params.clone() };
+    let with_cooling = |params: &GcodeParams, cooling| GcodeParams { cooling, ..params.clone() };
+    let with_skirt = |params: &GcodeParams, skirt| GcodeParams { skirt, ..params.clone() };
     let long_layers = Cooling { least_layer_time: 60.0, fan_layer_time: 300.0, ..plain.cooling };
 
     vec![
-        ("gcode", print(usual), plain),
-        ("gcode, on the bed", print(uneven), on_bed),
-        ("gcode, modern", print(usual), modern),
-        ("gcode, modern, turned", print(grid), modern),
+        ("gcode", print(usual), plain.clone()),
+        ("gcode, on the bed", print(uneven), on_bed.clone()),
+        ("gcode, modern", print(usual), modern.clone()),
+        ("gcode, modern, turned", print(grid), modern.clone()),
         (
             "gcode, sloped lift",
             print(zigzag),
-            with_retraction(modern, Retraction { lift_kind: LiftKind::Slope, wipe_length: 2.0, ..modern.retraction }),
+            with_retraction(&modern, Retraction { lift_kind: LiftKind::Slope, wipe_length: 2.0, ..modern.retraction }),
         ),
         (
             "gcode, straight lift",
             print(uneven),
             with_retraction(
-                on_bed,
+                &on_bed,
                 Retraction { lift: 0.6, lift_kind: LiftKind::Straight, on_layer_change: true, ..plain.retraction },
             ),
         ),
@@ -202,7 +234,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
             "gcode, slow wipe",
             print(grid),
             with_retraction(
-                modern,
+                &modern,
                 Retraction {
                     wipe_speed: Some(24.0),
                     before_wipe: 0.0,
@@ -215,14 +247,14 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
         (
             "gcode, no retraction",
             print(usual),
-            with_retraction(plain, Retraction { length: 0.0, lift: 0.2, wipes: true, ..plain.retraction }),
+            with_retraction(&plain, Retraction { length: 0.0, lift: 0.2, wipes: true, ..plain.retraction }),
         ),
-        ("gcode, slowed down", print(usual), with_cooling(modern, long_layers)),
+        ("gcode, slowed down", print(usual), with_cooling(&modern, long_layers)),
         (
             "gcode, slowed down but outside",
             print(uneven),
             with_cooling(
-                modern,
+                &modern,
                 Cooling {
                     keeps_outer_wall_speed: true,
                     keeps_fan_on: true,
@@ -239,7 +271,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
             "gcode, not slowed down",
             print(zigzag),
             with_cooling(
-                plain,
+                &plain,
                 Cooling {
                     slows_down: false,
                     layers_without_fan: 3,
@@ -255,11 +287,11 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
             "gcode, skirts",
             print(uneven),
             with_skirt(
-                on_bed,
+                &on_bed,
                 Skirt { loops: 3, distance: 5.5, height: 4, start_angle: 20.0, least_filament: 60.0, width: None },
             ),
         ),
-        ("gcode, no skirt", print(usual), with_skirt(plain, Skirt { loops: 0, ..plain.skirt })),
+        ("gcode, no skirt", print(usual), with_skirt(&plain, Skirt { loops: 0, ..plain.skirt })),
         (
             "gcode, own accelerations",
             print(grid),
@@ -274,7 +306,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
                     small_wall_radius: 20.0,
                     ..plain.speeds
                 },
-                ..plain
+                ..plain.clone()
             },
         ),
         (
@@ -284,7 +316,7 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
                 WallParams { sequence: WallSequence::OuterInner, ..walls },
             )
             .expect(expect),
-            GcodeParams { flavor: Flavor::MarlinLegacy, height_offset: 0.12, seam_gap: 0.3, ..modern },
+            GcodeParams { flavor: Flavor::MarlinLegacy, height_offset: 0.12, seam_gap: 0.3, ..modern.clone() },
         ),
         (
             "gcode, reversed walls",
@@ -299,9 +331,45 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
                 },
             )
             .expect(expect),
-            on_bed,
+            on_bed.clone(),
         ),
-        ("gcode, no walls", print(InfillParams { walls: 0, ..grid }), modern),
-        ("gcode, single wall", print(InfillParams { walls: 1, ..usual }), modern),
+        ("gcode, precise", print(grid), precise),
+        ("gcode, little room", print(usual), little_room),
+        (
+            "gcode, overhangs cooled",
+            print(usual),
+            with_cooling(&modern, Cooling { overhang_overlap: Some(0.5), first_layer_fan: Some(30), ..plain.cooling }),
+        ),
+        (
+            "gcode, overhangs cooled early",
+            print(uneven),
+            GcodeParams {
+                speeds: Speeds { overhangs: overhang_speeds, ..modern.speeds },
+                cooling: Cooling {
+                    overhang_overlap: Some(0.9),
+                    first_layer_fan: Some(20),
+                    layers_without_fan: 0,
+                    full_fan_layer: 7,
+                    ..plain.cooling
+                },
+                ..modern.clone()
+            },
+        ),
+        (
+            "gcode, overhangs cooled late",
+            print(grid),
+            GcodeParams {
+                speeds: Speeds { overhangs: overhang_speeds, ..plain.speeds },
+                cooling: Cooling { overhang_overlap: Some(0.25), ..plain.cooling },
+                ..plain.clone()
+            },
+        ),
+        (
+            "gcode, outer walls cooled",
+            print(usual),
+            with_cooling(&plain, Cooling { overhang_overlap: None, ..plain.cooling }),
+        ),
+        ("gcode, no walls", print(InfillParams { walls: 0, ..grid }), modern.clone()),
+        ("gcode, single wall", print(InfillParams { walls: 1, ..usual }), modern.clone()),
     ]
 }

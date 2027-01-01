@@ -4,7 +4,7 @@
 #include <vector>
 #include "libslic3r/ExPolygon.hpp"
 
-constexpr size_t GCODE_NUMBERS = 80;
+constexpr size_t GCODE_NUMBERS = 110;
 
 // Runs OrcaSlicer's own exporter on the layers of an object with one region, and prints for each layer the heading and
 // its G-code. What comes before the first layer and after the last one is printed with those. The numbers are those of

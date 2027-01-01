@@ -1,11 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCodeWriter.cpp (GCodeFormatter).
+// Ported from OrcaSlicer 2.5.5: GCodeWriter.cpp (GCodeFormatter).
 
 //! Numbers as they are written in G-code.
 
-/// How many digits after the point X, Y, Z and F get, and how many E.
-pub const PLACE_DIGITS: i32 = 3;
-pub const FILAMENT_DIGITS: i32 = 5;
+/// How many digits after the point numbers get.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Digits {
+    /// Of X, Y and Z.
+    pub place: i32,
+    /// Of E.
+    pub filament: i32,
+}
+
+impl Digits {
+    pub const SPEED: i32 = 3;
+
+    pub fn new(is_precise: bool) -> Self {
+        if is_precise { Self { place: 4, filament: 6 } } else { Self { place: 3, filament: 5 } }
+    }
+
+    pub fn of(self, letter: char) -> i32 {
+        match letter {
+            'E' => self.filament,
+            'F' => Self::SPEED,
+            _ => self.place,
+        }
+    }
+}
+
+/// The number that is read back once this one is written.
+pub fn as_written(value: f64, digits: i32) -> f64 {
+    (value * 10f64.powi(digits)).round() * [1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6][digits as usize]
+}
 
 /// Adds a space, the letter and the number, without zeros that say nothing: ` X.5`.
 pub fn push_word(text: &mut String, letter: char, value: f64, digits: i32) {
@@ -30,13 +56,6 @@ pub fn push_word(text: &mut String, letter: char, value: f64, digits: i32) {
     } else if before.is_empty() {
         text.push('0');
     }
-}
-
-/// Whether two places are the same once written.
-pub fn is_same_place(a: f64, b: f64) -> bool {
-    let factor = 10f64.powi(PLACE_DIGITS);
-
-    (a * factor).round() == (b * factor).round()
 }
 
 /// Six digits that count, as C's `%g` writes them.

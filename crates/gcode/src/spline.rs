@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Geometry/Curves.hpp and Geometry/Bicubic.hpp, and from Eigen's FullPivHouseholderQR,
+// Ported from OrcaSlicer 2.5.5: Geometry/Curves.hpp and Geometry/Bicubic.hpp, and from Eigen's FullPivHouseholderQR,
 // which is under the MPL-2.0.
 
 //! A smooth curve through places that belong to rising heights.

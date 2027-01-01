@@ -7,7 +7,7 @@ use crabslicer_toolpaths::{Flows, LayerWalls, Length, LoopKind, WallDirection, W
 
 /// How many numbers the settings of walls may take, and those of any stage.
 pub const WALL_NUMBERS: usize = 51;
-pub const NUMBERS: usize = 171;
+pub const NUMBERS: usize = 201;
 
 /// What reference/walls.cpp reads.
 pub fn wall_numbers(params: &WallParams) -> Vec<f64> {

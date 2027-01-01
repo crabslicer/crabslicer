@@ -136,8 +136,9 @@ And where it differs:
 - **Arcs of over 100,000 moves, and numbers over 10^9**, are more than any printer makes. Such an arc is an error, and
   such a number is not read.
 
-Some of OrcaSlicer's quirks show in its G-code, and are kept: the height is said twice after some layer changes, and when
-the search for a row of seams ends before the top, it starts again two layers down instead of one.
+Some of OrcaSlicer's quirks show in its G-code, and are kept: the height is said twice after some layer changes, and the
+last island of a layer is the one closest to the corner of the bed, since the place of the wipe tower is taken in the wrong
+unit.
 
 The curve through the seams adds up many small numbers, and the last digit depends on how many the processor takes at
 once. The port adds them one after another; the reference is built to do so for that one curve (`reference/spline.cpp`).
@@ -153,8 +154,10 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_flow.cpp` | `crates/toolpaths/tests/flow.rs` | |
 | `fff_print/test_perimeters.cpp` | `crates/toolpaths/tests/grown_tops.rs` | All but those of `top_surface_expansion` |
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
-| `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | |
-| `fff_print/test_printgcode.cpp`, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates and the list of settings |
+| `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs` | Arcs, belt printers, turned axes, more than one nozzle, and height limits of each extruder |
+| `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
+| `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
+| `fff_print/test_printgcode.cpp` of 2.4.2, `test_skirt_brim.cpp` | `crates/gcode/tests/gcode.rs` | Those of brims, supports, estimates and the list of settings |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Those of speeds for each extruder, which 2.4.2 has no settings for |
 | `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs` | The change to a second filament |
 | `libslic3r/test_config.cpp` | | All: they are about the C++ interface to the settings, and files that are not read here |

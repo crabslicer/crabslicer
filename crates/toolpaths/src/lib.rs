@@ -11,6 +11,7 @@ mod infill;
 mod order;
 mod solid;
 mod top;
+mod travel;
 mod walls;
 
 use std::fmt;
@@ -23,6 +24,7 @@ pub use flow::{BridgeLines, Flow};
 pub use infill::{Infill, InfillParams, LineWidths, Pattern, find_fill_areas, make_infill};
 pub use order::{order_by_distance, order_with_directions};
 pub use solid::{FillArea, FillKind};
+pub use travel::{order_round_trip, order_with_least_travel};
 pub use walls::{
     Flows, LayerWalls, Length, LoopKind, OverhangReversal, WallDirection, WallKind, WallLoop, WallParams, WallPath,
     WallSequence, make_walls,

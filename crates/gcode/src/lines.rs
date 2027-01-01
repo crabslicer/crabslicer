@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: ExtrusionEntity.cpp (ExtrusionLoop), Polyline.cpp and Point.cpp.
+// Ported from OrcaSlicer 2.5.5: ExtrusionEntity.cpp (ExtrusionLoop), Polyline.cpp and Point.cpp.
 
 //! Lines as they are printed, and rings of them that can be opened anywhere.
 
@@ -96,6 +96,9 @@ impl Line {
 pub struct Loop {
     pub lines: Vec<Line>,
     pub is_closed: bool,
+    pub is_hole: bool,
+    /// Whether no other wall is outside of it, as of a wall that hangs over all around too.
+    pub is_outermost: bool,
 }
 
 /// A place on a loop: on which line, on which of its segments, and where.
@@ -113,7 +116,12 @@ impl Loop {
     pub fn new(wall: &WallLoop) -> Self {
         let lines = wall.paths.iter().map(|path| Line::new(path.kind.into(), path.points.clone(), &path.flow));
 
-        Self { lines: lines.collect(), is_closed: wall.kind != LoopKind::Open }
+        Self {
+            lines: lines.collect(),
+            is_closed: wall.kind != LoopKind::Open,
+            is_hole: wall.kind == LoopKind::Hole,
+            is_outermost: wall.depth == 0,
+        }
     }
 
     pub fn length(&self) -> f64 {
@@ -348,7 +356,7 @@ mod tests {
     fn square() -> Loop {
         let corners = [(0, 0), (10_000, 0), (10_000, 10_000), (0, 10_000), (0, 0)];
 
-        Loop { lines: vec![line(Role::OuterWall, &corners)], is_closed: true }
+        Loop { lines: vec![line(Role::OuterWall, &corners)], is_closed: true, is_hole: false, is_outermost: true }
     }
 
     fn ends(ring: &Loop) -> (Point, Point) {
@@ -373,7 +381,7 @@ mod tests {
     fn stays_off_overhangs_when_it_can() {
         let overhang = line(Role::OverhangWall, &[(0, 0), (10_000, 0)]);
         let rest = line(Role::OuterWall, &[(10_000, 0), (10_000, 10_000), (0, 10_000), (0, 0)]);
-        let mut ring = Loop { lines: vec![overhang, rest], is_closed: true };
+        let mut ring = Loop { lines: vec![overhang, rest], ..square() };
         let below = Point::new(8_000, -5_000);
 
         ring.open_near(below, false, Scale::STANDARD);

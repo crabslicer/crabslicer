@@ -227,7 +227,7 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
                 (name, Part::whole(heights.len())),
                 (format!("{name}, several objects").leak(), Part::several(heights.len())),
             ] {
-                let gcode = Stage::Gcode(Box::new((print, gcode, parts)));
+                let gcode = Stage::Gcode(Box::new((print, gcode.clone(), parts)));
                 cases.push(Case {
                     name: named(name),
                     mesh: mesh.clone(),

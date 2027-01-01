@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: Print.cpp (_make_skirt), GCode.cpp (find_start_point) and Geometry/ConvexHull.cpp.
+// Ported from OrcaSlicer 2.5.5: Print.cpp (_make_skirt), GCode.cpp (find_start_point) and Geometry/ConvexHull.cpp.
 
 //! Lines around the print that get the filament to flow.
 

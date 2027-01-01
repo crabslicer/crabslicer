@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: AABBTreeLines.hpp.
+// Ported from OrcaSlicer 2.5.5: AABBTreeLines.hpp.
 
 //! Tells how far a place is from the outlines of a layer, and on which side.
 
@@ -47,6 +47,23 @@ impl OutlineTree {
         root.find_least(place, &mut least);
 
         least.sqrt() * self.side(place)
+    }
+
+    /// Where a straight line crosses the outlines, in order.
+    pub fn crossings(&self, from: Place, to: Place) -> Vec<Place> {
+        let mut found = Vec::new();
+
+        if let Some(root) = &self.0 {
+            root.find_crossings((from, to), &mut found);
+        }
+
+        let distance = |place: &Place| {
+            let [x, y] = [place[0] - from[0], place[1] - from[1]];
+            x * x + y * y
+        };
+        found.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+
+        found
     }
 
     /// 1 outside, -1 inside and 0 on an outline.
@@ -110,6 +127,24 @@ impl Node {
         }
     }
 
+    fn find_crossings(&self, line: Line, found: &mut Vec<Place>) {
+        match &self.content {
+            Content::Line(other) => found.extend(crossing(line, *other)),
+            Content::Halves(halves) => {
+                let touches = |half: &Node| {
+                    (0..2).all(|axis| {
+                        let (from, to) = (line.0[axis], line.1[axis]);
+                        half.min[axis] <= from.max(to) && from.min(to) <= half.max[axis]
+                    })
+                };
+
+                for half in halves.iter().filter(|half| touches(half)) {
+                    half.find_crossings(line, found);
+                }
+            }
+        }
+    }
+
     /// How many lines a place has before and after it, looking along an axis. `None` when it is on one.
     fn count_sides(&self, place: Place, axis: usize) -> Option<(u32, u32)> {
         let other = 1 - axis;
@@ -143,6 +178,25 @@ impl Node {
             None
         }
     }
+}
+
+fn crossing((a, b): Line, (c, d): Line) -> Option<Place> {
+    /// In mm². Lines are as good as parallel below this.
+    const LEAST: f64 = 1e-4;
+
+    let minus = |a: Place, b: Place| [a[0] - b[0], a[1] - b[1]];
+    let cross = |a: Place, b: Place| a[0] * b[1] - a[1] * b[0];
+    let (along, other, apart) = (minus(b, a), minus(d, c), minus(a, c));
+    let area = cross(along, other);
+
+    if area.abs() < LEAST {
+        return None;
+    }
+
+    let shares = [cross(other, apart) / area, cross(along, apart) / area];
+    let is_on_both = shares.iter().all(|share| (0.0..=1.0).contains(share));
+
+    is_on_both.then(|| [a[0] + shares[0] * along[0], a[1] + shares[0] * along[1]])
 }
 
 fn distance_squared((a, b): Line, place: Place) -> f64 {

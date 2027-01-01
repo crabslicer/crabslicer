@@ -175,6 +175,20 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     one(print.z_offset);
     coord_t x = coord_t(number());
     coord_t y = coord_t(number());
+    ints(print.initial_layer_fan_speed);
+    print.high_precision_gcode.value = number() != 0;
+    floats(print.retract_after_wipe);
+    ints(print.overhang_fan_threshold);
+    for (auto *speed : { &region.overhang_1_4_speed, &region.overhang_2_4_speed, &region.overhang_3_4_speed,
+                         &region.overhang_4_4_speed }) {
+        double value = number();
+        set_option(*speed, FloatOrPercent(value, number() != 0));
+    }
+    print.printable_area.values.clear();
+    for (size_t corners = size_t(number()); corners > 0; -- corners) {
+        double corner_x = number();
+        print.printable_area.values.emplace_back(corner_x, number());
+    }
 
     print.curr_bed_type.value            = btPEI;
     print.gcode_label_objects.value      = false;

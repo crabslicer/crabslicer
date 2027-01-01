@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCodeWriter.cpp and Extruder.cpp.
+// Ported from OrcaSlicer 2.5.5: GCodeWriter.cpp and Extruder.cpp.
 
 //! Writes single commands, and keeps track of what the printer is doing.
 
 use std::f64::consts::PI;
 use std::fmt::Write;
 
-use crabslicer_geometry::math;
+use crabslicer_geometry::{Point, Polygon, Scale, math};
 
-use crate::format::{FILAMENT_DIGITS, PLACE_DIGITS, general, is_same_place, push_word, rounded_to};
+use crate::format::{Digits, as_written, general, push_word, rounded_to};
 use crate::params::{Flavor, GcodeParams, LiftKind, MachineLimits, Retraction};
 
 /// In millimetres.
@@ -23,6 +23,10 @@ const LEAST_FILAMENT: f64 = 1e-6;
 pub struct Writer {
     pub text: String,
     params: GcodeParams,
+    digits: Digits,
+    /// Where the head can go, in units on the bed. Without corners, nobody knows.
+    bed_outline: Polygon,
+    scale: Scale,
     pub is_first_layer: bool,
     /// Where the head is, in millimetres on the bed.
     pub position: [f64; 3],
@@ -41,6 +45,8 @@ pub struct Writer {
     return_extra: f64,
     /// Where the filament is, if that is counted at all.
     filament: f64,
+    /// What rounding left out of the commands so far, if they are precise.
+    unfed: f64,
     print_acceleration: u32,
     travel_acceleration: u32,
     jerk: f64,
@@ -49,10 +55,13 @@ pub struct Writer {
 }
 
 impl Writer {
-    pub fn new(params: &GcodeParams) -> Self {
+    pub fn new(params: &GcodeParams, scale: Scale) -> Self {
         Self {
             text: String::new(),
-            params: *params,
+            params: params.clone(),
+            digits: Digits::new(params.is_precise),
+            bed_outline: Polygon::new(params.bed.clone()),
+            scale,
             is_first_layer: true,
             position: [0.0, 0.0, 0.0],
             is_position_known: false,
@@ -63,6 +72,7 @@ impl Writer {
             retracted: 0.0,
             return_extra: 0.0,
             filament: 0.0,
+            unfed: 0.0,
             print_acceleration: 0,
             travel_acceleration: 0,
             jerk: 0.0,
@@ -74,7 +84,7 @@ impl Writer {
         self.text.push_str("G1");
 
         for &(letter, value) in words {
-            push_word(&mut self.text, letter, value, if letter == 'E' { FILAMENT_DIGITS } else { PLACE_DIGITS });
+            push_word(&mut self.text, letter, value, self.digits.of(letter));
         }
 
         self.text.push('\n');
@@ -155,8 +165,11 @@ impl Writer {
 
     fn klipper_acceleration(&self, acceleration: u32) -> String {
         let share = self.params.accelerations.in_short_moves;
-        let in_short_moves = share.map(|percent| f64::from(acceleration) * percent / 100.0);
-        let in_short_moves = in_short_moves.map(|value| format!(" ACCEL_TO_DECEL={}", general(value)));
+        // Older versions know the first, newer ones the second.
+        let in_short_moves = share.map(|percent| {
+            let [acceleration, rest] = [f64::from(acceleration) * percent / 100.0, 1.0 - percent / 100.0];
+            format!(" ACCEL_TO_DECEL={} MINIMUM_CRUISE_RATIO={}", general(acceleration), general(rest))
+        });
 
         format!(" ACCEL={acceleration}{}", in_short_moves.unwrap_or_default())
     }
@@ -247,7 +260,7 @@ impl Writer {
         let value = rounded_to(seconds, DIGITS);
 
         let _ = match self.params.flavor {
-            Flavor::Klipper => write!(self.text, "SET_PRESSURE_ADVANCE ADVANCE={value};"),
+            Flavor::Klipper => write!(self.text, "SET_PRESSURE_ADVANCE ADVANCE={value} ;"),
             Flavor::RepRapFirmware => write!(self.text, "M572 D0 S{value};"),
             Flavor::Repetier => write!(self.text, "M233 X{value} Y{value} ;"),
             _ => write!(self.text, "M900 K{value};"),
@@ -345,7 +358,14 @@ impl Writer {
             self.position[0] = target[0];
             self.position[1] = target[1];
         } else {
+            // Lower than it was lifted to: it stays up there until it has arrived.
+            let descends_after = self.lifted > EPSILON
+                && target[2] < self.position[2] - EPSILON
+                && self.is_position_known
+                && (target[0] - self.position[0]).hypot(target[1] - self.position[1]) > EPSILON;
+
             self.lifted = 0.0;
+            self.is_position_known &= !descends_after;
             // OrcaSlicer does not go slower here on the first layer, unlike with other travel.
             self.move_to(target, 60.0 * self.params.speeds.travel);
         }
@@ -367,7 +387,13 @@ impl Writer {
             LiftKind::Spiral if self.is_position_known => {
                 let radius = dz / (2.0 * PI * math::atan(self.lift_slope));
                 let [along_x, along_y] = [radius * (dx / length), radius * (dy / length)];
-                self.spiral_to(target[2], [-along_y, along_x]);
+                let center = [x - along_y, y + along_x];
+
+                if self.has_room_for_circle(center, radius) {
+                    self.spiral_to(target[2], [-along_y, along_x]);
+                } else {
+                    self.go_to_height(target[2]);
+                }
             }
             LiftKind::Slope if self.is_position_known && math::atan2(dz, length) < self.lift_slope => {
                 let slope = math::tan(self.lift_slope);
@@ -392,32 +418,45 @@ impl Writer {
     }
 
     fn spiral_to(&mut self, height: f64, [to_x, to_y]: [f64; 2]) {
-        // Into how many straight pieces the circle is cut.
-        let segments = (8.0 * (0.01 / self.params.resolution)).round().clamp(4.0, 16.0) as i32;
         let [x, y, start] = self.position;
         let (center_x, center_y) = (x + to_x, y + to_y);
         let radius = (to_x * to_x + to_y * to_y).sqrt();
+        let segments = circle_segments(radius, self.params.resolution);
         let start_angle = math::atan2(y - center_y, x - center_x);
 
-        let _ = writeln!(self.text, "G1 F{}", general(self.vertical_speed()));
-
-        let mut place = |x: f64, y: f64, z: f64| {
-            let _ = writeln!(self.text, "G1 X{} Y{} Z{}", general(x), general(y), general(z));
-        };
+        self.command(&[('F', self.vertical_speed())]);
 
         for segment in 1..segments {
             let share = f64::from(segment) / f64::from(segments);
             let angle = start_angle + 2.0 * PI * share;
 
-            place(
-                center_x + radius * math::cos(angle),
-                center_y + radius * math::sin(angle),
-                start + (height - start) * share,
-            );
+            self.command(&[
+                ('X', center_x + radius * math::cos(angle)),
+                ('Y', center_y + radius * math::sin(angle)),
+                ('Z', start + (height - start) * share),
+            ]);
         }
 
-        place(x, y, height);
+        self.command(&[('X', x), ('Y', y), ('Z', height)]);
         self.position[2] = height;
+    }
+
+    /// Whether the head can go around `center` without leaving the bed.
+    fn has_room_for_circle(&self, [x, y]: [f64; 2], radius: f64) -> bool {
+        let corners = &self.bed_outline.points;
+
+        if corners.len() < 3 {
+            return true;
+        }
+
+        let center = Point::new(self.scale.scaled(x) as i64, self.scale.scaled(y) as i64);
+        let radius = self.scale.scaled(radius);
+
+        self.bed_outline.contains(center)
+            && corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .all(|(&from, &to)| distance_squared(center, from, to) >= radius * radius)
     }
 
     /// Whether going to a layer at `height` moves the head, or it is above that anyway.
@@ -451,7 +490,37 @@ impl Writer {
     }
 
     pub fn is_at_height(&self, height: f64) -> bool {
-        is_same_place(self.position[2], height)
+        self.as_written(self.position[2]) == self.as_written(height)
+    }
+
+    /// The coordinate that is read back once this one is written.
+    pub fn as_written(&self, place: f64) -> f64 {
+        as_written(place, self.digits.place)
+    }
+
+    /// What a custom command may have changed is set again when it is needed.
+    pub fn forget_motion(&mut self, text: &str) {
+        for line in text.lines() {
+            let line = line.to_ascii_uppercase();
+            let line = line.split(';').next().unwrap_or_default();
+            let (code, words) = line.trim_start().split_once([' ', '\t']).unwrap_or((line.trim(), ""));
+
+            let (changes_acceleration, changes_jerk) = match code {
+                "M204" | "M201" | "M202" => (true, false),
+                "M205" | "M207" | "M566" => (false, words.contains(['X', 'Y'])),
+                "SET_VELOCITY_LIMIT" => (words.contains("ACCEL="), words.contains("SQUARE_CORNER_VELOCITY=")),
+                _ => (false, false),
+            };
+
+            if changes_acceleration {
+                self.print_acceleration = 0;
+                self.travel_acceleration = 0;
+            }
+
+            if changes_jerk {
+                self.jerk = 0.0;
+            }
+        }
     }
 
     pub fn lift_next_travel(&mut self) {
@@ -487,7 +556,16 @@ impl Writer {
     /// What to write to feed this much filament.
     fn feed(&mut self, length: f64) -> f64 {
         if !self.params.is_filament_absolute {
-            return length;
+            if !self.params.is_precise || length == 0.0 {
+                return length;
+            }
+
+            // So that many short lines do not all err to the same side.
+            let wanted = length + self.unfed;
+            let written = as_written(wanted, self.digits.filament);
+            self.unfed = wanted - written;
+
+            return written;
         }
 
         self.filament += length;
@@ -549,6 +627,32 @@ impl Writer {
 /// Millimetres a second, rounded, to millimetres a minute.
 fn whole_speed(speed: f64) -> f64 {
     (speed + 0.5).floor() * 60.0
+}
+
+/// Into how many straight lines a circle is cut, to be off by no more than `tolerance` millimetres.
+fn circle_segments(radius: f64, tolerance: f64) -> i32 {
+    const MOST: f64 = 128.0;
+
+    if tolerance <= 0.0 {
+        return MOST as i32;
+    }
+
+    let rest = radius - tolerance;
+    let count = if rest < EPSILON { 2.0 } else { (2.0 * PI / (2.0 * math::acos(rest / radius))).ceil() };
+
+    count.clamp(8.0, MOST) as i32
+}
+
+/// From a point to the closest of a straight line, squared.
+fn distance_squared(point: Point, from: Point, to: Point) -> f64 {
+    let along = [(to.x - from.x) as f64, (to.y - from.y) as f64];
+    let offset = [(point.x - from.x) as f64, (point.y - from.y) as f64];
+    let length = along[0] * along[0] + along[1] * along[1];
+    let share = if length == 0.0 { 0.0 } else { (along[0] * offset[0] + along[1] * offset[1]) / length };
+    let share = share.clamp(0.0, 1.0);
+    let rest = [offset[0] - share * along[0], offset[1] - share * along[1]];
+
+    rest[0] * rest[0] + rest[1] * rest[1]
 }
 
 /// Both in percent. A fan that turns at all gets at least the `weakest`.

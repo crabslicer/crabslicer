@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCode/CoolingBuffer.cpp.
+// Ported from OrcaSlicer 2.5.5: GCode/CoolingBuffer.cpp.
 
 //! Gives each layer time to harden: prints short ones slower, and sets the fan. Works on the text of a layer, where
 //! the export left markers.
@@ -58,7 +58,10 @@ impl Step {
 
 pub struct Cooler {
     params: Cooling,
+    /// The usual speed of the last layer.
     fan: Option<u32>,
+    /// What the fan was last told.
+    current_fan: Option<u32>,
     additional_fan: Option<u32>,
     is_filament_absolute: bool,
     head: Head,
@@ -80,6 +83,7 @@ impl Cooler {
         Self {
             params: params.cooling,
             fan: None,
+            current_fan: None,
             additional_fan: None,
             is_filament_absolute: params.is_filament_absolute,
             head,
@@ -102,6 +106,11 @@ impl Cooler {
     fn fans(&self, layer: usize, time: f32) -> (u32, Option<u32>, Option<u32>) {
         let params = &self.params;
         let until = params.layers_without_fan as usize;
+        let first = params.first_layer_fan.filter(|_| until == 0);
+
+        if let (0, Some(speed)) = (layer, first) {
+            return (speed, None, None);
+        }
 
         if layer < until {
             return (0, None, None);
@@ -122,9 +131,22 @@ impl Cooler {
         let full = params.full_fan_layer as usize;
 
         if layer + 1 < full {
-            let factor = (layer + 1 - until) as f32 / (full - until) as f32;
-            usual = (usual as f32 * factor + 0.5) as u32;
-            overhang = (overhang as f32 * factor + 0.5) as u32;
+            let risen = |speed: u32| {
+                let speed = speed as f32;
+
+                let risen = if let Some(first) = first {
+                    // From that of the first layer.
+                    let first = first as f32;
+                    first + layer as f32 / (full - 1) as f32 * (speed - first)
+                } else {
+                    speed * ((layer + 1 - until) as f32 / (full - until) as f32)
+                };
+
+                (risen + 0.5) as u32
+            };
+
+            usual = risen(usual);
+            overhang = risen(overhang);
         }
 
         let overhang = (overhang > usual).then_some(overhang);
@@ -256,8 +278,10 @@ impl Cooler {
         let (usual, overhang, internal_bridge) = self.fans(layer, time);
         let weakest = self.params.weakest_fan;
 
-        if self.fan != Some(usual) {
+        // The layer before may have ended over nothing.
+        if [self.fan, self.current_fan] != [Some(usual); 2] {
             self.fan = Some(usual);
+            self.current_fan = Some(usual);
             out.push_str(&fan_command(usual, weakest));
         }
 
@@ -300,7 +324,11 @@ impl Cooler {
             if has_changed {
                 let over_nothing = overhang.filter(|_| is_over_nothing);
                 let over_sparse = internal_bridge.filter(|_| is_over_sparse);
-                out.push_str(&fan_command(over_nothing.or(over_sparse).unwrap_or(usual), weakest));
+                let speed = over_nothing.or(over_sparse).unwrap_or(usual);
+
+                if self.current_fan.replace(speed) != Some(speed) {
+                    out.push_str(&fan_command(speed, weakest));
+                }
             }
         }
 

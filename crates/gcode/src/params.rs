@@ -25,6 +25,15 @@ impl Flavor {
     }
 }
 
+/// How fast walls are that hang over what is below them. Zero is as fast as others.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OverhangSpeed {
+    /// In millimetres a second.
+    Absolute(f64),
+    /// Of the speed of the wall.
+    Percent(f64),
+}
+
 /// In millimetres a second. A line's speed of zero stands for as fast as the filament melts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speeds {
@@ -50,6 +59,9 @@ pub struct Speeds {
     pub small_wall_radius: f64,
     /// Over how many layers the speed rises from that of the first layer.
     pub slow_layers: u32,
+    /// Where up to a quarter of the width, a half, three quarters or nearly all of it hangs over. Nothing is printed
+    /// slower yet: these only tell where a line may be cut for the fan.
+    pub overhangs: [OverhangSpeed; 4],
 }
 
 /// In millimetres a second, each second. Zero is as `usual`; when that is zero too, the printer's own are left as they
@@ -161,6 +173,8 @@ pub struct Retraction {
     pub on_layer_change: bool,
     /// How much of it is done before wiping, in percent.
     pub before_wipe: f64,
+    /// How much of it is done after wiping, in percent, as far as that is left.
+    pub after_wipe: f64,
     /// Goes back over the line just printed first.
     pub wipes: bool,
     pub wipe_length: f64,
@@ -187,6 +201,8 @@ pub struct Cooling {
     pub fan_max: f64,
     /// How many layers are printed without a fan, so that they stick to the bed.
     pub layers_without_fan: u32,
+    /// Of the first layer, when it is not printed without one.
+    pub first_layer_fan: Option<u32>,
     /// The fan speeds up until this layer, counted from one. Zero is at once.
     pub full_fan_layer: u32,
     /// Layers that take less time than this get more fan, up to the most.
@@ -206,8 +222,9 @@ pub struct Cooling {
     pub weakest_fan: u32,
     /// Whether overhangs and bridges have a fan speed of their own.
     pub knows_overhangs: bool,
-    /// Treats all outer walls as overhangs.
-    pub cools_outer_walls: bool,
+    /// Walls are cooled as overhangs where no more than this share of their width lies on what is below. `None` cools all
+    /// outer walls.
+    pub overhang_overlap: Option<f64>,
     /// Of a second fan, where the printer has one.
     pub additional_fan: Option<u32>,
     /// Of one that cleans the air, while it prints and once it is done.
@@ -241,7 +258,7 @@ pub struct Temperatures {
     pub chamber: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GcodeParams {
     pub flavor: Flavor,
     pub speeds: Speeds,
@@ -260,10 +277,14 @@ pub struct GcodeParams {
     pub height_offset: f64,
     /// Where on the bed the objects count from, such as its middle.
     pub position: Point,
+    /// The corners of the bed, in units. The head does not circle beyond them. Without any, nobody knows where it ends.
+    pub bed: Vec<Point>,
     /// Lines may be off by this much, in millimetres, to need fewer commands.
     pub resolution: f64,
     /// Counts the filament from the last retraction, instead of from the last command.
     pub is_filament_absolute: bool,
+    /// Writes one digit more than usual.
+    pub is_precise: bool,
     /// Marlin 2: whether the printer notes how far it is, to go on after the power was out. `None` leaves it as it is.
     pub survives_power_loss: Option<bool>,
 }
@@ -290,6 +311,7 @@ impl GcodeParams {
                 small_walls: 30.0,
                 small_wall_radius: 0.0,
                 slow_layers: 0,
+                overhangs: [OverhangSpeed::Absolute(0.0); 4],
             },
             accelerations: Accelerations {
                 usual: 500.0,
@@ -317,6 +339,7 @@ impl GcodeParams {
                 least_travel: 2.0,
                 on_layer_change: false,
                 before_wipe: 100.0,
+                after_wipe: 0.0,
                 wipes: false,
                 wipe_length: 1.0,
                 wipe_speed: None,
@@ -332,6 +355,7 @@ impl GcodeParams {
                 fan_min: 20.0,
                 fan_max: 100.0,
                 layers_without_fan: 1,
+                first_layer_fan: None,
                 full_fan_layer: 0,
                 fan_layer_time: 60.0,
                 overhang_fan: 100,
@@ -343,7 +367,7 @@ impl GcodeParams {
                 keeps_fan_on: false,
                 weakest_fan: 0,
                 knows_overhangs: true,
-                cools_outer_walls: false,
+                overhang_overlap: Some(0.05),
                 additional_fan: None,
                 exhaust_fan: None,
                 exhaust_fan_after: None,
@@ -359,8 +383,10 @@ impl GcodeParams {
             seam_gap: 0.1 * nozzle_diameter,
             height_offset: 0.0,
             position: Point::default(),
+            bed: Vec::new(),
             resolution: 0.01,
             is_filament_absolute: false,
+            is_precise: false,
             survives_power_loss: None,
         }
     }
@@ -400,6 +426,9 @@ impl GcodeParams {
             *accelerations;
         let Accelerations { bridge, sparse, solid, top, limit, travel_limit, .. } = *accelerations;
         let corners = [jerks.usual, jerks.outer_wall, jerks.inner_wall, jerks.top, jerks.infill, jerks.first_layer];
+        let overhangs = speeds.overhangs.map(|speed| match speed {
+            OverhangSpeed::Absolute(value) | OverhangSpeed::Percent(value) => value,
+        });
         let limits = self.limits.map(|limits| [limits.accelerations, limits.speeds, limits.jerks].concat());
         let limits = limits.into_iter().flatten().chain(
             self.limits
@@ -441,22 +470,32 @@ impl GcodeParams {
                 .into_iter()
                 .chain(lengths)
                 .chain(corners)
+                .chain(overhangs)
                 .chain(limits)
                 .chain([filament.max_volume, limit, travel_limit])
                 .all(is_usable)
                 && (0.1..=100.0).contains(&filament.diameter)
                 && ratios.into_iter().chain(others.into_iter().flatten()).all(is_ratio);
 
-        let fans =
-            [cooling.internal_bridge_fan, cooling.additional_fan, cooling.exhaust_fan, cooling.exhaust_fan_after];
-        let is_rest_usable = [retraction.before_wipe, cooling.fan_min, cooling.fan_max].into_iter().all(is_percent)
+        let fans = [
+            cooling.first_layer_fan,
+            cooling.internal_bridge_fan,
+            cooling.additional_fan,
+            cooling.exhaust_fan,
+            cooling.exhaust_fan_after,
+        ];
+        let percents = [retraction.before_wipe, retraction.after_wipe, cooling.fan_min, cooling.fan_max];
+        let is_near = |point: &Point| point.x.unsigned_abs().max(point.y.unsigned_abs()) <= FURTHEST;
+        let is_rest_usable = percents.into_iter().all(is_percent)
+            && cooling.overhang_overlap.is_none_or(|overlap| (0.0..=1.0).contains(&overlap))
             && (0.1..=89.0).contains(&retraction.lift_slope)
             && (-360.0..=360.0).contains(&skirt.start_angle)
             && [cooling.overhang_fan, cooling.weakest_fan].into_iter().all(is_fan)
             && fans.into_iter().flatten().all(is_fan)
             && skirt.loops <= 1000
             && self.height_offset.abs() <= 100.0
-            && self.position.x.unsigned_abs().max(self.position.y.unsigned_abs()) <= FURTHEST;
+            && is_near(&self.position)
+            && self.bed.iter().all(is_near);
         let Temperatures { first_layer_nozzle, nozzle, first_layer_bed, bed, chamber } = *temperatures;
         let hottest = [first_layer_nozzle, nozzle, first_layer_bed, bed, chamber];
 

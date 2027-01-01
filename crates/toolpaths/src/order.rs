@@ -78,7 +78,7 @@ pub fn order_with_directions(
 }
 
 /// The shortest way through all items, found by lengthening the shortest ways through fewer of them.
-fn best_order(
+pub(crate) fn best_order(
     items: &[(Point, Point)],
     start: Option<Point>,
     is_reversible: impl Fn(usize) -> bool,

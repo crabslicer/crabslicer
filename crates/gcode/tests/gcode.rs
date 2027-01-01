@@ -195,7 +195,7 @@ fn refuses_settings_that_make_no_sense() {
     let print = InfillParams::usual(0.4, 0.2);
     let usual = GcodeParams::usual(0.4);
 
-    let refused: [fn(&mut GcodeParams); 9] = [
+    let refused: [fn(&mut GcodeParams); 11] = [
         |params| params.speeds.travel = 0.0,
         |params| params.speeds.outer_wall = f64::NAN,
         |params| params.speeds.skirt = -10.0,
@@ -205,16 +205,18 @@ fn refuses_settings_that_make_no_sense() {
         |params| params.cooling.overhang_fan = 200,
         |params| params.cooling.least_speed = 0.0,
         |params| params.temperatures.nozzle = 2000,
+        |params| params.cooling.overhang_overlap = Some(1.5),
+        |params| params.bed = vec![Point::new(i64::MIN, 0)],
     ];
 
     for (number, spoil) in refused.iter().enumerate() {
-        let mut params = usual;
+        let mut params = usual.clone();
         spoil(&mut params);
         assert_eq!(try_print(&layers, &print, &params, &|| false), Err(GcodeError::OutOfRange), "setting {number}");
     }
 
     // As fast as the filament melts, but nobody said how fast that is.
-    let mut params = usual;
+    let mut params = usual.clone();
     params.speeds.sparse = 0.0;
     assert!(try_print(&layers, &print, &params, &|| false).is_ok());
     params.filament.max_volume = 0.0;
@@ -263,5 +265,59 @@ fn finishes_each_copy_before_the_next() {
 
         // The low one is between the others until it is done, and the last is the closest to the corner of the bed.
         assert_eq!(visits, if number < 4 { &[2, 1, 0][..] } else { &[2, 0] }, "{number}");
+    }
+}
+
+#[test]
+fn cools_walls_that_hang_over() {
+    let print = InfillParams::usual(0.4, 0.2);
+    // Each layer hangs over by 0.1 mm, a quarter of a line, on all sides.
+    let layers: Vec<_> = (0..10)
+        .map(|number| {
+            let (from, to) = (-number * MM / 10, 20 * MM + number * MM / 10);
+            let corners = [(from, from), (to, from), (to, to), (from, to)];
+            vec![Region::new(Polygon::new(corners.map(|(x, y)| Point::new(x, y)).to_vec()), vec![])]
+        })
+        .collect();
+    let has_full_fan = |overlap: Option<f64>| {
+        let mut params = GcodeParams::usual(0.4);
+        params.cooling.overhang_overlap = overlap;
+        params.cooling.slows_down = false;
+        params.cooling.fan_max = 20.0;
+        let gcode = try_print(&layers, &print, &params, &|| false).unwrap();
+        gcode.layers[5].contains("M106 S255")
+    };
+
+    assert!(has_full_fan(None));
+    assert!(has_full_fan(Some(0.9)));
+    assert!(!has_full_fan(Some(0.5)));
+}
+
+#[test]
+fn islands_of_all_copies_are_one_tour() {
+    let (print, params) = (InfillParams::usual(0.4, 0.2), GcodeParams::usual(0.4));
+    let moved = |x: i64| {
+        let mut region = block(10);
+        region.outline.points.iter_mut().for_each(|point| point.x += x * MM);
+        region
+    };
+    // Two copies side by side, each of two blocks far apart, so that the blocks of one lie between those of the other.
+    let layers = vec![vec![moved(0), moved(100)]; 3];
+    let walls = make_walls(&layers, &WallParams::usual(0.4, 0.2).unwrap(), &|| false).unwrap();
+    let surfaces = find_surfaces(&layers, &SurfaceParams::default(), &|| false).unwrap();
+    let areas = find_fill_areas(&layers, &surfaces, &walls, &print, &|| false).unwrap();
+    let infill = make_infill(&areas, &print, &|| false).unwrap();
+    let copies = [Point::default(), Point::new(50 * MM, 0)];
+    let object = Object { solid: Solid { layers: &layers, copies: &copies }, walls: &walls, infill: &infill };
+    let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
+
+    for layer in &gcode.layers[1..] {
+        let lines = layer.lines().filter(|line| line.starts_with("G1 X") && line.contains(" E"));
+        let mut visits: Vec<i64> = lines.map(|line| (word(line, 'X').unwrap() / 50.0).round() as i64).collect();
+        visits.dedup();
+
+        let travel: i64 = visits.windows(2).map(|pair| (pair[0] - pair[1]).abs()).sum();
+        assert_eq!((visits.len(), *visits.last().unwrap()), (4, 0), "{visits:?}");
+        assert!(travel <= 5, "{visits:?}");
     }
 }

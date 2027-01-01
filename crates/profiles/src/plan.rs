@@ -6,7 +6,7 @@
 
 use crabslicer_gcode::{
     Accelerations, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits,
-    OtherFlowRatios, Retraction, Skirt, Solid, Speeds, Temperatures, first_layer_outline,
+    OtherFlowRatios, OverhangSpeed, Retraction, Skirt, Solid, Speeds, Temperatures, first_layer_outline,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
@@ -141,10 +141,7 @@ impl Plan {
     /// Whether all of the print, with its skirt, is where the printer can print.
     pub fn check_place(&self, facts: &PrintFacts, solids: &[Solid]) -> Result<(), ProfileError> {
         let scale = Scale::default();
-        let area = |key: &str| {
-            let points = self.settings.points(key).into_iter();
-            Polygon::new(points.map(|[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64)).collect())
-        };
+        let area = |key: &str| Polygon::new(self.settings.corners(key));
         let (bed, excluded) = (area("printable_area"), area("bed_exclude_area"));
         let most = self.settings.number("printable_height", 0);
 
@@ -251,6 +248,14 @@ impl Settings {
             Some(Item::Percent(percent)) => Length::Percent(*percent),
             _ => Length::Millimetres(self.number(key, 0)),
         }
+    }
+
+    /// The corners of a part of the bed, in units.
+    fn corners(&self, key: &str) -> Vec<Point> {
+        let scale = Scale::default();
+        let corner = |[x, y]: [f64; 2]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64);
+
+        self.points(key).into_iter().map(corner).collect()
     }
 
     fn count_of(&self, key: &str) -> u32 {
@@ -502,6 +507,8 @@ impl Settings {
             height_offset: number("z_offset"),
             position: Point::new(middle(0), middle(1)),
             resolution: number("resolution"),
+            bed: self.corners("printable_area"),
+            is_precise: false,
             is_filament_absolute: !self.is("use_relative_e_distances"),
             survives_power_loss: survives,
         })
@@ -527,6 +534,12 @@ impl Settings {
             small_walls: self.amount("small_perimeter_speed"),
             small_wall_radius: number("small_perimeter_threshold"),
             slow_layers: self.count_of("slow_down_layers"),
+            overhangs: ["overhang_1_4_speed", "overhang_2_4_speed", "overhang_3_4_speed", "overhang_4_4_speed"].map(
+                |key| match self.item(key, 0) {
+                    Some(Item::Percent(percent)) => OverhangSpeed::Percent(*percent),
+                    _ => OverhangSpeed::Absolute(number(key)),
+                },
+            ),
         }
     }
 
@@ -647,6 +660,7 @@ impl Settings {
             least_travel: number("retraction_minimum_travel"),
             on_layer_change: self.is("retract_when_changing_layer"),
             before_wipe: number("retract_before_wipe"),
+            after_wipe: 0.0,
             wipes: self.is("wipe"),
             wipe_length: number("wipe_distance"),
             wipe_speed: (!self.is("role_based_wipe_speed")).then(|| self.amount("wipe_speed")),
@@ -674,6 +688,7 @@ impl Settings {
             fan_min: number("fan_min_speed"),
             fan_max: number("fan_max_speed"),
             layers_without_fan: self.count_of("close_fan_the_first_x_layers"),
+            first_layer_fan: None,
             full_fan_layer: self.count_of("full_fan_speed_layer"),
             fan_layer_time: number("fan_cooling_layer_time"),
             overhang_fan: self.count_of("overhang_fan_speed"),
@@ -685,7 +700,14 @@ impl Settings {
             keeps_fan_on: self.is("reduce_fan_stop_start_freq"),
             weakest_fan: self.count_of("part_cooling_fan_min_pwm"),
             knows_overhangs: self.is("enable_overhang_bridge_fan"),
-            cools_outer_walls: self.choice("overhang_fan_threshold") == "0%",
+            overhang_overlap: match self.choice("overhang_fan_threshold") {
+                "0%" => None,
+                "10%" => Some(0.9),
+                "25%" => Some(0.75),
+                "50%" => Some(0.5),
+                "75%" => Some(0.25),
+                _ => Some(0.05),
+            },
             additional_fan: self.is("auxiliary_fan").then(|| self.count_of("additional_cooling_fan_speed")),
             exhaust_fan: exhaust("activate_air_filtration_during_print", "during_print_exhaust_fan_speed"),
             exhaust_fan_after: exhaust("activate_air_filtration_on_completion", "complete_print_exhaust_fan_speed"),

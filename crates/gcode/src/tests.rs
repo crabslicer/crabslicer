@@ -3,6 +3,8 @@
 //! OrcaSlicer's tests of its writer (test_gcodewriter.cpp), and some of the cooling, which cannot be reached from
 //! outside.
 
+use crabslicer_geometry::{Point, Scale};
+
 use crate::cooling::{Cooler, LINE_END, OUTER_WALL, OVERHANG_END, OVERHANG_START, SET_SPEED};
 use crate::params::{Flavor, GcodeParams, LiftKind};
 use crate::writer::Writer;
@@ -16,7 +18,7 @@ fn speeds_have_a_fixed_point() {
     for (speed, expected) in
         [(99999.123, "G1 F99999.123\n"), (1.0, "G1 F1\n"), (203.200022, "G1 F203.2\n"), (203.200522, "G1 F203.201\n")]
     {
-        let mut writer = Writer::new(&usual());
+        let mut writer = Writer::new(&usual(), Scale::STANDARD);
         writer.set_speed(speed, "");
         assert_eq!(writer.text, expected);
     }
@@ -25,7 +27,7 @@ fn speeds_have_a_fixed_point() {
 #[test]
 fn each_firmware_has_its_own_words() {
     let said = |flavor: Flavor, tell: &dyn Fn(&mut Writer)| {
-        let mut writer = Writer::new(&GcodeParams { flavor, ..usual() });
+        let mut writer = Writer::new(&GcodeParams { flavor, ..usual() }, Scale::STANDARD);
         tell(&mut writer);
         writer.text
     };
@@ -35,7 +37,7 @@ fn each_firmware_has_its_own_words() {
     for (flavor, acceleration, pressure) in [
         (Flavor::MarlinLegacy, "M204 S3000", "M900 K0.04"),
         (Flavor::Marlin, "M204 P3000", "M900 K0.04"),
-        (Flavor::Klipper, "SET_VELOCITY_LIMIT ACCEL=3000", "SET_PRESSURE_ADVANCE ADVANCE=0.04"),
+        (Flavor::Klipper, "SET_VELOCITY_LIMIT ACCEL=3000", "SET_PRESSURE_ADVANCE ADVANCE=0.04 "),
         (Flavor::RepRapFirmware, "M204 P3000", "M572 D0 S0.04"),
         (Flavor::Repetier, "M201 X3000 Y3000", "M233 X0.04 Y0.04 "),
     ] {
@@ -50,7 +52,7 @@ fn lifted(lift: f64, lift_kind: LiftKind) -> String {
     params.retraction.lift = lift;
     params.retraction.lift_kind = lift_kind;
 
-    let mut writer = Writer::new(&params);
+    let mut writer = Writer::new(&params, Scale::STANDARD);
     writer.travel_to([0.0, 0.0, 1.0], true);
     writer.lift_next_travel();
     writer.text.clear();
@@ -67,14 +69,71 @@ fn lifts_the_nozzle_when_asked_to() {
 
     // At three degrees, half a millimetre up takes 9.54 mm.
     assert_eq!(lifted(0.5, LiftKind::Slope), "G1 X9.541 Y0 Z1.5 F7200\nG1 X10 Y0 Z1.5 F7200\nG1 Z1 F7200\n");
-    assert_eq!(lifted(0.5, LiftKind::Spiral).lines().count(), 11);
+    assert_eq!(lifted(0.5, LiftKind::Spiral).lines().count(), 31);
+}
+
+#[test]
+fn circles_only_where_there_is_room() {
+    let lift = |size: i64| {
+        let mut params = usual();
+        params.retraction.lift = 0.5;
+        params.retraction.lift_kind = LiftKind::Spiral;
+        let corners = [(-size, -size), (size, -size), (size, size), (-size, size)];
+        params.bed = corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000)).to_vec();
+
+        let mut writer = Writer::new(&params, Scale::STANDARD);
+        writer.travel_to([0.0, 0.0, 1.0], true);
+        writer.lift_next_travel();
+        writer.text.clear();
+        writer.travel_to([10.0, 0.0, 1.0], false);
+        writer.text
+    };
+
+    // The circle is three millimetres wide.
+    assert_eq!(lift(2), "G1 Z1.5 F7200\nG1 X10 Y0 Z1.5 F7200\n");
+    assert!(lift(4).lines().count() > 9);
+}
+
+#[test]
+fn precise_commands_add_up_to_what_is_fed() {
+    const MOVES: i32 = 100;
+    const LENGTH: f64 = 0.0003061;
+
+    let fed = |is_precise: bool| {
+        let mut writer = Writer::new(&GcodeParams { is_precise, ..usual() }, Scale::STANDARD);
+        (1..=MOVES).for_each(|number| writer.extrude_to([0.1 * f64::from(number), 0.0], LENGTH));
+
+        let lengths = writer.text.lines().filter_map(|line| line.split_once(" E")?.1.parse::<f64>().ok());
+        lengths.sum::<f64>()
+    };
+
+    assert!((fed(true) - f64::from(MOVES) * LENGTH).abs() < 0.5e-6 + 1e-12);
+    // Each is rounded up.
+    assert!((fed(false) - f64::from(MOVES) * 0.00031).abs() < 1e-12);
+}
+
+#[test]
+fn sets_again_what_a_custom_command_changed() {
+    let mut writer = Writer::new(&GcodeParams { flavor: Flavor::Marlin, ..usual() }, Scale::STANDARD);
+    let set = |writer: &mut Writer| {
+        writer.text.clear();
+        writer.set_motion(6000, 8.0, false);
+        writer.text.clone()
+    };
+    let all = set(&mut writer);
+    assert_eq!((all.lines().count(), set(&mut writer).as_str()), (2, ""));
+
+    writer.forget_motion("M104 S200\n; M204 S100\nM205 Z1");
+    assert_eq!(set(&mut writer), "");
+    writer.forget_motion("M204 S5000\nm205 x5 y5");
+    assert_eq!(set(&mut writer), all);
 }
 
 #[test]
 fn does_not_say_twice_what_the_printer_knows() {
     let mut params = usual();
     params.flavor = Flavor::Marlin;
-    let mut writer = Writer::new(&params);
+    let mut writer = Writer::new(&params, Scale::STANDARD);
 
     writer.set_print_acceleration(500);
     writer.set_print_acceleration(500);
@@ -145,5 +204,28 @@ fn blows_harder_at_short_layers_and_overhangs() {
     let overhang = format!("{OVERHANG_START}\n{}{OVERHANG_END}\n", layer(50.0));
     assert_eq!(fans(&overhang, 1), ["M106 S0", "M106 S255", "M106 S0"]);
     // Not on the first layer, which has to stick to the bed.
-    assert_eq!(fans(&overhang, 0), ["M106 S0", "M106 S0"]);
+    assert_eq!(fans(&overhang, 0), ["M106 S0"]);
+}
+
+#[test]
+fn the_fan_rises_from_that_of_the_first_layer() {
+    let mut params = usual();
+    params.cooling.layers_without_fan = 0;
+    params.cooling.first_layer_fan = Some(20);
+    params.cooling.full_fan_layer = 5;
+
+    let mut cooler = Cooler::new(&params);
+    let mut fan = |layer_number| cooler.cool(&layer(0.1), layer_number).lines().next().unwrap().to_owned();
+
+    // From 20 to 100 percent, in four steps of 20.
+    assert_eq!([0, 1, 2, 3, 4].map(&mut fan), ["M106 S51", "M106 S102", "M106 S153", "M106 S204", "M106 S255"]);
+}
+
+#[test]
+fn a_layer_ends_what_the_one_before_began() {
+    let mut cooler = Cooler::new(&usual());
+    let overhang = format!("{OVERHANG_START}\n{}", layer(50.0));
+
+    assert!(cooler.cool(&overhang, 1).contains("M106 S255"));
+    assert!(cooler.cool(&layer(50.0), 2).starts_with("M106 S0\n"));
 }

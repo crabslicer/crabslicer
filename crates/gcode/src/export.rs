@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.4.2: GCode.cpp and ShortestPath.cpp (chain_print_object_instances).
+// Ported from OrcaSlicer 2.5.5: GCode.cpp.
 
 //! Prints layer after layer: which line comes next, how the head gets there, and how fast.
 
@@ -7,7 +7,9 @@ use std::f64::consts::PI;
 use std::fmt::Write;
 
 use crabslicer_geometry::{Bounds, Point, Region, Scale, path_length, simplify_path};
-use crabslicer_toolpaths::{Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_with_directions};
+use crabslicer_toolpaths::{
+    Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_round_trip, order_with_least_travel,
+};
 
 use crate::cooling::{
     Cooler, INTERNAL_BRIDGE_END, INTERNAL_BRIDGE_START, LINE_END, OUTER_WALL, OVERHANG_END, OVERHANG_START, SET_SPEED,
@@ -15,6 +17,8 @@ use crate::cooling::{
 };
 use crate::format::general;
 use crate::lines::{Line, Loop, Role, shorten};
+use crate::outline_tree::OutlineTree;
+use crate::overhangs::{Step, cut_at_overhangs};
 use crate::params::{Flavor, GcodeParams};
 use crate::seams::{LayerInput, Seams};
 use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
@@ -202,19 +206,94 @@ impl<'a> Ready<'a> {
     /// What is printed in a layer, if anything.
     fn islands(&self, layer: usize) -> Option<Vec<Island<'_>>> {
         let islands = sort_into_islands(self.layers.get(layer)?, &self.solid.layers[layer]);
-        islands.iter().any(|(walls, fills)| !walls.is_empty() || !fills.is_empty()).then_some(islands)
+        (!islands.iter().all(is_empty)).then_some(islands)
     }
 }
 
-/// Which of these to print after which: always the closest next. Gives their numbers.
-///
-/// OrcaSlicer ends at the corner of the bed, or next to it: it means the place of a wipe tower, in millimetres, but
-/// takes the numbers as they are.
-fn order_copies(places: &[Point]) -> impl Iterator<Item = usize> {
+/// A copy of an object, and which of its islands are printed before the head goes on to the next copy.
+struct Visit {
+    copy: usize,
+    /// Without any, it is all of them.
+    islands: Vec<usize>,
+}
+
+/// Which islands to print after which, over all copies of all objects, so that the head travels little. Each copy is the
+/// islands of a layer with the object's regions there, and where its origin is on the bed.
+fn plan_visits(copies: &[(&[Island], &[Region], Point)], scale: Scale) -> Vec<Visit> {
+    /// OrcaSlicer ends at the corner of the bed, or next to it: it means the place of a wipe tower, in millimetres, but
+    /// takes the numbers as they are.
     const WIPE_TOWER: Point = Point { x: 15, y: 220 };
 
-    let places: Vec<_> = places.iter().map(|&place| (place, place)).collect();
-    order_by_distance(&places, Some(WIPE_TOWER)).into_iter().rev().map(|(copy, _)| copy)
+    let mut nodes: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut places = Vec::new();
+
+    for (copy, (islands, regions, origin)) in copies.iter().enumerate() {
+        let before = nodes.len();
+
+        for (index, region) in regions.iter().enumerate() {
+            if !is_empty(&islands[index]) {
+                let middle = center_of_mass(&region.outline.points);
+                nodes.push((copy, Some(index)));
+                places.push(on_grid(Point::new(middle.x + origin.x, middle.y + origin.y), scale));
+            }
+        }
+
+        if nodes.len() == before {
+            nodes.push((copy, None));
+            places.push(on_grid(*origin, scale));
+        }
+    }
+
+    let mut visits: Vec<Visit> = Vec::new();
+
+    for node in order_round_trip(&places, WIPE_TOWER, scale) {
+        let (copy, island) = nodes[node];
+
+        match visits.last_mut() {
+            Some(visit) if visit.copy == copy => visit.islands.extend(island),
+            _ => visits.push(Visit { copy, islands: island.into_iter().collect() }),
+        }
+    }
+
+    // What is inside none of them comes at the end of each copy.
+    let mut is_done = vec![false; copies.len()];
+
+    for visit in visits.iter_mut().rev() {
+        let (islands, ..) = copies[visit.copy];
+
+        if !std::mem::replace(&mut is_done[visit.copy], true)
+            && !visit.islands.is_empty()
+            && islands.last().is_some_and(|rest| !is_empty(rest))
+        {
+            visit.islands.push(islands.len() - 1);
+        }
+    }
+
+    visits
+}
+
+/// To the closest millimetre, so that layers that hardly differ are printed in the same order.
+fn on_grid(point: Point, scale: Scale) -> Point {
+    let grid = scale.scaled(1.0) as i64;
+    let round = |value: i64| (value + value.signum() * (grid / 2)) / grid * grid;
+
+    Point::new(round(point.x), round(point.y))
+}
+
+fn center_of_mass(points: &[Point]) -> Point {
+    let mut area = 0.0;
+    let mut sum = [0.0; 2];
+
+    // From the last point on, which decides what is lost to rounding.
+    for (a, b) in points.iter().cycle().skip(points.len().saturating_sub(1)).zip(points) {
+        let [ax, ay, bx, by] = [a.x, a.y, b.x, b.y].map(|value| value as f64);
+        let part = ax * by - ay * bx;
+        area += part;
+        sum[0] += (ax + bx) * part;
+        sum[1] += (ay + by) * part;
+    }
+
+    Point::new((sum[0] / (3.0 * area)).round() as i64, (sum[1] / (3.0 * area)).round() as i64)
 }
 
 impl Layer {
@@ -268,8 +347,10 @@ struct Printer<'a> {
     is_done: bool,
     /// The line that was printed last, from its end back.
     wipe: Vec<Point>,
-    /// In millimetres of filament for each mm³.
-    filament_for_volume: f64,
+    /// Of the filament's cross-section, in mm².
+    filament_area: f64,
+    /// The outlines of the layer below, for each object that needs them in this layer.
+    below: Vec<Option<(usize, OutlineTree)>>,
     /// In which layer the fan was last told that something hangs over nothing, or over sparse lines, if it still does.
     overhang_fan: Option<usize>,
     internal_bridge_fan: Option<usize>,
@@ -284,7 +365,7 @@ impl<'a> Printer<'a> {
             params,
             custom,
             scale: print.scale,
-            writer: Writer::new(params),
+            writer: Writer::new(params, print.scale),
             cooler: Cooler::new(params),
             origin: Point::default(),
             last: None,
@@ -297,7 +378,8 @@ impl<'a> Printer<'a> {
             last_top: 0.0,
             is_done: false,
             wipe: Vec::new(),
-            filament_for_volume: filament.flow_ratio / (filament.diameter * filament.diameter * PI / 4.0),
+            filament_area: filament.diameter * filament.diameter * 0.25 * PI,
+            below: Vec::new(),
             overhang_fan: None,
             internal_bridge_fan: None,
         }
@@ -408,41 +490,88 @@ impl<'a> Printer<'a> {
         self.print_skirt(skirt, skirt_width)?;
 
         let position = self.params.position;
-        let mut here: Vec<_> = objects
+        let here: Vec<_> = objects
             .iter()
-            .filter_map(|object| {
-                let islands = object.islands(number)?;
-                let turned = vec![Vec::new(); islands.len()];
-                Some((object, islands, turned))
-            })
+            .enumerate()
+            .filter_map(|(index, object)| Some((index, object, object.islands(number)?)))
             .collect();
-        let copies = here.iter().enumerate();
-        let copies = copies.flat_map(|(index, (object, ..))| object.solid.copies.iter().map(move |copy| (index, copy)));
-        let (copies, places): (Vec<_>, Vec<_>) =
-            copies.map(|(index, copy)| (index, Point::new(position.x + copy.x, position.y + copy.y))).unzip();
 
-        for copy in order_copies(&places) {
-            let (object, islands, turned) = &mut here[copies[copy]];
-            self.set_origin(places[copy]);
+        let mut owners = Vec::new();
+        let mut copies = Vec::new();
 
-            for ((walls, fills), turned) in islands.iter().zip(turned) {
-                for ring in walls.iter().copied().flatten() {
-                    if ring.is_closed {
-                        let mut ring = ring.clone();
-                        object.seams.open(number, &mut ring);
-                        self.print_loop(&ring);
-                    } else {
-                        self.print_open_wall(&ring.lines);
-                    }
-                }
+        for (index, object, islands) in &here {
+            for copy in object.solid.copies {
+                let origin = Point::new(position.x + copy.x, position.y + copy.y);
+                owners.push((*index, *object));
+                copies.push((&islands[..], &object.solid.layers[number][..], origin));
+            }
+        }
 
-                self.print_fills(fills, turned);
+        for visit in plan_visits(&copies, self.scale) {
+            let (islands, regions, origin) = copies[visit.copy];
+            let (index, object) = owners[visit.copy];
+            self.set_origin(origin);
+
+            let order = if visit.islands.is_empty() { self.order_islands(islands, regions) } else { visit.islands };
+            let below = self.outlines_below(index, object);
+
+            for island in order {
+                self.print_island(&islands[island], object, below.as_ref().map(|(_, below)| below));
+            }
+
+            if below.is_some() {
+                self.below[index] = below;
             }
         }
 
         let text = std::mem::take(&mut self.writer.text);
 
         Ok(self.cooler.cool(&text, number))
+    }
+
+    /// Taken out of `below`, where it is put back for the next copy.
+    fn outlines_below(&mut self, index: usize, object: &Ready) -> Option<(usize, OutlineTree)> {
+        if self.layer == 0 || !self.params.cooling.knows_overhangs || self.params.cooling.overhang_overlap.is_none() {
+            return None;
+        }
+
+        if self.below.len() <= index {
+            self.below.resize_with(index + 1, || None);
+        }
+
+        let known = self.below[index].take().filter(|(layer, _)| *layer == self.layer);
+
+        known.or_else(|| Some((self.layer, OutlineTree::new(&object.solid.layers[self.layer - 1], self.scale))))
+    }
+
+    /// The closest first, and what is inside none of them last.
+    fn order_islands(&self, islands: &[Island], regions: &[Region]) -> Vec<usize> {
+        let mut inside: Vec<usize> = (0..regions.len()).filter(|&index| !is_empty(&islands[index])).collect();
+
+        if inside.len() > 1 {
+            let middle = |&index: &usize| center_of_mass(&regions[index].outline.points);
+            let places: Vec<_> = inside.iter().map(middle).map(|place| (place, place)).collect();
+            inside = order_by_distance(&places, self.last).into_iter().map(|(place, _)| inside[place]).collect();
+        }
+
+        let rest = regions.len();
+        inside.extend((!is_empty(&islands[rest])).then_some(rest));
+
+        inside
+    }
+
+    fn print_island(&mut self, (walls, fills): &Island, object: &Ready, below: Option<&OutlineTree>) {
+        for ring in walls.iter().copied().flatten() {
+            if ring.is_closed {
+                let mut ring = ring.clone();
+                object.seams.open(self.layer, &mut ring);
+                self.print_loop(&ring, below);
+            } else {
+                self.print_open_wall(&ring.lines, below);
+            }
+        }
+
+        self.print_fills(fills, below);
     }
 
     fn go_to_layer(&mut self, top: f64) {
@@ -469,6 +598,7 @@ impl<'a> Printer<'a> {
         if let Some(text) = layers.get(self.layer) {
             self.writer.text.push_str(text);
             self.writer.text.push('\n');
+            self.writer.forget_motion(text);
         }
     }
 
@@ -517,10 +647,11 @@ impl<'a> Printer<'a> {
         for (number, points) in loops.iter().enumerate() {
             let is_first = self.layer == 0 && number == 0;
             let start = if is_first { start_at(points, self.params.skirt.start_angle) } else { self.place() };
-            let mut ring = Loop { lines: vec![Line::new(Role::Skirt, points.clone(), &flow)], is_closed: true };
+            let lines = vec![Line::new(Role::Skirt, points.clone(), &flow)];
+            let mut ring = Loop { lines, is_closed: true, is_hole: false, is_outermost: false };
 
             ring.open_near(start, false, self.scale);
-            self.print_loop(&ring);
+            self.print_loop(&ring, None);
         }
 
         Ok(())
@@ -550,7 +681,7 @@ impl<'a> Printer<'a> {
         [on_bed(point.x, self.origin.x), on_bed(point.y, self.origin.y)]
     }
 
-    fn print_loop(&mut self, ring: &Loop) {
+    fn print_loop(&mut self, ring: &Loop, below: Option<&OutlineTree>) {
         let speeds = &self.params.speeds;
         let lines = ring.shortened(self.scale.scaled(self.params.seam_gap));
         let is_small = ring.length() <= self.scale.scaled(speeds.small_wall_radius) * 2.0 * PI;
@@ -558,7 +689,7 @@ impl<'a> Printer<'a> {
 
         for line in &lines {
             let is_slow = is_small && line.role.is_wall() && !line.role.is_bridge() && small_speed > 0.0;
-            self.print_line(line, is_slow.then_some(small_speed));
+            self.print_line(line, is_slow.then_some(small_speed), below);
         }
 
         if !lines.is_empty() {
@@ -567,9 +698,9 @@ impl<'a> Printer<'a> {
     }
 
     /// Prints a wall that does not end where it starts. The head wipes back along it.
-    fn print_open_wall(&mut self, lines: &[Line]) {
+    fn print_open_wall(&mut self, lines: &[Line], below: Option<&OutlineTree>) {
         for line in lines {
-            self.print_line(line, None);
+            self.print_line(line, None, below);
         }
 
         if self.params.retraction.wipes {
@@ -590,11 +721,8 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Prints whatever is closest next: single lines, or all of a group whose order is fixed.
-    ///
-    /// `turned` tells which of them the last copy of the object has printed from their ends, and is empty before the
-    /// first. OrcaSlicer leaves them that way round for the next copy, which decides between ends that are as close.
-    fn print_fills(&mut self, fills: &[&Fill], turned: &mut Vec<bool>) {
+    /// Prints single lines, and groups whose order is fixed, in an order that needs little travel.
+    fn print_fills(&mut self, fills: &[&Fill], below: Option<&OutlineTree>) {
         let mut items: Vec<(&[Line], bool)> = Vec::new();
 
         for fill in fills {
@@ -608,25 +736,18 @@ impl<'a> Printer<'a> {
         let ends = |lines: &[Line]| Some((*lines.first()?.points.first()?, *lines.last()?.points.last()?));
         items.retain(|(lines, _)| ends(lines).is_some());
 
-        turned.resize(items.len(), false);
+        let places: Vec<(Point, Point)> = items.iter().filter_map(|(lines, _)| ends(lines)).collect();
+        let order = order_with_least_travel(&places, self.place(), |index| items[index].1, self.scale);
 
-        let places = items.iter().zip(&*turned).filter_map(|((lines, _), is_turned)| {
-            let (first, last) = ends(lines)?;
-            Some(if *is_turned { (last, first) } else { (first, last) })
-        });
-        let places: Vec<(Point, Point)> = places.collect();
-
-        for (index, is_reversed) in order_with_directions(&places, self.place(), |index| items[index].1) {
-            turned[index] ^= is_reversed;
-
+        for (index, is_reversed) in order {
             for line in items[index].0 {
                 let mut line = line.clone();
 
-                if turned[index] {
+                if is_reversed {
                     line.points.reverse();
                 }
 
-                self.print_line(&line, None);
+                self.print_line(&line, None, below);
 
                 if self.params.retraction.wipes {
                     line.points.reverse();
@@ -636,7 +757,7 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn print_line(&mut self, line: &Line, speed: Option<f64>) {
+    fn print_line(&mut self, line: &Line, speed: Option<f64>, below: Option<&OutlineTree>) {
         let Some(&first) = line.points.first() else {
             return;
         };
@@ -659,28 +780,66 @@ impl<'a> Printer<'a> {
         self.writer.set_motion(self.acceleration_of(line.role), self.jerk_of(line.role), false);
 
         let volume = self.volume_of(line);
-        let filament = self.filament_for_volume * volume / self.params.filament.flow_ratio;
+        let filament = volume / self.filament_area;
         let speed = self.speed_of(line.role, speed, volume);
 
         self.describe(line);
 
         let marker = if line.role == Role::OuterWall { [SET_SPEED, OUTER_WALL].concat() } else { SET_SPEED.to_owned() };
-        self.writer.set_speed(speed * 60.0, &marker);
-        self.mark_fans(line.role);
+        // Bridges and overhangs are cooled all along.
+        let may_hang_over = matches!(line.role, Role::InnerWall | Role::OuterWall | Role::InternalBridge);
+        let below = below.filter(|_| may_hang_over);
+        let steps =
+            below.map_or_else(Vec::new, |below| cut_at_overhangs(line, below, self.params, speed, volume, self.scale));
 
-        let mm = self.scale.mm_per_unit();
+        if steps.windows(2).any(|pair| pair[0].needs_fan != pair[1].needs_fan) {
+            self.print_steps(&steps, line.role, speed, filament, &marker);
+        } else {
+            self.writer.set_speed(speed * 60.0, &marker);
 
-        for pair in line.points.windows(2) {
-            let length = path_length(pair) * mm;
+            let is_over_nothing = matches!(line.role, Role::Bridge | Role::OverhangWall)
+                || self.params.cooling.overhang_overlap.is_none() && line.role == Role::OuterWall
+                || steps.first().is_some_and(|step| step.needs_fan);
+            self.mark_fans(line.role, is_over_nothing);
 
-            if length >= EPSILON {
-                self.writer.extrude_to(self.on_bed(pair[1]), filament * length);
+            let mm = self.scale.mm_per_unit();
+
+            for pair in line.points.windows(2) {
+                let length = path_length(pair) * mm;
+
+                if length >= EPSILON {
+                    self.writer.extrude_to(self.on_bed(pair[1]), filament * length);
+                }
             }
         }
 
         self.writer.text.push_str(LINE_END);
         self.writer.text.push('\n');
         self.last = line.points.last().copied();
+    }
+
+    /// Prints a line of which the fan cools some parts harder. `filament` is for each millimetre.
+    fn print_steps(&mut self, steps: &[Step], role: Role, speed: f64, filament: f64, marker: &str) {
+        // OrcaSlicer's speed of parts has single precision, until it is set again for the whole line.
+        self.writer.set_speed(f64::from(speed as f32) * 60.0, marker);
+
+        let as_written =
+            |printer: &Self, point: Point| printer.on_bed(point).map(|value| printer.writer.as_written(value));
+        let mut here = as_written(self, steps[0].point);
+
+        for pair in steps.windows(2) {
+            let there = as_written(self, pair[1].point);
+            self.mark_fans(role, pair[0].needs_fan && pair[1].needs_fan);
+
+            let [x, y] = [there[0] - here[0], there[1] - here[1]];
+            let length = (x * x + y * y).sqrt();
+
+            if length >= EPSILON {
+                self.writer.set_speed(speed * 60.0, marker);
+                self.writer.extrude_to(there, filament * length);
+                here = there;
+            }
+        }
     }
 
     /// Comments that tell other programs what is printed.
@@ -735,15 +894,11 @@ impl<'a> Printer<'a> {
     }
 
     /// Tells the cooling where the fan should blow harder.
-    fn mark_fans(&mut self, role: Role) {
-        let cooling = &self.params.cooling;
-
-        if !cooling.knows_overhangs {
+    fn mark_fans(&mut self, role: Role, is_over_nothing: bool) {
+        if !self.params.cooling.knows_overhangs {
             return;
         }
 
-        let is_over_nothing =
-            matches!(role, Role::Bridge | Role::OverhangWall) || cooling.cools_outer_walls && role == Role::OuterWall;
         let is_over_sparse = role == Role::InternalBridge;
 
         for (is_needed, fan, start, end) in [
@@ -945,7 +1100,8 @@ fn split_retraction(retraction: &crate::Retraction, distance: f64, speed: f64) -
     }
 
     let before = length * (retraction.before_wipe * 0.01).clamp(0.0, 1.0);
-    let rest = length - before;
+    let after = length * (retraction.after_wipe * 0.01).clamp(0.0, 1.0).min(1.0 - before / length);
+    let rest = length - (before + after);
     let possible = retraction.speed * distance / speed;
 
     if rest <= EPSILON || possible <= EPSILON {
@@ -957,7 +1113,12 @@ fn split_retraction(retraction: &crate::Retraction, distance: f64, speed: f64) -
     }
 }
 
+/// The walls and the infill of one region.
 type Island<'a> = (Vec<&'a [Loop]>, Vec<&'a Fill>);
+
+fn is_empty((walls, fills): &Island) -> bool {
+    walls.is_empty() && fills.is_empty()
+}
 
 /// Which walls and infill are inside which region. What is in none comes last.
 fn sort_into_islands<'a>(layer: &'a Layer, regions: &[Region]) -> Vec<Island<'a>> {

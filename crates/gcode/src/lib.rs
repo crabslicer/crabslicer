@@ -2,15 +2,17 @@
 
 //! Turns toolpaths into G-code, the commands that a printer follows.
 //!
-//! [`make_gcode`] prints one object after the other in each layer. It puts the lines of [`crabslicer_toolpaths`] in order, opens the walls where their seams go, and adds
-//! travel, retraction, speeds, temperatures and cooling. What a printer needs before and after, such as finding its
-//! corner, is up to the caller: see [`CustomGcode`].
+//! [`make_gcode`] prints one object after the other in each layer. It puts the lines of [`crabslicer_toolpaths`] in
+//! order, opens the walls where their seams go, and adds travel, retraction, speeds, temperatures and cooling. What a
+//! printer needs before and after, such as finding its corner, is up to the caller: see [`CustomGcode`].
 
+mod contours;
 mod cooling;
 mod export;
 mod format;
 mod lines;
 mod outline_tree;
+mod overhangs;
 mod params;
 mod seams;
 mod skirt;
@@ -28,7 +30,7 @@ pub use export::{CustomGcode, Gcode, Object, Solid, first_layer_outline, make_gc
 pub use format::general;
 pub use params::{
     Accelerations, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios,
-    Retraction, Skirt, Speeds, Temperatures,
+    OverhangSpeed, Retraction, Skirt, Speeds, Temperatures,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
