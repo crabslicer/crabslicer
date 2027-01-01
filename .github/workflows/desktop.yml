@@ -72,12 +72,14 @@ jobs:
 
       - name: Open the app on macOS
         if: matrix.system == 'macos'
+        timeout-minutes: 5
         run: |
           hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/image" target/packages/*.dmg
           ./packaging/smoke.sh "$RUNNER_TEMP/image/CrabSlicer.app/Contents/MacOS/CrabSlicer"
 
       - name: Install the app on Windows
         if: matrix.system == 'windows'
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $installer = (Get-Item target/packages/*.msi).FullName
@@ -89,16 +91,27 @@ jobs:
           }
       - name: Open the app on Windows
         if: matrix.system == 'windows'
+        timeout-minutes: 5
         run: ./packaging/smoke.sh "/c/Program Files/CrabSlicer/CrabSlicer.exe"
 
-      # There is no screen and no graphics card, so programs stand in for both.
+      # There is no screen and no graphics card, so programs stand in for both. The server they come from stalls at times.
+      - name: Install a screen on Linux
+        if: matrix.system == 'linux'
+        timeout-minutes: 10
+        run: |
+          APT="sudo apt-get -q -o Acquire::Retries=5 -o Acquire::http::Timeout=20"
+          $APT update
+          $APT install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers libxkbcommon-x11-0 libx11-xcb1 \
+              libxcursor1 libxi6 libxrandr2
+
+      # Unpacked, so that the app is one process, which can be stopped.
       - name: Open the app on Linux
         if: matrix.system == 'linux'
+        timeout-minutes: 5
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends xvfb xauth mesa-vulkan-drivers libxkbcommon-x11-0 \
-              libx11-xcb1 libxcursor1 libxi6 libxrandr2
-          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -s "-screen 0 1600x1000x24" ./packaging/smoke.sh target/packages/*.AppImage
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE"/target/packages/*.AppImage --appimage-extract > /dev/null
+          xvfb-run -s "-screen 0 1600x1000x24" "$GITHUB_WORKSPACE/packaging/smoke.sh" squashfs-root/AppRun
 
       - uses: actions/upload-artifact@v7.0.2
         with:
