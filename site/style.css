@@ -105,6 +105,16 @@ thead { border-bottom: 2px solid #1f2530; }
 .systems h2 { margin-bottom: 8px; font-size: 26px; letter-spacing: 0; }
 .shot { width: 100%; height: auto; margin-top: 56px; border-radius: 14px; }
 
+/* The projects on the ecosystem page */
+.project { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 24px 56px; padding-block: 48px; border-top: 1px solid #c3cad6; }
+.project > img { width: 160px; height: auto; }
+.project h2 { font-size: 36px; }
+.project .lead { margin: 0; font-weight: 500; }
+@media (max-width: 700px) {
+  .project { grid-template-columns: minmax(0, 1fr); }
+  .project > img { width: 112px; }
+}
+
 footer { border-top: 1px solid #c3cad6; color: #4d5768; }
 footer .wrap { padding-block: 32px 48px; font-size: 16px; }
 footer p { max-width: 52em; }

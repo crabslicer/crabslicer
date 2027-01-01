@@ -14,7 +14,7 @@ fi
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cp -R site/index.html site/style.css site/fonts site/images site/download "$OUT/"
+cp -R site/index.html site/style.css site/fonts site/images site/download site/ecosystem "$OUT/"
 cp docs/logo.svg "$OUT/logo.svg"
 cp docs/logo-simple.svg "$OUT/icon.svg"
 cp -R target/app-web "$OUT/app"

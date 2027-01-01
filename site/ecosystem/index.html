@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Three open-source tools in Rust: CrabSlicer slices, CrabMesh makes models fit for the web, and CrabPrint talks to the printer.">
+    <meta property="og:title" content="The CrabSlicer ecosystem">
+    <meta property="og:description" content="Three open-source tools in Rust: CrabSlicer slices, CrabMesh makes models fit for the web, and CrabPrint talks to the printer.">
+    <meta property="og:image" content="https://crabslicer.org/images/app.jpg">
+    <meta property="og:url" content="https://crabslicer.org/ecosystem/">
+    <title>The CrabSlicer ecosystem</title>
+    <link rel="icon" href="../icon.svg">
+    <link rel="preload" href="../fonts/ubuntu-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="../style.css">
+  </head>
+  <body>
+    <header class="wrap bar">
+      <a class="name" href="../"><img src="../logo.svg" alt="" width="44" height="38">CrabSlicer</a>
+      <nav aria-label="Main">
+        <a href="../">About</a>
+        <a href="../download/">Download</a>
+        <a href="./" aria-current="page">Ecosystem</a>
+        <a href="https://github.com/crabslicer">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="wrap opening">
+        <h1>From model to print.</h1>
+        <p class="lead" style="margin-bottom: 56px">Three open-source tools, written in Rust. Use the apps in your browser, or build the libraries into something of your own. Each works without the others.</p>
+
+        <article class="project">
+          <img src="../images/crabmesh.svg" alt="" width="256" height="224">
+          <div class="stack">
+            <h2>CrabMesh</h2>
+            <p class="lead">Gets models ready for the web.</p>
+            <p>It turns STL, OBJ and 3MF into small GLB files, and takes their picture, without a graphics card or a headless browser. It also measures a model: its size, its volume and whether it is watertight.</p>
+            <p class="small">For web pages, servers and the command line. MIT or Apache-2.0.</p>
+            <div class="actions">
+              <a href="https://crabslicer.github.io/crabmesh/">Try the demo</a>
+              <a href="https://github.com/crabslicer/crabmesh">Source</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="project">
+          <img src="../logo.svg" alt="" width="256" height="224">
+          <div class="stack">
+            <h2>CrabSlicer</h2>
+            <p class="lead">Turns a model into G&#8209;code.</p>
+            <p>OrcaSlicer’s slicing engine, ported to Rust and checked against the original. Use it as an app, or as libraries that slice inside your own program.</p>
+            <p class="small">For the browser, the desktop and servers. AGPL-3.0.</p>
+            <div class="actions">
+              <a href="../app/">Slice something now</a>
+              <a href="https://github.com/crabslicer/crabslicer">Source</a>
+            </div>
+          </div>
+        </article>
+
+        <article class="project">
+          <img src="../images/crabprint.svg" alt="" width="256" height="224">
+          <div class="stack">
+            <h2>CrabPrint</h2>
+            <p class="lead">Talks to the printer.</p>
+            <p>It sends a finished file to a printer on your network, starts the print and follows how it goes. It speaks to Klipper, through Moonraker, and to OctoPrint. PrusaLink and Bambu Lab are planned.</p>
+            <p class="small">A library for apps and servers. MIT or Apache-2.0.</p>
+            <div class="actions">
+              <a href="https://github.com/crabslicer/crabprint">Source</a>
+            </div>
+          </div>
+        </article>
+      </section>
+
+      <section class="grey">
+        <div class="wrap columns">
+          <div class="stack">
+            <h2>All three are new.</h2>
+            <p>Nobody has printed with CrabSlicer yet, and CrabPrint has not met a real printer. CrabSlicer’s app cannot send to a printer yet either: save the G&#8209;code, and look through it before you print.</p>
+          </div>
+          <div class="stack">
+            <h3 style="margin: 0">Want to help?</h3>
+            <p>Try one of them, and tell us how it went. A first print, or a printer that answers, would mean the most.</p>
+            <p><a href="https://github.com/crabslicer/crabslicer/issues/1">Print the first cube</a></p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap">
+        <p>Free and open source. What you make with them stays yours.</p>
+        <p>CrabSlicer is built on the work of Slic3r, PrusaSlicer, Bambu Studio and OrcaSlicer. The projects are independent, and not made or endorsed by the OrcaSlicer project or any maker of printers.</p>
+      </div>
+    </footer>
+  </body>
+</html>
