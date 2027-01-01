@@ -32,6 +32,14 @@ To have them in the program itself, which then needs no folder, name the folder 
 CRABSLICER_BUILD_PROFILES=target/profiles cargo build --release -p crabslicer-app
 ```
 
+The window of licences, which About opens, has those of the libraries only when it is told where they are. Name the target
+that you build for:
+
+```sh
+python3 packaging/licences.py --json aarch64-apple-darwin > target/licences.json
+CRABSLICER_BUILD_LICENCES=target/licences.json cargo build --release -p crabslicer-app
+```
+
 Profiles from a folder that `CRABSLICER_PROFILES` names go before those in the program, and those go before a folder
 near it.
 
@@ -53,7 +61,7 @@ without the `parallel` feature.
 ## Package the desktop app
 
 Each of these runs on its own system, and puts its packages with their checksums into `target/packages`. The profiles are
-in the program, and the licences of everything in it are beside it.
+in the program, and the licences of everything in it are in the app and beside it.
 
 | | Makes | Needs |
 |---|---|---|

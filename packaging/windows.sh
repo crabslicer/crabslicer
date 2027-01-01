@@ -5,7 +5,6 @@
 #     dotnet tool install --global wix --version 5.0.2
 set -eu
 cd "$(dirname "$0")/.."
-PYTHON=${PYTHON:-python}
 . packaging/common.sh
 
 NAME=crabslicer-windows-x64
@@ -15,7 +14,7 @@ build $TARGET
 
 mkdir -p "$FOLDER"
 cp "$BUILD/$TARGET/release/crabslicer.exe" "$FOLDER/CrabSlicer.exe"
-add_licences "$FOLDER/licences" $TARGET
+add_licences "$FOLDER/licences"
 
 "$PYTHON" -c 'import shutil, sys; shutil.make_archive(*sys.argv[1:])' "$OUT/$NAME-portable" zip "$WORK" CrabSlicer
 finish "$NAME-portable.zip"

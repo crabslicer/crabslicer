@@ -22,31 +22,39 @@ export CARGO_PROFILE_RELEASE_DEBUG=0
 case $(uname -s) in
     Darwin)
         TARGET=aarch64-apple-darwin
+        TARGETS="$TARGET x86_64-apple-darwin"
         export MACOSX_DEPLOYMENT_TARGET=11.0
         ;;
     Linux)
         TARGET=x86_64-unknown-linux-gnu
+        TARGETS=$TARGET
         ;;
     *)
         TARGET=x86_64-pc-windows-msvc
+        TARGETS=$TARGET
+        PYTHON=${PYTHON:-python}
         # With the C runtime inside, nothing else has to be installed.
         export RUSTFLAGS="-C target-feature=+crt-static"
         ;;
 esac
+
+PYTHON=${PYTHON:-python3}
+
+# For the window of licences in the app.
+"$PYTHON" packaging/licences.py --json $TARGETS > target/licences.json
+export CRABSLICER_BUILD_LICENCES=target/licences.json
 
 # Builds the app for a target of Rust.
 build() {
     cargo build --release --locked -p crabslicer-app --bin crabslicer --target "$1"
 }
 
-# Puts the licences of everything in the app into a folder, for the targets named after it.
+# Puts the licences of everything in the app into a folder.
 add_licences() {
-    folder=$1
-    shift
-    mkdir -p "$folder"
-    cp LICENSE NOTICE "$folder/"
-    cp -R LICENSES "$folder/"
-    "${PYTHON:-python3}" packaging/licences.py "$@" > "$folder/LIBRARIES.txt"
+    mkdir -p "$1"
+    cp LICENSE NOTICE "$1/"
+    cp -R LICENSES "$1/"
+    "$PYTHON" packaging/licences.py $TARGETS > "$1/LIBRARIES.txt"
 }
 
 # Writes the checksum of a package beside it.

@@ -14,6 +14,10 @@ fi
 
 ./crates/app/get-profiles.sh
 
+# For the window of licences in the app.
+python3 packaging/licences.py --json wasm32-unknown-unknown > target/licences.json
+export CRABSLICER_BUILD_LICENCES=target/licences.json
+
 cargo build --release --lib --target wasm32-unknown-unknown -p crabslicer-app
 rm -rf "$OUT"
 mkdir -p "$OUT/app/samples"

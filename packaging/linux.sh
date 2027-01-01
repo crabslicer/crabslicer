@@ -21,7 +21,7 @@ mkdir -p "$APP/usr/bin" "$APP/usr/share/applications" "$APP/usr/share/icons/hico
 cp "$BUILD/$TARGET/release/crabslicer" "$APP/usr/bin/crabslicer"
 cp packaging/CrabSlicer.desktop "$APP/usr/share/applications/"
 cp crates/app/src/icon.png "$APP/usr/share/icons/hicolor/256x256/apps/CrabSlicer.png"
-add_licences "$APP/usr/share/doc/crabslicer" $TARGET
+add_licences "$APP/usr/share/doc/crabslicer"
 
 # An AppImage looks for these in its first folder.
 ln -s usr/bin/crabslicer "$APP/AppRun"

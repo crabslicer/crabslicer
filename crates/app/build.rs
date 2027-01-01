@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Puts OrcaSlicer's profiles into the program, and on Windows its icon.
+//! Puts OrcaSlicer's profiles and the licences of the libraries into the program, and on Windows its icon.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -14,20 +14,30 @@ use flate2::write::DeflateEncoder;
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/icon.png");
+    println!("cargo::rerun-if-env-changed=CRABSLICER_BUILD_LICENCES");
     println!("cargo::rerun-if-env-changed=CRABSLICER_BUILD_PROFILES");
 
     let out = PathBuf::from(env::var("OUT_DIR")?);
+    let workspace = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../..");
 
     // The browser app fetches them instead, a brand at a time.
     let in_browser = env::var("CARGO_CFG_TARGET_ARCH")? == "wasm32";
     let folder = env::var_os("CRABSLICER_BUILD_PROFILES").filter(|folder| !folder.is_empty() && !in_browser);
 
     let list = match folder {
-        Some(folder) => pack_profiles(&Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../..").join(folder), &out)?,
+        Some(folder) => pack_profiles(&workspace.join(folder), &out)?,
         None => "&[]".into(),
     };
 
     fs::write(out.join("profiles.rs"), list)?;
+
+    // Empty without them.
+    let licences = match env::var_os("CRABSLICER_BUILD_LICENCES").filter(|file| !file.is_empty()) {
+        Some(file) => pack(&workspace.join(file))?,
+        None => Vec::new(),
+    };
+
+    fs::write(out.join("licences"), licences)?;
 
     #[cfg(windows)]
     if env::var("CARGO_CFG_TARGET_OS")? == "windows" {
@@ -35,6 +45,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+fn pack(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+    println!("cargo::rerun-if-changed={}", path.display());
+
+    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&bytes)?;
+
+    Ok(encoder.finish()?)
 }
 
 /// Compresses the files that get-profiles.sh made, and gives the list of them in Rust.
@@ -52,13 +72,9 @@ fn pack_profiles(folder: &Path, out: &Path) -> Result<String, Box<dyn Error>> {
     let mut list = String::from("&[\n");
 
     for (number, path) in paths.iter().enumerate() {
-        println!("cargo::rerun-if-changed={}", path.display());
-
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let packed = out.join(format!("profiles-{number}"));
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-        encoder.write_all(&fs::read(path)?)?;
-        fs::write(&packed, encoder.finish()?)?;
+        fs::write(&packed, pack(path)?)?;
 
         writeln!(list, "    ({name:?}, include_bytes!({:?})),", packed.display().to_string())?;
     }

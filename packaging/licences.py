@@ -4,6 +4,8 @@
 
     packaging/licences.py aarch64-apple-darwin x86_64-apple-darwin
 
+With --json first, it writes them as the app reads them, for its window of licences.
+
 Each library's own licence files are taken from where cargo keeps its source. Some are published without any: theirs are
 in the folder beside this file, copied from their repositories. A library without a text stops the build. The same text
 is written only once, below the names of all that have it.
@@ -82,43 +84,61 @@ def texts(package):
         paths = next((kept for start, kept in KEPT.items() if (package["repository"] or "").startswith(start)), [])
 
     for path in paths:
-        yield path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
+        yield path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip("\n").rstrip()
 
 
-def title(package):
-    """What a library is called above its licence, with its authors, as not every licence names them."""
-    authors = ", ".join(re.sub(r"\s*<[^>]*>", "", author) for author in package["authors"])
-    name = f"{package['name']} {package['version']} ({package['license'] or 'see its licence'})"
+def describe(package):
+    """What is told about a library, with its authors, as not every licence names them."""
+    return {
+        "name": package["name"],
+        "version": package["version"],
+        "licence": package["license"] or "see its licence",
+        "authors": ", ".join(re.sub(r"\s*<[^>]*>", "", author) for author in package["authors"]),
+    }
 
-    return f"{name}, by {authors}" if authors else name
+
+def title(library):
+    """What a library is called above its licence."""
+    name = f"{library['name']} {library['version']} ({library['licence']})"
+
+    return f"{name}, by {library['authors']}" if library["authors"] else name
 
 
 def main():
+    targets = sys.argv[1:]
+    is_json = targets[:1] == ["--json"]
     found = {}
 
-    for target in sys.argv[1:] or sys.exit(__doc__):
+    for target in targets[is_json:] or sys.exit(__doc__):
         found.update(libraries(target))
 
+    # Each text, with the libraries that have it.
     owners = {}
     without = []
 
     for package in sorted(found.values(), key=lambda package: (package["name"], package["version"])):
-        name = title(package)
+        library = describe(package)
         own = list(dict.fromkeys(text for text in texts(package) if text))
 
         for text in own:
-            owners.setdefault(text, []).append(name)
+            owners.setdefault(text, []).append(library)
 
         if not own:
-            without.append(f"{name}  {package['repository'] or ''}".rstrip())
+            without.append(f"{title(library)}  {package['repository'] or ''}".rstrip())
 
     if without:
         sys.exit("Without the text of their licence, which belongs in KEPT:\n" + "\n".join(without))
 
-    parts = ["The app has these libraries and fonts in it, each under its own licence."]
-    parts += ["\n".join(names) + "\n\n" + text for text, names in owners.items()]
-
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+
+    if is_json:
+        json.dump([{"libraries": owned, "text": text} for text, owned in owners.items()], sys.stdout, ensure_ascii=False)
+
+        return
+
+    parts = ["The app has these libraries and fonts in it, each under its own licence."]
+    parts += ["\n".join(map(title, owned)) + "\n\n" + text for text, owned in owners.items()]
+
     print(f"\n\n{'=' * 80}\n\n".join(parts))
 
 

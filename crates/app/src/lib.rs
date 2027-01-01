@@ -9,6 +9,7 @@ mod files;
 #[cfg(not(target_arch = "wasm32"))]
 mod follow;
 mod job;
+mod licences;
 #[cfg(not(target_arch = "wasm32"))]
 mod live;
 mod place;

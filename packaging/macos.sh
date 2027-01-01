@@ -16,7 +16,7 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources" "$WORK/icon.iconset"
 lipo -create -output "$CONTENTS/MacOS/CrabSlicer" \
     "$BUILD/$TARGET/release/crabslicer" "$BUILD/x86_64-apple-darwin/release/crabslicer"
 sed -e "s/VERSION/$VERSION/g" -e "s/OLDEST/$MACOSX_DEPLOYMENT_TARGET/g" packaging/Info.plist > "$CONTENTS/Info.plist"
-add_licences "$CONTENTS/Resources/licences" $TARGET x86_64-apple-darwin
+add_licences "$CONTENTS/Resources/licences"
 
 for size in 16 32 128 256 512; do
     double=$((size * 2))

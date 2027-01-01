@@ -19,6 +19,7 @@ use crate::choice::{self, Choice, Choices, Profiles};
 use crate::explain::explain;
 use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
+use crate::licences::Licences;
 use crate::place::{self, Placement};
 use crate::plate::{Hit, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
@@ -375,6 +376,7 @@ pub struct App {
     color_by: ColorBy,
     shows_shadow: bool,
     shows_about: bool,
+    licences: Licences,
     shows_help: bool,
 
     /// Whether the box over the 3D view shows only its title, and the same for the move below it.
@@ -524,6 +526,7 @@ impl App {
             color_by: ColorBy::LineType,
             shows_shadow: true,
             shows_about: false,
+            licences: Licences::default(),
             shows_help: false,
             is_folded: false,
             is_move_folded: false,
@@ -2496,7 +2499,9 @@ impl App {
             });
     }
 
-    fn show_about(&mut self, context: &egui::Context) {
+    fn show_about(&mut self, context: &egui::Context, look: &Look) {
+        let mut wants_licences = false;
+
         egui::Window::new("About CrabSlicer")
             .open(&mut self.shows_about)
             .collapsible(false)
@@ -2522,7 +2527,11 @@ impl App {
                      project, whose profiles of printers, processes and filaments it uses.",
                 );
 
-                ui.hyperlink_to("Get the source", "https://github.com/crabslicer/crabslicer");
+                ui.horizontal(|ui| {
+                    ui.hyperlink_to("Get the source", "https://github.com/crabslicer/crabslicer");
+                    ui.add_space(8.0);
+                    wants_licences = ui.link("Licences").clicked();
+                });
 
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -2530,6 +2539,14 @@ impl App {
                     self.updates.show_settings(ui);
                 }
             });
+
+        // In the place of this window, as both are in the middle.
+        if wants_licences {
+            self.shows_about = false;
+            self.licences.open();
+        }
+
+        self.licences.show(context, look);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2606,7 +2623,7 @@ impl eframe::App for App {
 
             let side = Rect::from_min_max(pos2(inside.left(), free.top()), pos2(modes.right(), inside.bottom()));
             self.show_printers(ui, look, side, free.with_max_y(inside.bottom()), _frame);
-            self.show_about(&context);
+            self.show_about(&context, look);
             self.show_help(&context, look);
 
             return;
@@ -2656,7 +2673,7 @@ impl eframe::App for App {
             self.mode = Mode::Printer;
         }
 
-        self.show_about(&context);
+        self.show_about(&context, look);
         self.show_help(&context, look);
     }
 

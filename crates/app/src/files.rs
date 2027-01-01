@@ -2,7 +2,6 @@
 
 //! Opens and saves files, on the computer or in a browser.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -94,8 +93,8 @@ pub fn read_profiles(name: &str) -> Result<Vec<u8>, String> {
     near.map_or_else(|| Err(format!("there is no {name}.json")), read)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
+/// Of what build.rs put into the program.
+pub fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     flate2::read::DeflateDecoder::new(packed).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
 
