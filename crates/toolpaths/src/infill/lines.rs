@@ -26,6 +26,11 @@ pub(super) fn turned(point: Point, cos: f64, sin: f64) -> Point {
     Point::new((cos * x - sin * y).round() as i64, (cos * y + sin * x).round() as i64)
 }
 
+/// How far to the side a point is, turned around the origin.
+pub(super) fn turned_x(point: Point, angle: f32) -> i64 {
+    turned(point, math::cos(angle.into()), math::sin(angle.into())).x
+}
+
 /// A region, turned so that its lines are upright, and where those lines may go.
 #[derive(Clone)]
 pub(super) struct Outlines {

@@ -7,7 +7,7 @@ use crabslicer_clipper::{Corner, offset_to_regions, offset_twice};
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, math};
 
 use super::connect::{Joining, join_support_lines};
-use super::lines::{Outlines, Path, turned};
+use super::lines::{Outlines, Path, turned, turned_x};
 use super::patterns::{Filling, sweep};
 use super::{LEAST_DENSITY, LEAST_SPACING, MAX_LENGTH, Pattern};
 use crate::solid::EPSILON;
@@ -43,6 +43,9 @@ pub struct SupportFilling {
 
     /// In radians. Layers with the same one have their lines above each other.
     pub angle: f32,
+
+    /// Instead, lines go through the middle of each region, and straight ones across those of the layer before this one.
+    pub layer: Option<usize>,
 }
 
 impl SupportFilling {
@@ -60,6 +63,7 @@ impl SupportFilling {
 
         let mut paths = match self.pattern {
             SupportPattern::Sparse => self.fill_sparsely(region)?,
+            SupportPattern::Rectilinear if self.layer.is_some() => self.fill_as(Pattern::Rectilinear, region)?,
             SupportPattern::Rectilinear => self.fill_as(Pattern::AlignedRectilinear, region)?,
             SupportPattern::Grid => self.fill_as(Pattern::Grid, region)?,
             SupportPattern::Concentric => self.fill_with_rings(region)?,
@@ -86,11 +90,18 @@ impl SupportFilling {
             is_adjusted: false,
 
             // OrcaSlicer's own number for no layer is an odd one.
-            layer: 1,
+            layer: self.layer.unwrap_or(1),
+            middle: self.middle(region),
             z: 0.0,
         };
 
         Ok(filling.fill(region)?.paths)
+    }
+
+    fn middle(&self, region: &Region) -> Point {
+        let Bounds { min, max } = self.layer.and_then(|_| Bounds::of_polygons([&region.outline])).unwrap_or_default();
+
+        Point::new((min.x + max.x) / 2, (min.y + max.y) / 2)
     }
 
     fn fill_sparsely(&self, region: &Region) -> Result<Vec<Path>, ToolpathError> {
@@ -99,6 +110,7 @@ impl SupportFilling {
         let line_spacing = spacing / f64::from(self.density);
         let outer = self.scale.scaled(-0.5 * self.spacing) as f32 as i64;
         let outlines = Outlines::new(region, -direction, outer, None)?;
+        let middle = turned_x(self.middle(region), -direction);
         let mut lines = Vec::new();
 
         let Some(bounds) = Bounds::of_polygons(outlines.outer()) else {
@@ -106,7 +118,7 @@ impl SupportFilling {
         };
 
         // As OrcaSlicer, this leaves out a region with an outline that cannot be right.
-        if sweep(&outlines, 0.0, 0, line_spacing as i64, 0, &mut lines).is_none() {
+        if sweep(&outlines, 0.0, 0, line_spacing as i64, -middle, &mut lines).is_none() {
             return Ok(Vec::new());
         }
 

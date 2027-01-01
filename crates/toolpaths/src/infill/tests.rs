@@ -53,6 +53,7 @@ fn rectilinear(spacing: f64, density: f64, angle: f32) -> Filling {
         longest_anchor: 1000.0,
         is_adjusted: true,
         layer: 0,
+        middle: Point::default(),
         z: 0.2,
     }
 }
@@ -354,6 +355,7 @@ fn regions_of_any_shape_are_filled_inside() {
             anchor: longest_anchor.min(random(3) as f32),
             longest_anchor,
             layer: random(4) as usize,
+            middle: Point::default(),
             z: random(100) as f64 * 0.2,
             ..rectilinear(0.45, density, random(7) as f32)
         };

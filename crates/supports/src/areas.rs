@@ -13,6 +13,7 @@ use crabslicer_toolpaths::ToolpathError;
 use crate::contacts::{ON_THE_WAY_DOWN, TopContact, bottom_contact, growth_to_print, top_contacts};
 use crate::overhangs::{Overhangs, find_overhangs};
 use crate::params::Sizes;
+use crate::trees::find_tree_areas;
 use crate::{
     CLOSE, EPSILON, Model, SupportLayer, SupportParams, SupportShapes, bridges, for_each, intersect, subtract,
     subtract_safely, unite,
@@ -35,6 +36,9 @@ pub struct SupportAreas {
 
     /// All that is between those and the bed.
     pub between: Vec<SupportLayer>,
+
+    /// Dense layers below the top contacts that are there already. Only trees have them.
+    pub dense: Vec<SupportLayer>,
 }
 
 /// What supports cover. Empty if nothing needs any.
@@ -50,6 +54,10 @@ pub fn find_support_areas(
 
     if model.layers.len() < 2 {
         return Ok(SupportAreas::default());
+    }
+
+    if let Some(tree) = &params.tree {
+        return find_tree_areas(model, params, tree, is_cancelled);
     }
 
     let sizes = Sizes::new(params, model)?;
@@ -73,7 +81,7 @@ pub fn find_support_areas(
     trimming.trim(&mut between)?;
     leave_room_for(&bottom_contacts, &mut top_contacts)?;
 
-    Ok(SupportAreas { top_contacts, bottom_contacts, between })
+    Ok(SupportAreas { top_contacts, bottom_contacts, between, dense: Vec::new() })
 }
 
 /// For each layer, where any part of the model is below it.

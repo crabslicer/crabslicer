@@ -903,6 +903,7 @@ version = "0.1.3"
 name = "crabslicer-profiles"
 version = "0.1.3"
 dependencies = [
+ "crabslicer-clipper",
  "crabslicer-gcode",
  "crabslicer-geometry",
  "crabslicer-mesh",
@@ -938,6 +939,7 @@ version = "0.1.3"
 dependencies = [
  "crabslicer-clipper",
  "crabslicer-geometry",
+ "crabslicer-mesh",
  "crabslicer-slicing",
  "crabslicer-toolpaths",
  "rayon",

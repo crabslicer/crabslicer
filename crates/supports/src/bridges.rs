@@ -5,10 +5,13 @@
 
 use std::f64::consts::PI;
 
-use crabslicer_clipper::{Corner, End, Operation, cut_paths, offset_polygon, widen_path};
-use crabslicer_geometry::{Point, Polygon, Region, math};
-use crabslicer_toolpaths::{FillKind, LoopKind, ToolpathError, WallKind, WallLoop, WallPath};
+use crabslicer_clipper::{
+    Corner, End, FillRule, Operation, clip_to_regions, cut_paths, offset_polygon, offset_polygons, widen_path,
+};
+use crabslicer_geometry::{Point, Polygon, Region, math, path_length};
+use crabslicer_toolpaths::{FillArea, FillKind, LoopKind, ToolpathError, WallKind, WallLoop, WallPath};
 
+use crate::overhangs::size_of;
 use crate::{EPSILON, Model, SupportParams, grow, polygons, subtract, subtract_safely, unite};
 
 /// What a bridge is widened by at least, in millimetres.
@@ -72,15 +75,64 @@ pub(crate) fn without_bridges(
     layer: usize,
     params: &SupportParams,
 ) -> Result<Vec<Polygon>, ToolpathError> {
+    let rules = Rules {
+        held: 0.5 * params.scaled(params.nozzle_diameter),
+        reach: params.outer_wall.scaled_width(params.scale) as f32,
+        margin: params.scaled(MARGIN),
+        longest: None,
+    };
+
+    Ok(subtract_safely(overhangs, &find_bridges(model, layer, params, &rules)?)?)
+}
+
+/// As [`without_bridges`], but what is longer than this many millimetres stays. For trees.
+pub(crate) fn without_short_bridges(
+    overhangs: &[Region],
+    model: &Model,
+    layer: usize,
+    params: &SupportParams,
+    longest: f64,
+) -> Result<Vec<Region>, ToolpathError> {
+    /// In units, so that no gaps are left.
+    const MARGIN: f32 = 10.0;
+
+    let width = params.scaled(params.line_width);
+    let rules = Rules { held: 0.5 * width, reach: width, margin: MARGIN, longest: Some(params.scaled(longest)) };
+    let bridges = find_bridges(model, layer, params, &rules)?;
+    let bridges = offset_polygons(&bridges, MARGIN, Corner::default())?;
+    let overhangs = overhangs.iter().flat_map(Region::polygons);
+
+    Ok(clip_to_regions(Operation::Difference, overhangs, &bridges, FillRule::NonZero)?)
+}
+
+/// What counts as a bridge, in units.
+struct Rules {
+    /// This close to the layer below, a line is not in the air.
+    held: f32,
+
+    /// The layer below must hold a bridge this far beyond its ends.
+    reach: f32,
+
+    /// What a bridge is widened by.
+    margin: f32,
+    longest: Option<f32>,
+}
+
+fn find_bridges(
+    model: &Model,
+    layer: usize,
+    params: &SupportParams,
+    rules: &Rules,
+) -> Result<Vec<Polygon>, ToolpathError> {
     let below = &model.layers[layer - 1];
-    let grown = grow(&polygons(below), 0.5 * params.scaled(params.nozzle_diameter))?;
+    let grown = grow(&polygons(below), rules.held)?;
     let walls: Vec<Vec<Point>> = model.walls[layer].islands.iter().flatten().map(whole_path).collect();
     let in_air = cut_paths(Operation::Difference, walls.iter().map(Vec::as_slice), &grown)?;
 
     let thread = params.bridges.flow(params.nozzle_diameter as f32, params.inner_wall, params.has_thick_bridges)?;
     let width = thread.scaled_width(params.scale).max(thread.scaled_spacing(params.scale));
-    let half = (0.5 * width as f64) as f32 + params.scaled(MARGIN);
-    let reach = f64::from(params.outer_wall.scaled_width(params.scale) as f32);
+    let half = (0.5 * width as f64) as f32 + rules.margin;
+    let reach = f64::from(rules.reach);
     let is_held = |point: &Point| below.iter().any(|region| region.contains(*point));
 
     let mut bridges = Vec::new();
@@ -92,19 +144,30 @@ pub(crate) fn without_bridges(
         if is_held(&start) && is_held(&end) {
             let longer: Vec<Point> = [start].into_iter().chain(path).chain([end]).collect();
 
+            // A little more is still as long.
+            if rules.longest.is_some_and(|longest| path_length(&longer) > f64::from(longest + 10.0)) {
+                continue;
+            }
+
             bridges.extend(widen_path(&longer, half, Corner::Square, End::Flat)?);
         }
     }
 
+    let is_short = |area: &&FillArea| {
+        rules.longest.is_none_or(|longest| {
+            let size = size_of(std::slice::from_ref(&area.region));
+
+            size.iter().all(|&size| (size as f32) < longest)
+        })
+    };
+
     let mut bridges = unite(&bridges)?;
     let areas = model.areas[layer].iter().filter(|area| area.kind == FillKind::Bridge);
-    let areas = areas.filter(|area| area.bridge_angle.is_some_and(|angle| angle >= 0.0));
+    let areas = areas.filter(|area| area.bridge_angle.is_some_and(|angle| angle >= 0.0)).filter(is_short);
     bridges.extend(areas.flat_map(|area| area.region.polygons()).cloned());
 
     // OrcaSlicer leaves out the ends that nothing holds, but no longer finds any.
-    let bridges = subtract(&bridges, &[])?;
-
-    Ok(subtract_safely(overhangs, &bridges)?)
+    Ok(subtract(&bridges, &[])?)
 }
 
 /// From end to end. That of a loop ends where it starts.

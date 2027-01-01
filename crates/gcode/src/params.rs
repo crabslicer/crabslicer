@@ -453,6 +453,9 @@ pub struct GcodeParams {
     /// The corners of the bed, in units. The head does not circle beyond them. Without any, nobody knows where it ends.
     pub bed: Vec<Point>,
 
+    /// After a line of these, the head wipes on along the branch, and not back along the line.
+    pub has_tree_supports: bool,
+
     /// Lines may be off by this much, in millimetres, to need fewer commands.
     pub resolution: f64,
 
@@ -585,6 +588,7 @@ impl GcodeParams {
             height_offset: 0.0,
             position: Point::default(),
             bed: Vec::new(),
+            has_tree_supports: false,
             resolution: 0.01,
             is_filament_absolute: false,
             is_precise: false,

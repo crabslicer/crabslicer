@@ -27,8 +27,8 @@ libraries that run anywhere: in a web page, in a desktop app, on a command line 
 
 > [!IMPORTANT]
 > This is the very beginning. CrabSlicer turns simple models into G-code, the same as OrcaSlicer's to the last digit for
-> what is ported, and takes its settings from OrcaSlicer's own printer profiles. But nobody has printed with it yet, and
-> supports have no branches yet. To print something you care about today, use OrcaSlicer.
+> what is ported, and takes its settings from OrcaSlicer's own printer profiles. But nobody has printed with it yet. To
+> print something you care about today, use OrcaSlicer.
 
 ## Why CrabSlicer?
 
@@ -81,18 +81,19 @@ filament from OrcaSlicer's profiles.
 You don't have to trust a rewrite. OrcaSlicer's own C++ code is built beside the port, both get the same input, and
 their output is compared point by point.
 
-The numbers below are for what is ported. Tree supports and [other features](#where-it-stands) are still missing.
+The numbers below are for what is ported. [Other features](#where-it-stands) are still missing.
 Where a profile asks for one of them, both slicers get the nearest setting that CrabSlicer has.
 
 | What is ported, against OrcaSlicer 2.5.5 | Compared | Identical |
 |---|---|---|
 | **Layers**, from 28 models sliced 344 ways, 152 of them all the way to G-code | 1,166,445 | 1,166,445 |
-| **G-code**, from 39 models printed 200 ways, 48 of them with supports | 1,101,610 layers | 1,101,610 |
+| **G-code**, from 39 models printed 220 ways, 68 of them with supports | 1,198,642 layers | 1,198,642 |
 | **Random polygons**, united, cut, offset, split into surfaces and given walls | 1,999,383 | 1,999,383 |
 | **Profiles**: every printer, quality and filament, with all of its settings | 12,795 | 12,795 |
-| **Whole prints**, of one model with each of 1,184 printers and of 22 more with every fifth, a third with supports | 6,420 | 6,420 |
+| **Whole prints**, of one model with each of 1,161 printers and of 22 more with every fifth, a third with supports | 6,340 | 6,340 |
 
-Two million random polygons were tried; OrcaSlicer itself gives up on the walls of the other 617.
+Two million random polygons were tried; OrcaSlicer itself gives up on the walls of the other 617. It also gives up on
+trees for one of the models, which is too far from the origin.
 [docs/porting.md](docs/porting.md) tells how, and lists the few places where the port differs on purpose. OrcaSlicer's
 own tests are ported too, stage by stage.
 
@@ -135,8 +136,8 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Several models one after the other ([#2](https://github.com/crabslicer/crabslicer/issues/2)), each from bottom to top
 - [ ] Lines in the gaps of classic walls and of solid areas ([#3](https://github.com/crabslicer/crabslicer/issues/3))
 - [ ] The other infill patterns ([#5](https://github.com/crabslicer/crabslicer/issues/5))
-- [x] Straight supports, [as a grid or close to the model](docs/porting.md#stages)
-- [ ] Tree supports and rafts ([#6](https://github.com/crabslicer/crabslicer/issues/6)), seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
+- [x] Supports, [straight or as organic trees](docs/porting.md#stages)
+- [ ] Rafts and the other kinds of trees ([#6](https://github.com/crabslicer/crabslicer/issues/6)), seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
 - [ ] OrcaSlicer's project files ([#9](https://github.com/crabslicer/crabslicer/issues/9)), and profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
 - [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))
 - [ ] Multi-material ([#11](https://github.com/crabslicer/crabslicer/issues/11))

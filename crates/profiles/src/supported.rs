@@ -49,7 +49,8 @@ const LIFTS: &str = "The nozzle is lifted everywhere, along a slope";
 const THIN: &str = "Parts thinner than a line are left out";
 const ROOM: &str = "Space above the bed that the printer needs for itself is not kept free";
 const PARTS: &str = "The outside is neither roughened, ironed nor interlocked";
-const TREES: &str = "Supports stand straight up, without the branches of a tree";
+const TREES: &str = "Trees that hold up the print have round, hollow branches, and are not of another style";
+const STRAIGHT: &str = "Supports are filled with straight lines";
 const OVERHANGS: &str = "Walls that partly hang over are not slowed down or made stronger";
 
 #[rustfmt::skip]
@@ -143,16 +144,17 @@ const RULES: &[Rule] = &[
 /// Only for prints with supports.
 #[rustfmt::skip]
 const SUPPORT_RULES: &[Rule] = &[
-    rule("support_type", &["normal(auto)", "normal(manual)", "tree(auto)"], "normal(manual)", TREES),
-    rule("support_type", &["normal(auto)", "normal(manual)"], "normal(auto)", TREES),
-    rule("support_style", &["default", "grid", "snug"], "default", ""),
-    rule("support_base_pattern", &["default", "rectilinear", "rectilinear-grid", "hollow", "lightning"], "rectilinear", "Supports are filled with straight lines"),
-    rule("support_interface_pattern", &["auto", "rectilinear", "rectilinear_interlaced", "grid", "concentric"], "auto", "Supports are filled with straight lines"),
+    rule("support_base_pattern", &["default", "rectilinear", "rectilinear-grid", "hollow", "lightning"], "rectilinear", STRAIGHT),
+    rule("support_interface_pattern", &["auto", "rectilinear", "rectilinear_interlaced", "grid", "concentric"], "auto", STRAIGHT),
     rule("support_interface_loop_pattern", &["0"], "0", "Supports have no loops where they touch the model"),
     rule("support_ironing", &["0"], "0", "Supports are not ironed"),
     rule("support_filament", &["0"], "0", ""),
     rule("support_interface_filament", &["0"], "0", ""),
 ];
+
+/// Styles of trees mean nothing for supports that stand straight up, and the other way round.
+const STRAIGHT_RULES: &[Rule] = &[rule("support_style", &["default", "grid", "snug"], "default", "")];
+const TREE_RULES: &[Rule] = &[rule("support_style", &["default", "organic", "grid", "snug"], "organic", TREES)];
 
 impl Settings {
     /// Changes what this slicer does not do to what it does, and says in plain words what that means for the print.
@@ -160,9 +162,13 @@ impl Settings {
         let mut meanings = Vec::new();
         let has_arachne_walls = self.choice("wall_generator") == "arachne";
 
-        let of_supports = if self.has_supports() { SUPPORT_RULES } else { &[] };
+        let (of_supports, of_kind) = match (self.has_supports(), self.has_trees()) {
+            (false, _) => (&[][..], &[][..]),
+            (true, false) => (SUPPORT_RULES, STRAIGHT_RULES),
+            (true, true) => (SUPPORT_RULES, TREE_RULES),
+        };
 
-        for Rule { key, supported, instead, meaning } in RULES.iter().chain(of_supports) {
+        for Rule { key, supported, instead, meaning } in RULES.iter().chain(of_supports).chain(of_kind) {
             let Some(definition) = definition(key) else { continue };
             let Some(value) = self.get(key) else { continue };
 
@@ -195,7 +201,9 @@ mod tests {
 
     #[test]
     fn every_rule_is_about_a_setting_and_ends_with_something_supported() {
-        for Rule { key, supported, instead, .. } in RULES.iter().chain(SUPPORT_RULES) {
+        for Rule { key, supported, instead, .. } in
+            [RULES, SUPPORT_RULES, STRAIGHT_RULES, TREE_RULES].into_iter().flatten()
+        {
             let definition = definition(key).unwrap_or_else(|| panic!("there is no {key}"));
             let value = Value::parse(instead, definition).unwrap();
 
@@ -232,23 +240,27 @@ mod tests {
     }
 
     #[test]
-    fn trees_become_straight_supports_where_there_are_any() {
-        let kept = |is_enabled, kind| {
+    fn all_trees_become_organic_where_there_are_any() {
+        let kept = |is_enabled, kind, style| {
             let mut settings = Settings::default();
 
-            for (key, text) in [("enable_support", is_enabled), ("support_type", kind), ("support_style", "organic")] {
+            for (key, text) in [("enable_support", is_enabled), ("support_type", kind), ("support_style", style)] {
                 settings.set(key, text).unwrap();
             }
 
             let meanings = settings.keep_to_supported();
 
-            (settings.choice("support_type").to_owned(), settings.choice("support_style").to_owned(), meanings)
+            assert_eq!(settings.choice("support_type"), kind);
+
+            (settings.choice("support_style").to_owned(), meanings)
         };
 
-        assert_eq!(kept("0", "tree(auto)"), ("tree(auto)".into(), "organic".into(), vec![]));
-        assert_eq!(kept("1", "tree(auto)"), ("normal(auto)".into(), "default".into(), vec![TREES]));
-        assert_eq!(kept("1", "tree(manual)"), ("normal(manual)".into(), "default".into(), vec![TREES]));
-        assert_eq!(kept("1", "normal(auto)"), ("normal(auto)".into(), "default".into(), vec![]));
+        assert_eq!(kept("0", "tree(auto)", "tree_slim"), ("tree_slim".into(), vec![]));
+        assert_eq!(kept("1", "tree(auto)", "tree_slim"), ("organic".into(), vec![TREES]));
+        assert_eq!(kept("1", "tree(manual)", "tree_hybrid"), ("organic".into(), vec![TREES]));
+        assert_eq!(kept("1", "tree(auto)", "default"), ("default".into(), vec![]));
+        assert_eq!(kept("1", "tree(auto)", "organic"), ("organic".into(), vec![]));
+        assert_eq!(kept("1", "normal(auto)", "organic"), ("default".into(), vec![]));
     }
 
     #[test]

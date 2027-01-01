@@ -13,7 +13,7 @@ use crate::params::Degrees;
 use crate::{Model, SupportParams, Threshold, do_overlap, for_each, grow, intersect, overlaps, polygons, subtract};
 
 /// What is larger than this in both directions holds itself, in millimetres.
-const WELL_HELD: f64 = 6.0;
+pub(crate) const WELL_HELD: f64 = 6.0;
 
 /// A tail higher than this needs no support, in millimetres.
 const HIGHEST_TAIL: f32 = 16.0;
@@ -22,7 +22,7 @@ const HIGHEST_TAIL: f32 = 16.0;
 const TAIL_GROWTH: f64 = 5.0;
 
 /// What reaches further than this from the layer below is never small, in millimetres.
-const LONGEST_REACH: f64 = 3.0;
+pub(crate) const LONGEST_REACH: f64 = 3.0;
 
 /// What of a layer needs support.
 #[derive(Clone, Debug, Default)]
@@ -41,7 +41,7 @@ pub(crate) struct Tail {
     pub region: Region,
 
     /// From where the tail begins to the top of this layer, in millimetres.
-    height: f32,
+    pub height: f32,
 }
 
 /// Of each layer, in the order of the layers. The first lies on the bed and needs none.
@@ -236,20 +236,28 @@ fn far_ones(
 
     for region in regions {
         let edge = intersect_regions(std::slice::from_ref(region), &held)?;
-        let edge: Vec<Point> = edge.iter().flat_map(Region::polygons).flat_map(|edge| &edge.points).copied().collect();
 
-        if edge.is_empty() {
-            continue;
-        }
-
-        let distance = |point: &Point| edge.iter().map(|edge| edge.distance_squared(*point)).fold(f64::MAX, f64::min);
-
-        if region.outline.points.iter().any(|point| distance(point).sqrt() > params.scale.scaled(LONGEST_REACH)) {
+        if farthest_from(region, &edge).is_some_and(|distance| distance > params.scale.scaled(LONGEST_REACH)) {
             far.push(region.clone());
         }
     }
 
     Ok(far)
+}
+
+/// How far the outline of a region gets from the corners of others. `None` if they have none.
+pub(crate) fn farthest_from(region: &Region, others: &[Region]) -> Option<f64> {
+    let corners: Vec<Point> =
+        others.iter().flat_map(Region::polygons).flat_map(|polygon| &polygon.points).copied().collect();
+
+    if corners.is_empty() {
+        return None;
+    }
+
+    let distance =
+        |point: &Point| corners.iter().map(|corner| corner.distance_squared(*point)).fold(f64::MAX, f64::min);
+
+    Some(region.outline.points.iter().map(distance).fold(0.0, f64::max).sqrt())
 }
 
 /// Finds the islands of a layer that stand on a tail, and are still part of it.
@@ -259,67 +267,75 @@ fn extend_tails(
     params: &SupportParams,
     found: &mut [Overhangs],
 ) -> Result<(), ToolpathError> {
-    let scaled = |length: f64| params.scale.scaled(length);
     let (lower, upper) = found.split_at_mut(layer);
     let (below, own) = (&lower[layer - 1].tails, &mut upper[0]);
 
-    if below.is_empty() {
-        return Ok(());
-    }
-
-    let tails: Vec<Region> = below.iter().map(|tail| tail.region.clone()).collect();
-    let [tails_width, tails_depth] = size_of(&tails);
-
     for region in &model.layers[layer] {
-        let island = std::slice::from_ref(region);
-        let held = intersect_regions(island, &tails)?;
-
-        if held.is_empty() || size_of(&held).iter().all(|&size| size as f64 > scaled(WELL_HELD)) {
-            continue;
+        if let Some(height) = extended_tail(region, below, model.height(layer), params)? {
+            own.regions.extend(subtract_regions(std::slice::from_ref(region), &model.layers[layer - 1])?);
+            own.tails.push(Tail { region: region.clone(), height });
         }
-
-        let mut height = model.height(layer) as f32;
-
-        for tail in below {
-            if overlaps(&tail.region, region)? {
-                height += tail.height;
-                break;
-            }
-        }
-
-        if height > HIGHEST_TAIL {
-            continue;
-        }
-
-        let beyond = subtract_regions(island, &tails)?;
-        let [width, depth] = size_of(&beyond);
-        let most = scaled(TAIL_GROWTH) as i64;
-        let widest = (-5.0 * scaled(params.line_width)) as f32;
-
-        if (width - tails_width > most && depth - tails_depth > most)
-            || !offset(&beyond, widest, Corner::default())?.is_empty()
-        {
-            continue;
-        }
-
-        own.regions.extend(subtract_regions(island, &model.layers[layer - 1])?);
-        own.tails.push(Tail { region: region.clone(), height });
     }
 
     Ok(())
 }
 
-fn size_of(regions: &[Region]) -> [i64; 2] {
+/// How high the tail is that an island of a layer, itself `height` high, is part of. `None` if it is part of none.
+pub(crate) fn extended_tail(
+    region: &Region,
+    below: &[Tail],
+    height: f64,
+    params: &SupportParams,
+) -> Result<Option<f32>, ToolpathError> {
+    if below.is_empty() {
+        return Ok(None);
+    }
+
+    let scaled = |length: f64| params.scale.scaled(length);
+    let island = std::slice::from_ref(region);
+    let tails: Vec<Region> = below.iter().map(|tail| tail.region.clone()).collect();
+    let held = intersect_regions(island, &tails)?;
+
+    if held.is_empty() || size_of(&held).iter().all(|&size| size as f64 > scaled(WELL_HELD)) {
+        return Ok(None);
+    }
+
+    let mut height = height as f32;
+
+    for tail in below {
+        if overlaps(&tail.region, region)? {
+            height += tail.height;
+            break;
+        }
+    }
+
+    if height > HIGHEST_TAIL {
+        return Ok(None);
+    }
+
+    let beyond = subtract_regions(island, &tails)?;
+    let [width, depth] = size_of(&beyond);
+    let [tails_width, tails_depth] = size_of(&tails);
+    let most = scaled(TAIL_GROWTH) as i64;
+    let widest = (-5.0 * scaled(params.line_width)) as f32;
+
+    let is_other = (width - tails_width > most && depth - tails_depth > most)
+        || !offset(&beyond, widest, Corner::default())?.is_empty();
+
+    Ok((!is_other).then_some(height))
+}
+
+pub(crate) fn size_of(regions: &[Region]) -> [i64; 2] {
     let Bounds { min, max } = Bounds::of_polygons(regions.iter().map(|region| &region.outline)).unwrap_or_default();
 
     [max.x - min.x, max.y - min.y]
 }
 
-fn subtract_regions(regions: &[Region], others: &[Region]) -> Result<Vec<Region>, ClipError> {
+pub(crate) fn subtract_regions(regions: &[Region], others: &[Region]) -> Result<Vec<Region>, ClipError> {
     combine(Operation::Difference, regions, others)
 }
 
-fn intersect_regions(regions: &[Region], others: &[Region]) -> Result<Vec<Region>, ClipError> {
+pub(crate) fn intersect_regions(regions: &[Region], others: &[Region]) -> Result<Vec<Region>, ClipError> {
     combine(Operation::Intersection, regions, others)
 }
 

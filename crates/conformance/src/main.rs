@@ -41,7 +41,7 @@ use crabslicer_toolpaths::{InfillParams, find_fill_areas, make_infill, make_wall
 use cases::{Case, Job, Part, Stage};
 use gcode::{MadePart, gcode_numbers, lines_with_supports, named_gcode, part_lines};
 use infill::{infill_numbers, named_area, named_infill};
-use supports::{named_lines, named_supports, support_lines};
+use supports::{Supported, bed_line, named_lines, named_supports, support_lines};
 use walls::{NUMBERS, named_walls, wall_numbers};
 
 type Failure = Box<dyn std::error::Error>;
@@ -140,7 +140,14 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
 
             let parts: Vec<MadePart> = parts
                 .iter()
-                .map(|part| MadePart::new(&layers, heights(part), None, part, print, supports.as_ref()))
+                .map(|part| {
+                    let (middle, copy) = (gcode.position, part.copies.first().copied().unwrap_or_default());
+                    let place = Point::new(middle.x + copy.x, middle.y + copy.y);
+                    let around = |corner: &Point| Point::new(corner.x - place.x, corner.y - place.y);
+                    let bed: Vec<Point> = gcode.bed.iter().map(around).collect();
+
+                    MadePart::new(&layers, heights(part), None, part, print, supports.as_ref(), &bed)
+                })
                 .collect::<Result<_, _>>()?;
 
             let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();
@@ -148,7 +155,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             Ok(named_gcode(make_gcode(&objects, &print.infill, gcode, &CustomGcode::default(), &|| false)?))
         }
         Stage::Supports(settings) => {
-            let (print, params) = &**settings;
+            let Supported { print, params, bed } = &**settings;
             let heights = even_heights(&print.infill, layers.len());
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
@@ -162,6 +169,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
                 walls: &walls,
                 areas: &areas,
                 fills: &fills,
+                bed,
             };
 
             let supports = find_support_areas(&model, params, &|| false)?;
@@ -255,6 +263,9 @@ fn print(models: &[&str]) -> Result<bool, Failure> {
     Ok(true)
 }
 
+/// What the original says of trees for a model that is about a metre from the origin.
+pub const TOO_FAR: &str = "Coordinate outside allowed range";
+
 #[derive(Default)]
 struct Tally {
     cases: usize,
@@ -263,6 +274,9 @@ struct Tally {
     identical: usize,
     same_contours: usize,
     different: usize,
+
+    /// Cases that the original cannot do, since the model is too far from the origin for it.
+    given_up: usize,
 
     /// By the name of the case.
     different_in: BTreeMap<String, usize>,
@@ -304,6 +318,10 @@ fn compare(reference: &Path, models: &[&str]) -> Result<bool, Failure> {
         tally.different
     );
 
+    if tally.given_up > 0 {
+        println!("{} more cases are too far from the origin for OrcaSlicer", tally.given_up);
+    }
+
     for (case, different) in &tally.different_in {
         println!("  {different} different in {case}");
     }
@@ -318,6 +336,12 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
+
+        if message.contains(TOO_FAR) {
+            tally.given_up += 1;
+
+            return Ok(());
+        }
 
         return Err(format!("{model}, {}: the reference failed ({}): {message}", case.name, output.status).into());
     }
@@ -439,7 +463,7 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Walls(params) => wall_numbers(params),
         Stage::Areas(print) | Stage::Fills(print) => infill_numbers(print),
         Stage::Gcode(settings) => gcode_numbers(&settings.print, &settings.gcode),
-        Stage::Supports(settings) => infill_numbers(&settings.0),
+        Stage::Supports(settings) => infill_numbers(&settings.print),
         _ => Vec::new(),
     };
 
@@ -467,7 +491,9 @@ fn encode(case: &Case) -> Vec<u8> {
                 bytes.extend(lines_with_supports(&job.gcode, supports).into_bytes());
             }
         }
-        Stage::Supports(settings) => bytes.extend(support_lines(&settings.1).into_bytes()),
+        Stage::Supports(settings) => {
+            bytes.extend(format!("{}{}", support_lines(&settings.params), bed_line(&settings.bed)).into_bytes())
+        }
         _ => {}
     }
 

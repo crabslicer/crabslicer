@@ -177,6 +177,7 @@ impl Style {
             longest_anchor: self.longest_anchor,
             is_adjusted: bridge_density.is_none(),
             layer,
+            middle: Point::default(),
             z: top,
         };
 

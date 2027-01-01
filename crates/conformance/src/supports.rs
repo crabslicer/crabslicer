@@ -4,9 +4,12 @@
 
 use std::fmt::Write;
 
-use crabslicer_geometry::{Polygon, Region};
+use crabslicer_geometry::{Bounds, Point, Polygon, Region};
+use crabslicer_mesh::{Transform, TriangleMesh};
+use crabslicer_slicing::RegionParams;
 use crabslicer_supports::{
     BrimRoom, InterfacePattern, PrintedSupport, ShapeStyle, SupportAreas, SupportLayer, SupportParams, Threshold,
+    TreeParams,
 };
 use crabslicer_toolpaths::{BridgeLines, Flow, InfillParams, Length, LineWidths, WallParams};
 
@@ -14,6 +17,38 @@ use crate::Layers;
 use crate::infill::Print;
 
 const EXPECT: &str = "these widths are usable";
+
+/// A print with supports, on a bed in the coordinates of the model.
+#[derive(Clone)]
+pub struct Supported {
+    pub print: Print,
+    pub params: SupportParams,
+    pub bed: Vec<Point>,
+}
+
+/// A bed of whole millimetres, which is this much wider on all sides than the model and the supports around it.
+pub fn bed_around(mesh: &TriangleMesh, params: &RegionParams, more: i64) -> Vec<Point> {
+    let Transform(rows) = params.slice.transform;
+
+    let place = |vertex: &[f32; 3]| {
+        let [x, y, z] = vertex.map(f64::from);
+        let [x, y] = [rows[0], rows[1]].map(|[a, b, c, more]| a * x + b * y + c * z + more);
+
+        Point::new(x.floor() as i64, y.floor() as i64)
+    };
+
+    let Bounds { min, max } = Bounds::of(mesh.vertices.iter().map(place)).unwrap_or_default().grown(more + 1);
+    let corners = [(min.x, min.y), (max.x, min.y), (max.x, max.y), (min.x, max.y)];
+
+    corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000)).to_vec()
+}
+
+pub fn bed_line(bed: &[Point]) -> String {
+    let corners: Vec<String> =
+        bed.iter().map(|corner| format!("{}x{}", corner.x / 1_000_000, corner.y / 1_000_000)).collect();
+
+    format!("setting\tprintable_area\t{}\n", corners.join(","))
+}
 
 /// What is the same for the supports as for the rest of the print.
 pub fn supports_for(print: &Print, line_width: f64, width: f64) -> SupportParams {
@@ -58,6 +93,7 @@ pub fn supported_prints() -> Vec<(&'static str, Print, SupportParams)> {
     let of_other = supports_for(&other, 0.42, 0.36);
     let of_thick = supports_for(&thick, 0.42, 0.4);
 
+    let tree = TreeParams { resolution: walls.resolution, ..TreeParams::default() };
     let snug = ShapeStyle::Snug;
     let all = Threshold::Angle(80.0);
 
@@ -222,6 +258,75 @@ pub fn supported_prints() -> Vec<(&'static str, Print, SupportParams)> {
                 ..of_thick
             },
         ),
+        ("supports, trees, usual", plain, SupportParams { tree: Some(tree), ..of_plain }),
+        (
+            "supports, trees, all",
+            other,
+            SupportParams { tree: Some(tree), threshold: all, top_interface_layers: 2, ..of_other },
+        ),
+        (
+            "supports, trees on bed",
+            plain,
+            SupportParams {
+                tree: Some(TreeParams { walls: 2, branch_diameter: 5.0, tip_density: 60.0, ..tree }),
+                threshold: all,
+                is_on_bed_only: true,
+                ..of_plain
+            },
+        ),
+        (
+            "supports, trees without dense layers",
+            other,
+            SupportParams {
+                tree: Some(TreeParams { walls: 1, angle: 60.0, slow_angle: 50.0, ..tree }),
+                threshold: Threshold::Overlap(Length::Percent(50.0)),
+                top_interface_layers: 0,
+                bottom_interface_layers: 0,
+                ..of_other
+            },
+        ),
+        (
+            "supports, trees that touch",
+            plain,
+            SupportParams {
+                tree: Some(TreeParams { diameter_angle: 15.0, tip_diameter: 1.5, is_only_far: true, ..tree }),
+                threshold: all,
+                top_gap: 0.0,
+                bottom_gap: 0.0,
+                side_gap: 0.8,
+                bottom_interface_layers: 1,
+                ..of_plain
+            },
+        ),
+        (
+            "supports, filled trees",
+            other,
+            SupportParams {
+                tree: Some(TreeParams { is_filled: true, branch_distance: 3.0, longest_bridge: 3.0, ..tree }),
+                threshold: all,
+                has_wall: true,
+                top_gap: 0.3,
+                bottom_gap: 0.5,
+                top_interface_layers: 1,
+                bottom_interface_layers: 0,
+                leaves_out_bridges: true,
+                leaves_out_small: false,
+                interface_pattern: InterfacePattern::Rectilinear,
+                ..of_other
+            },
+        ),
+        (
+            "supports, trees, enforced",
+            thick,
+            SupportParams {
+                tree: Some(tree),
+                finds_overhangs: false,
+                enforced_layers: 40,
+                expansion: 0.5,
+                brim: Some(BrimRoom { is_outside: true, is_inside: false, gap: 0.1 }),
+                ..of_thick
+            },
+        ),
         (
             "supports, thick bridges without dense layers below",
             thick,
@@ -256,10 +361,33 @@ pub fn support_lines(params: &SupportParams) -> String {
         Some(_) => "auto_brim",
     };
 
+    let kind = match (params.tree.is_some(), params.finds_overhangs) {
+        (false, true) => "normal(auto)",
+        (false, false) => "normal(manual)",
+        (true, true) => "tree(auto)",
+        (true, false) => "tree(manual)",
+    };
+
+    let style = match params.style {
+        _ if params.tree.is_some() => "organic",
+        ShapeStyle::Snug => "snug",
+        ShapeStyle::Grid => "grid",
+    };
+
+    let tree = params.tree.unwrap_or_default();
+
+    let base_pattern = match params.tree {
+        Some(tree) if !tree.is_filled => "default",
+        _ if params.is_crossed => "rectilinear-grid",
+        _ => "rectilinear",
+    };
+
+    let walls = if params.tree.is_some() { tree.walls } else { u32::from(params.has_wall) };
+
     let settings = [
         ("enable_support", yes(true)),
-        ("support_type", if params.finds_overhangs { "normal(auto)" } else { "normal(manual)" }.to_owned()),
-        ("support_style", if params.style == ShapeStyle::Snug { "snug" } else { "grid" }.to_owned()),
+        ("support_type", kind.to_owned()),
+        ("support_style", style.to_owned()),
         ("support_base_pattern_spacing", params.line_gap.to_string()),
         ("support_angle", params.angle.to_string()),
         ("support_line_width", params.flow.width().to_string()),
@@ -279,11 +407,21 @@ pub fn support_lines(params: &SupportParams) -> String {
         ("independent_support_layer_height", yes(params.has_own_heights)),
         ("min_layer_height", params.least_height.to_string()),
         ("max_layer_height", params.most_height.to_string()),
-        ("support_base_pattern", if params.is_crossed { "rectilinear-grid" } else { "rectilinear" }.to_owned()),
+        ("support_base_pattern", base_pattern.to_owned()),
         ("support_interface_pattern", pattern.to_owned()),
         ("support_interface_spacing", params.top_interface_gap.to_string()),
         ("support_bottom_interface_spacing", params.bottom_interface_gap.to_string()),
-        ("tree_support_wall_count", yes(params.has_wall)),
+        ("tree_support_wall_count", walls.to_string()),
+        ("tree_support_branch_angle_organic", tree.angle.to_string()),
+        ("tree_support_angle_slow", tree.slow_angle.to_string()),
+        ("tree_support_branch_distance_organic", tree.branch_distance.to_string()),
+        ("tree_support_branch_diameter_organic", tree.branch_diameter.to_string()),
+        ("tree_support_branch_diameter_angle", tree.diameter_angle.to_string()),
+        ("tree_support_tip_diameter", tree.tip_diameter.to_string()),
+        ("tree_support_top_rate", format!("{}%", tree.tip_density)),
+        ("max_bridge_length", tree.longest_bridge.to_string()),
+        ("support_critical_regions_only", yes(tree.is_only_far)),
+        ("min_feature_size", format!("{}%", tree.least_feature)),
         ("raft_first_layer_density", format!("{}%", params.first_layer_density)),
         ("raft_first_layer_expansion", params.first_layer_expansion.to_string()),
         ("support_object_first_layer_gap", params.first_layer_gap.to_string()),
@@ -323,7 +461,9 @@ pub fn named_supports(supports: SupportAreas) -> Layers {
     let top = supports.top_contacts.into_iter().map(named("top"));
     let bottom = supports.bottom_contacts.into_iter().map(named("bottom"));
 
-    top.chain(bottom).chain(supports.between.into_iter().map(named("between"))).collect()
+    let dense = supports.dense.into_iter().map(named("dense"));
+
+    top.chain(bottom).chain(dense).chain(supports.between.into_iter().map(named("between"))).collect()
 }
 
 /// Each layer that is printed is one, with what it covers and each piece of a line.

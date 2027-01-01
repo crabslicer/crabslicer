@@ -4,6 +4,7 @@
 
 //! From the settings of a profile to what each step of slicing wants to know.
 
+use crabslicer_clipper::{FillRule, Operation, clip};
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams,
     Jerks, LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures,
@@ -16,7 +17,7 @@ use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, LayerHeights, RegionParams, SliceParams, SlicingMode, SurfaceParams,
     TopExpansion,
 };
-use crabslicer_supports::{BrimRoom, InterfacePattern, ShapeStyle, SupportParams, Threshold};
+use crabslicer_supports::{BrimRoom, InterfacePattern, ShapeStyle, SupportParams, Threshold, TreeParams};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
     VariableWidth, WallDirection, WallParams, WallSequence,
@@ -49,6 +50,9 @@ pub struct Plan {
 
     /// With the origin of the models in the middle of the bed.
     pub gcode: GcodeParams,
+
+    /// The outline of what of the bed can be printed on, as the printer counts.
+    bed: Vec<Point>,
 }
 
 /// What a line is for, which decides how wide it is.
@@ -89,6 +93,12 @@ impl Plan {
         infill.check().map_err(toolpaths)?;
         let supports = settings.supports(&infill, &walls).map_err(toolpaths)?;
 
+        if let Some(SupportParams { tree: Some(tree), flow, .. }) = &supports {
+            check_branches(tree, flow.width().into())?;
+        }
+
+        let bed = settings.free_bed().map_err(toolpaths)?;
+
         Ok(Self {
             regions: settings.regions(),
             surfaces: settings.surfaces(&infill, &walls),
@@ -97,6 +107,7 @@ impl Plan {
             walls,
             infill,
             changes,
+            bed,
             settings,
         })
     }
@@ -109,6 +120,14 @@ impl Plan {
         };
 
         LayerHeights::new(self.infill.first_layer_height, self.infill.layer_height, least, model)
+    }
+
+    /// The bed as an object sees it that is printed in these places. All copies get the supports of the first one.
+    pub fn bed_around(&self, copies: &[Point]) -> Vec<Point> {
+        let (middle, copy) = (self.gcode.position, copies.first().copied().unwrap_or_default());
+        let place = Point::new(middle.x + copy.x, middle.y + copy.y);
+
+        self.bed.iter().map(|corner| Point::new(corner.x - place.x, corner.y - place.y)).collect()
     }
 
     /// What it takes to follow the G-code, and to tell how long the print takes.
@@ -276,6 +295,25 @@ fn corners_in_units(corners: &[[f64; 2]]) -> Vec<Point> {
     corners.iter().map(|&[x, y]| Point::new(scale.scaled(x) as i64, scale.scaled(y) as i64)).collect()
 }
 
+fn check_branches(tree: &TreeParams, line_width: f64) -> Result<(), ProfileError> {
+    /// In millimetres.
+    const SLACK: f64 = 1e-4;
+
+    let [branch, tip] = ["tree_support_branch_diameter_organic", "tree_support_tip_diameter"];
+
+    let (key, problem) = if tree.tip_diameter < line_width - SLACK {
+        (tip, "the tip of a branch cannot be thinner than a line")
+    } else if tree.branch_diameter < 2.0 * line_width - SLACK {
+        (branch, "a branch cannot be thinner than two lines")
+    } else if tree.branch_diameter < tree.tip_diameter {
+        (branch, "a branch cannot be thinner than its tip")
+    } else {
+        return Ok(());
+    };
+
+    Err(ProfileError::new(key, problem))
+}
+
 /// In millimetres. Layers that end closer to each other than this are the same.
 const LAYER_TOLERANCE: f64 = 1e-4;
 
@@ -428,9 +466,16 @@ impl Settings {
             first_layer_width: infill.widths.first_layer.map(|width| width as f32),
             walls: infill.walls,
             is_fully_supported: self.has_supports()
-                && self.choice("support_type") == "normal(auto)"
                 && self.number("support_top_z_distance", 0) == 0.0
-                && !self.is("bridge_no_support"),
+                && match self.choice("support_type") {
+                    "normal(auto)" => !self.is("bridge_no_support"),
+                    "tree(auto)" => {
+                        self.count_of("support_interface_top_layers") > 0
+                            && self.number("max_bridge_length", 0) == 0.0
+                            && !self.is("support_critical_regions_only")
+                    }
+                    _ => false,
+                },
             has_second_bridge_layer: self.choice("enable_extra_bridge_layer") == "external_bridge_only",
             vase_bottom_layers: None,
             top_expansion: self.expansion().map(|distance| TopExpansion {
@@ -519,6 +564,31 @@ impl Settings {
         self.is("enable_support") || self.count_of("enforce_support_layers") > 0
     }
 
+    pub(crate) fn has_trees(&self) -> bool {
+        self.choice("support_type").starts_with("tree")
+    }
+
+    /// The bed without what the printer needs of it for itself. If that divides it, the first part counts.
+    fn free_bed(&self) -> Result<Vec<Point>, ToolpathError> {
+        let mut bed = Polygon::new(self.corners("printable_area"));
+        bed.make_counter_clockwise();
+
+        // All of it is one outline here. A frame around the bed is one that touches itself.
+        let mut excluded = Polygon::new(self.corners("bed_exclude_area"));
+        excluded.make_counter_clockwise();
+
+        let parts = clip(Operation::Difference, std::slice::from_ref(&bed), &[excluded], FillRule::NonZero)?;
+
+        Ok(parts.into_iter().next().unwrap_or(bed).points)
+    }
+
+    /// Rectangles of the bed that the printer needs for itself.
+    fn excluded(&self) -> Vec<Polygon> {
+        let corners = self.corners("bed_exclude_area");
+
+        corners.as_chunks::<4>().0.iter().map(|corners| Polygon::new(corners.to_vec())).collect()
+    }
+
     /// The most that a layer may be high, as far as the printer tells.
     fn most_height(&self) -> f64 {
         match self.number("max_layer_height", 0) {
@@ -543,6 +613,7 @@ impl Settings {
         let least_height = number("min_layer_height");
 
         Ok(Some(SupportParams {
+            tree: self.has_trees().then(|| self.trees()),
             scale: infill.scale,
             style: match self.choice("support_style") {
                 "snug" => ShapeStyle::Snug,
@@ -558,7 +629,7 @@ impl Settings {
             first_layer_expansion: number("raft_first_layer_expansion"),
             first_layer_gap: number("support_object_first_layer_gap"),
             brim: self.brim_room(),
-            finds_overhangs: self.choice("support_type") == "normal(auto)",
+            finds_overhangs: self.choice("support_type").ends_with("(auto)"),
             threshold: match number("support_threshold_angle") {
                 angle if angle > 0.0 => Threshold::Angle(angle),
                 _ => Threshold::Overlap(self.length("support_threshold_overlap")),
@@ -595,6 +666,26 @@ impl Settings {
             has_thick_bridges: infill.has_thick_bridges,
             has_overhang_walls: walls.finds_overhangs,
         }))
+    }
+
+    fn trees(&self) -> TreeParams {
+        let number = |key: &str| self.number(key, 0);
+
+        TreeParams {
+            angle: number("tree_support_branch_angle_organic"),
+            slow_angle: number("tree_support_angle_slow"),
+            branch_distance: number("tree_support_branch_distance_organic"),
+            branch_diameter: number("tree_support_branch_diameter_organic"),
+            diameter_angle: number("tree_support_branch_diameter_angle"),
+            tip_diameter: number("tree_support_tip_diameter"),
+            tip_density: number("tree_support_top_rate"),
+            walls: self.count_of("tree_support_wall_count"),
+            is_filled: !matches!(self.choice("support_base_pattern"), "default" | "hollow"),
+            longest_bridge: number("max_bridge_length"),
+            is_only_far: self.is("support_critical_regions_only"),
+            resolution: number("resolution"),
+            least_feature: number("min_feature_size"),
+        }
     }
 
     /// What the supports leave free for the brim.
@@ -695,6 +786,7 @@ impl Settings {
             position: Point::new(middle(0), middle(1)),
             resolution: number("resolution"),
             bed: self.corners("printable_area"),
+            has_tree_supports: self.has_supports() && self.has_trees(),
             is_precise: self.is("high_precision_gcode"),
             is_filament_absolute: !self.is("use_relative_e_distances"),
             survives_power_loss: survives,
@@ -727,12 +819,10 @@ impl Settings {
         let (bed, left_out) = match self.item("extruder_printable_area", 0) {
             Some(Item::Points(corners)) if !corners.is_empty() => (corners_in_units(corners), Vec::new()),
             _ => {
-                let excluded = self.corners("bed_exclude_area");
-                let rectangles = excluded.as_chunks::<4>().0.iter().map(|corners| Polygon::new(corners.to_vec()));
                 let mut bed = Polygon::new(self.corners("printable_area"));
                 bed.make_counter_clockwise();
 
-                (bed.points, rectangles.collect())
+                (bed.points, self.excluded())
             }
         };
 

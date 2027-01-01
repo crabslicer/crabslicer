@@ -220,7 +220,7 @@ mod tests {
         PrintedSupport {
             top,
             height,
-            parts: vec![SupportPart { lines: vec![line], keeps_order: false }],
+            parts: vec![SupportPart { lines: vec![line], is_reversible: true, keeps_order: false }],
             areas: Vec::new(),
         }
     }

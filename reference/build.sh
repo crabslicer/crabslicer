@@ -36,7 +36,7 @@ H
 FLAGS=(-std=c++17 -O2 -w -DNDEBUG -ffp-contract=off -fwrapv -include x86_rounding.hpp -DBOOST_ALL_DYN_LINK -ffunction-sections -fdata-sections
     -Ibuild -I. -I"$SOURCE/src" -I"$SOURCE/src/libslic3r" -I"$SOURCE/src/libslic3r/Arachne" -I"$SOURCE/src/libslic3r/Geometry" -isystem "$SOURCE/deps_src")
 
-for dep in admesh clipper2/Clipper2Lib/include semver ankerl libigl nlohmann fast_float libnest2d qhull/src mcut miniz eigen; do
+for dep in admesh clipper2/Clipper2Lib/include semver ankerl libigl nlohmann fast_float libnest2d libnest2d/include qhull/src mcut miniz eigen; do
     FLAGS+=(-isystem "$SOURCE/deps_src/$dep")
 done
 
@@ -46,7 +46,7 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # counts on another header for <sstream>.
 FLAGS+=(-include no_step.hpp -include sstream)
 
-FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp supports.cpp support_areas.cpp)
+FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp supports.cpp support_areas.cpp trees.cpp)
 
 for name in "${PLAIN[@]}"; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
@@ -81,6 +81,8 @@ r seam_curve.inc
     Brim) sed 's/print\.print_object_ids()/print.Print::print_object_ids()/' "$file" ;;
     # Between supports with a gap of nothing but rounding, it would make layers until the memory is full.
     Support/SupportMaterial) sed 's/^\( *\)assert(n_layers_extra > 0);$/\1if (n_layers_extra == 0) continue;/' "$file" ;;
+    # Looking for overhangs leaves out a part of it after half a minute.
+    Support/TreeSupport) sed 's/if (duration > 30 ||/if (/' "$file" ;;
     *) cat "$file" ;;
     esac | sed -e "s/std::sort(/$SORT(/g" -e 's|#include "\.\./|#include "|' \
         -e 's|#include "RegionExpansion|#include "Algorithm/RegionExpansion|' \
@@ -88,11 +90,22 @@ r seam_curve.inc
         -e 's|#include "SeamPlacer|#include "GCode/SeamPlacer|' \
         -e 's|#include "SeamContour|#include "GCode/SeamContour|' -e 's|#include "PreciseSeam|#include "GCode/PreciseSeam|' \
         -e 's|#include "Support\([^/"]*\)"|#include "Support/Support\1"|' -e 's|#include "BeltFloor|#include "Support/BeltFloor|' \
+        -e 's|#include "\(libslic3r/Support/\)\{0,1\}Tree|#include "Support/Tree|' \
         -e 's|#include "CoolingBuffer|#include "GCode/CoolingBuffer|' | copy "build/$name.cpp"
     FILES+=("build/$name.cpp")
 done
 
 grep -q 'curve_in_order(observations' build/GCode/SeamPlacer.cpp
+grep -q 'if ( overhangs_all_layers' build/Support/TreeSupport.cpp
+
+# Organic supports, for trees.cpp. Their headers too: one prints to where the results go.
+for name in TreeSupport3D.cpp TreeSupport.hpp TreeSupport3D.hpp TreeModelVolumes.hpp TreeSupportCommon.hpp; do
+    sed -e "s/std::sort(/$SORT(/g" -e 's|#include "\.\./|#include "|' -e 's/^ *printf("Error: .*critical.*;$//' \
+        -e 's|#include "\(libslic3r/Support/\)\{0,1\}Tree|#include "Support/Tree|' \
+        -e 's|#include "Support\([^/"]*\)"|#include "Support/Support\1"|' -e 's|#include "BeltFloor|#include "Support/BeltFloor|' \
+        "$SOURCE/src/libslic3r/Support/$name" | copy "build/Support/$name"
+done
+
 # Clipper2, with the same change.
 mkdir -p build/clipper2
 
@@ -196,7 +209,11 @@ for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
     OBJECTS+=("$object")
     newer=("$file" "${SHARED[@]}")
-    case "$file" in */*) ;; *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc build/support_grid.inc) ;; esac
+    case "$file" in
+    */Tree*) newer+=(build/Support/Tree*.hpp) ;;
+    */*) ;;
+    *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc build/support_grid.inc build/Support/Tree*) ;;
+    esac
     if [ ! -e "$object" ] || [ -n "$(find "${newer[@]}" -newer "$object")" ]; then
         while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.1; done
         clang++ "${FLAGS[@]}" -c "$file" -o "$object" & PIDS+=($!)

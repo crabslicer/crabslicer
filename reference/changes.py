@@ -32,7 +32,7 @@ WHOLE = "*"
 # The first lines of the report, which are known last.
 IN_SHORT = []
 # From the bottom up, as they are to be ported.
-CRATES = ["geometry", "voronoi", "clipper", "mesh", "slicing", "toolpaths", "gcode", "simulation", "profiles"]
+CRATES = ["geometry", "voronoi", "clipper", "mesh", "slicing", "toolpaths", "supports", "gcode", "simulation", "profiles"]
 # What a setting is called and where it is shown changes no print.
 ONLY_SHOWN = re.compile(r"->(label|full_label|category|tooltip|sidetext|mode|gui_type|gui_flags|height|width|multiline"
                         r"|full_width|is_code|readonly|enum_labels)\b")

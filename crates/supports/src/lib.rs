@@ -16,6 +16,7 @@ mod raster;
 mod shapes;
 mod smooth;
 mod thinning;
+mod trees;
 
 use crabslicer_clipper::{ClipError, Corner, FillRule, Operation, clip, cut_paths, offset_polygons};
 use crabslicer_geometry::{Bounds, Point, Polygon, Region};
@@ -24,7 +25,7 @@ use crabslicer_toolpaths::{FillArea, Infill, LayerWalls, ToolpathError};
 
 pub use areas::{SupportAreas, find_support_areas};
 pub use lines::{PrintedSupport, SupportLine, SupportPart, SupportPiece, draw_supports};
-pub use params::{BrimRoom, InterfacePattern, SupportParams, Threshold};
+pub use params::{BrimRoom, InterfacePattern, SupportParams, Threshold, TreeParams};
 pub use shapes::{ShapeParams, ShapeStyle, SupportShapes};
 
 /// Heights closer than this many millimetres are the same.
@@ -42,6 +43,9 @@ pub struct Model<'a> {
     pub walls: &'a [LayerWalls],
     pub areas: &'a [Vec<FillArea>],
     pub fills: &'a [Vec<Infill>],
+
+    /// The outline of the bed, which trees stay on. With none, there is room everywhere.
+    pub bed: &'a [Point],
 }
 
 impl Model<'_> {

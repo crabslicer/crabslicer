@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "libslic3r/ExPolygon.hpp"
+#include "libslic3r/Support/SupportLayer.hpp"
 
 namespace Slic3r { class PrintObject; }
 
@@ -16,3 +17,9 @@ void make_supports(Slic3r::PrintObject &object, const char *heading);
 // the same for each layer that is printed: printed/top/height, what it covers, and its lines.
 void print_support_areas(const std::vector<Slic3r::ExPolygons> &layers, const std::vector<double> &numbers,
                          const char *heading);
+
+// Its own organic supports, for make_supports().
+void make_organic_supports(Slic3r::PrintObject &object, const char *heading);
+
+// Layers of one kind, in the form of print_support_areas().
+void print_support_layers(const char *kind, const Slic3r::SupportGeneratorLayersPtr &layers, const char *heading);

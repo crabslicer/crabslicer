@@ -224,6 +224,23 @@ pub fn trace_inside<'a, 'b>(
     Ok(Traced { paths, crossings })
 }
 
+/// What is left of closed contours without others, as the marks of their points tell. A point where two of them cross has
+/// a mark below zero.
+pub fn subtract_traced(
+    contours: &[(Polygon, i64)],
+    others: &[(Polygon, i64)],
+) -> Result<Vec<Vec<Spot<i64>>>, ClipError> {
+    let mut clipper = Sweep::new();
+
+    for (role, polygons) in [(Role::Subject, contours), (Role::Clip, others)] {
+        polygons.iter().for_each(|(polygon, mark)| clipper.add_path(&polygon.points, *mark, role, true));
+    }
+
+    let ((paths, _), _) = clipper.execute_marked(Operation::Difference, FillRule::NonZero)?;
+
+    Ok(paths)
+}
+
 /// The parts of one open path inside `clip` or outside it, with how wide it is at each point.
 pub fn cut_wide_path<'a>(
     operation: Operation,

@@ -196,19 +196,21 @@ impl Made {
         let filled = if plan.supports.is_some() { 0.85 } else { 1.0 };
         let infill = make_infill(&areas, &heights, &plan.infill, &step(0.8, filled, 1)).map_err(words)?;
 
+        let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
+        let copies: Vec<Point> = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
+
         let supports = match &plan.supports {
             Some(params) => {
                 let (layers, surfaces, walls) = (&layers[..], &surfaces[..], &walls[..]);
-                let model = Supported { heights: &heights, layers, surfaces, walls, areas: &areas, fills: &infill };
+                let bed = &plan.bed_around(&copies)[..];
+                let model =
+                    Supported { heights: &heights, layers, surfaces, walls, areas: &areas, fills: &infill, bed };
                 let areas = find_support_areas(&model, params, &step(filled, 0.95, SUPPORT_STEPS)).map_err(words)?;
 
                 draw_supports(&model, areas, params, &step(0.95, 1.0, 1)).map_err(words)?
             }
             None => Vec::new(),
         };
-
-        let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
-        let copies = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
 
         Ok(Self { layers, heights, walls, infill, supports, model_height: height, copies })
     }
@@ -466,9 +468,15 @@ mod tests {
 
         let plain = with(&[("enable_support", "0")]);
         let supported = with(&[("enable_support", "1"), ("support_top_z_distance", "0.15")]);
+        let trees = with(&[("enable_support", "1"), ("support_type", "tree(auto)")]);
 
         assert!(!plain.gcode.contains(";TYPE:Support"));
         assert!(supported.gcode.contains(";TYPE:Support\n") && supported.gcode.contains(";TYPE:Support interface\n"));
+
+        assert!(trees.gcode.contains(";TYPE:Support\n") && trees.gcode.contains(";TYPE:Support interface\n"));
+
+        // Trees have the layers of the model.
+        assert_eq!(trees.layer_tops.len(), plain.layer_tops.len());
 
         // Each layer that is printed is drawn and played back, also those that are only of supports.
         let count = supported.gcode.lines().filter(|line| *line == ";LAYER_CHANGE").count();

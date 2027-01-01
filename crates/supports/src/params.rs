@@ -51,11 +51,92 @@ pub struct BrimRoom {
     pub gap: f64,
 }
 
+/// How trees grow from what they hold down to the bed. Lengths are in millimetres, and angles in degrees.
+#[derive(Clone, Copy, Debug)]
+pub struct TreeParams {
+    /// How far branches may lean.
+    pub angle: f64,
+
+    /// How far they lean when nothing is in their way.
+    pub slow_angle: f64,
+
+    /// Between lines that hold up a branch each.
+    pub branch_distance: f64,
+    pub branch_diameter: f64,
+
+    /// How fast branches get wider on their way down.
+    pub diameter_angle: f64,
+    pub tip_diameter: f64,
+
+    /// How close the tips are to each other, in percent.
+    pub tip_density: f64,
+
+    /// Around each branch. With none, those that are wide enough get two.
+    pub walls: u32,
+
+    /// Fills branches with lines, where they are hollow otherwise.
+    pub is_filled: bool,
+
+    /// Bridges up to this length need no support.
+    pub longest_bridge: f64,
+
+    /// Holds up only what reaches far out.
+    pub is_only_far: bool,
+
+    /// How far outlines may be off.
+    pub resolution: f64,
+
+    /// Added to the steps in which branches move, which then may pass what is in their way. OrcaSlicer takes the
+    /// percentage of its smallest feature for millimetres here.
+    pub least_feature: f64,
+}
+
+impl Default for TreeParams {
+    /// OrcaSlicer's own settings.
+    fn default() -> Self {
+        Self {
+            angle: 40.0,
+            slow_angle: 25.0,
+            branch_distance: 1.0,
+            branch_diameter: 2.0,
+            diameter_angle: 5.0,
+            tip_diameter: 0.8,
+            tip_density: 30.0,
+            walls: 0,
+            is_filled: false,
+            longest_bridge: 10.0,
+            is_only_far: false,
+            resolution: 0.01,
+            least_feature: 25.0,
+        }
+    }
+}
+
+impl TreeParams {
+    fn is_usable(&self) -> bool {
+        /// Anything smaller cannot be printed.
+        const LEAST: f64 = 0.01;
+
+        let lengths = [self.branch_distance, self.longest_bridge, self.resolution, self.least_feature];
+        let is_diameter = |length: f64| (LEAST..=MAX_LENGTH).contains(&length);
+
+        [self.angle, self.slow_angle, self.diameter_angle].into_iter().all(|angle| (0.0..=90.0).contains(&angle))
+            && lengths.into_iter().all(|length| (0.0..=MAX_LENGTH).contains(&length))
+            && is_diameter(self.branch_diameter)
+            && is_diameter(self.tip_diameter)
+            && (1.0..=100.0).contains(&self.tip_density)
+    }
+}
+
 /// Lengths are in millimetres.
 #[derive(Clone, Copy, Debug)]
 pub struct SupportParams {
     pub scale: Scale,
     pub style: ShapeStyle,
+
+    /// Makes trees with branches. They have no use for the style and the growth, and their layers are those of the
+    /// model.
+    pub tree: Option<TreeParams>,
 
     /// The room between two lines of the support.
     pub line_gap: f64,
@@ -72,7 +153,7 @@ pub struct SupportParams {
     /// Lays the lines of every other layer across those of the one below it.
     pub is_crossed: bool,
 
-    /// Draws a wall around every layer of the support, and not only around the first one.
+    /// Draws a wall around every layer of the support, and not only around the first one. Trees have their own number.
     pub has_wall: bool,
 
     /// How much of the first layer is filled, in percent.
@@ -145,6 +226,11 @@ pub struct SupportParams {
 }
 
 impl SupportParams {
+    /// Whether walls are asked for. Trees have one anyway.
+    pub(crate) fn has_wall_everywhere(&self) -> bool {
+        self.tree.map_or(self.has_wall, |tree| tree.walls > 0)
+    }
+
     /// OrcaSlicer's own settings, with the same height for all layers.
     pub fn usual(nozzle_diameter: f32, layer_height: f64) -> Result<Self, ToolpathError> {
         let line = Flow::new(Flow::usual_width(nozzle_diameter), layer_height as f32)?;
@@ -152,6 +238,7 @@ impl SupportParams {
         Ok(Self {
             scale: Scale::default(),
             style: ShapeStyle::Grid,
+            tree: None,
             line_gap: 2.5,
             angle: 0.0,
             flow: line,
@@ -212,7 +299,8 @@ impl SupportParams {
             && is_length(self.expansion.abs())
             && self.angle.is_finite()
             && (1.0..=100.0).contains(&self.first_layer_density)
-            && is_length(self.bridges.ratio);
+            && is_length(self.bridges.ratio)
+            && self.tree.is_none_or(|tree| tree.is_usable());
 
         if is_usable { Ok(()) } else { Err(ToolpathError::OutOfRange) }
     }

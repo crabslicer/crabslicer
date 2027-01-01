@@ -59,6 +59,10 @@ fits 1 "$LIBRARY/Geometry/VoronoiUtilsCgal.cpp" '^bool VoronoiUtilsCgal::is_voro
 fits 1 "$LIBRARY/Support/SupportMaterial.cpp" '^ *assert\(n_layers_extra > 0\);$'
 fits 2 "$LIBRARY/Support/SupportMaterial.cpp" 'n_layers_extra == 0'
 
+# Looking for what trees hold up, which leaves out a part of it after half a minute, and an error that is printed.
+fits 1 "$LIBRARY/Support/TreeSupport.cpp" 'if \(duration > 30 \|\|'
+fits 1 "$LIBRARY/Support/TreeSupportCommon.hpp" '^ *printf\("Error: .*critical.*;$'
+
 # Single functions.
 fits 1 "$LIBRARY/PrintObject.cpp" '^void PrintObject::detect_surfaces_type\(\)'
 fits 16 "$LIBRARY/Print.cpp" '^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height|bool Print::has_(belt_brim|tilted_belt|brim)|Polygons Print::get_extruder_shared_printable_polygon|std::vector<Polygons> Print::get_extruder_printable_polygons|std::vector<ObjectID> Print::print_object_ids)\(\)|^int Print::get_(config_index|nozzle_config_index|filament_config_indx)\('
@@ -71,7 +75,7 @@ fits 1 "$LIBRARY/GCode/Thumbnails.cpp" '^std::pair<.*make_and_check_thumbnail_li
 # but not another way to sort. In the rest it stays as it is: a new one needs a look at whether ties change the result.
 UNSTABLE='std::sort\(|ranges::sort|parallel_sort|nth_element|partial_sort|boost::sort'
 
-for name in "${CHANGED[@]}" PerimeterGenerator; do
+for name in "${CHANGED[@]}" PerimeterGenerator Support/TreeSupport3D; do
     fits 0 "$LIBRARY/$name.cpp" "${UNSTABLE#*|}" "another way to sort"
 done
 

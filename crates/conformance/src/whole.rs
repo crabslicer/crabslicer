@@ -17,7 +17,7 @@ use crate::cases::{Case, Job, Part, Stage};
 use crate::gcode::MadePart;
 use crate::infill::Print;
 use crate::profiles::{escaped, read_brands};
-use crate::{Failure, Layers, encode, gcode, read_model};
+use crate::{Failure, Layers, TOO_FAR, encode, gcode, read_model};
 
 const BEFORE: &str = "before_layer_change_gcode";
 const TIMELAPSE: &str = "time_lapse_gcode";
@@ -98,7 +98,7 @@ enum Outcome {
     Same(usize),
     Different(String),
 
-    /// By neither this nor any other printer of its kind.
+    /// By neither this nor any other printer of its kind, or not by the original.
     NotMade(String),
 }
 
@@ -145,7 +145,12 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
 
     let made: Vec<MadePart> = parts
         .iter()
-        .map(|part| MadePart::new(&layers, heights_of(part), model_height(part), part, &print, plan.supports.as_ref()))
+        .map(|part| {
+            let bed = plan.bed_around(&part.copies);
+            let supports = plan.supports.as_ref();
+
+            MadePart::new(&layers, heights_of(part), model_height(part), part, &print, supports, &bed)
+        })
         .collect::<Result<_, _>>()?;
 
     let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
@@ -190,6 +195,10 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
 
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr);
+
+        if message.contains(TOO_FAR) {
+            return Ok(Outcome::NotMade(format!("mesh: too far from the origin for OrcaSlicer ({TOO_FAR})")));
+        }
 
         return Ok(Outcome::Different(format!("the reference failed ({}): {message}", output.status)));
     }

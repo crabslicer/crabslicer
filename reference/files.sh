@@ -11,9 +11,10 @@ PLAIN=(libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox Cl
     BeltTransform Support/BeltFloorContext GCode/MachineFrameTransform GCode/ElegooGCodeProcessorHelper InstanceLock PresetCacheFormat FilamentMixer Fill/AdaptiveInfillField GCode/ExclusionVolumePathCheck \
     Preset PresetBundle AppConfig Geometry/Voronoi Geometry/VoronoiUtils Arachne/SkeletalTrapezoidationGraph Arachne/WallToolPaths \
     Arachne/BeadingStrategy/{BeadingStrategy,BeadingStrategyFactory,DistributedBeadingStrategy,LimitedBeadingStrategy} \
-    Arachne/BeadingStrategy/{OuterWallInset,Redistribute,Widening}BeadingStrategy Arachne/utils/{ExtrusionLine,PolylineStitcher,SquareGrid})
+    Arachne/BeadingStrategy/{OuterWallInset,Redistribute,Widening}BeadingStrategy Arachne/utils/{ExtrusionLine,PolylineStitcher,SquareGrid} \
+    MinimumSpanningTree)
 
 # With the changes that build.sh makes, which PerimeterGenerator.cpp gets too, and single functions of others.
 CHANGED=(TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/RegionExpansion Fill/Fill Fill/FillBase \
     Fill/FillRectilinear Fill/FillConcentric ShortestPath Brim GCode GCode/CoolingBuffer GCode/SeamPlacer Arachne/SkeletalTrapezoidation \
-    Support/SupportMaterial Support/SupportCommon)
+    Support/SupportMaterial Support/SupportCommon Support/TreeSupport Support/TreeModelVolumes)

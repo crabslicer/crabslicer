@@ -2517,10 +2517,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.strong("Not tried on a printer yet.");
 
-                ui.label(
-                    "The G-code is made as OrcaSlicer makes it, but without supports. Look through it first, and \
-                     stay with the print.",
-                );
+                ui.label("The G-code is made as OrcaSlicer makes it. Look through it first, and stay with the print.");
 
                 ui.add_space(6.0);
 

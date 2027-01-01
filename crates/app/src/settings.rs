@@ -167,6 +167,13 @@ const BRIMS: &[Name] = &[
     ("At the leading edge", "leading_edge_only"),
 ];
 
+const SUPPORTS: &[Name] = &[
+    ("Normal (auto)", "normal(auto)"),
+    ("Tree (auto)", "tree(auto)"),
+    ("Normal (manual)", "normal(manual)"),
+    ("Tree (manual)", "tree(manual)"),
+];
+
 const fn height(key: &'static str) -> Field {
     Field::Number { key, least: 0.04, most: 1.0, decimals: 2, unit: " mm" }
 }
@@ -210,10 +217,12 @@ pub const ROWS: &[Row] = &[
     row(Tab::Speed, "Travel", "Travel", speed("travel_speed")),
     row(Tab::Speed, "Overhangs", "Slow down for overhangs", Field::NotYet),
     row(Tab::Support, "Support", "Enable support", Field::Switch { key: "enable_support" }),
+    row(Tab::Support, "Support", "Type", Field::Choice { key: "support_type", names: SUPPORTS }),
     row(Tab::Support, "Support", "On build plate only", Field::Switch { key: "support_on_build_plate_only" }),
     row(Tab::Support, "Support", "Threshold angle", Field::Number { key: "support_threshold_angle", least: 0.0, most: 90.0, decimals: 0, unit: "°" }),
     row(Tab::Support, "Support", "Top Z distance", Field::Number { key: "support_top_z_distance", least: 0.0, most: 2.0, decimals: 2, unit: " mm" }),
-    row(Tab::Support, "Support", "Tree supports", Field::NotYet),
+    row(Tab::Support, "Tree supports", "Branch diameter", Field::Number { key: "tree_support_branch_diameter_organic", least: 1.0, most: 10.0, decimals: 1, unit: " mm" }),
+    row(Tab::Support, "Tree supports", "Branch angle", Field::Number { key: "tree_support_branch_angle_organic", least: 0.0, most: 60.0, decimals: 0, unit: "°" }),
     row(Tab::Support, "Raft", "Raft layers", Field::NotYet),
     row(Tab::Others, "Bed adhesion", "Skirt loops", count("skirt_loops", 0.0)),
     row(Tab::Others, "Bed adhesion", "Brim", Field::Choice { key: "brim_type", names: BRIMS }),

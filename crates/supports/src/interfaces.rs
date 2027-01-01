@@ -34,9 +34,12 @@ pub(crate) fn split_interfaces(
 ) -> Result<Vec<Interface>, ToolpathError> {
     // The contacts count as the first ones.
     let above = params.top_interface_layers.saturating_sub(1) as usize;
-    let below = params.bottom_interface_layers.saturating_sub(1) as usize;
+    // Those of trees on the model are not printed by themselves.
+    let of_contact = u32::from(params.tree.is_none());
+    let below = params.bottom_interface_layers.saturating_sub(of_contact) as usize;
+    let is_snug = params.tree.is_none() && params.style == ShapeStyle::Snug;
 
-    let SupportAreas { top_contacts, bottom_contacts, between } = areas;
+    let SupportAreas { top_contacts, bottom_contacts, between, dense: known } = areas;
     let layers = &between[..];
 
     let split = for_each(layers.len(), |index| {
@@ -50,7 +53,6 @@ pub(crate) fn split_interfaces(
 
             for contact in top_contacts[first..].iter().take_while(|contact| contact.bottom - EPSILON <= highest) {
                 // All that hangs over, so that it meets that of other layers without a gap. The grid does that by itself.
-                let is_snug = params.style == ShapeStyle::Snug;
                 from_top.extend_from_slice(if is_snug { &contact.overhangs } else { &contact.areas });
             }
         }
@@ -64,14 +66,21 @@ pub(crate) fn split_interfaces(
             }
         }
 
-        if from_top.is_empty() && from_bottom.is_empty() {
+        let same = known.partition_point(|dense| dense.top <= layer.top - EPSILON);
+        let same = known.get(same).filter(|dense| dense.top < layer.top + EPSILON);
+
+        if from_top.is_empty() && from_bottom.is_empty() && same.is_none() {
             return Ok(None);
         }
 
-        let is_bottom = from_top.is_empty();
+        let is_bottom = from_top.is_empty() && same.is_none();
         let mut dense = made_regular(from_bottom, params, densities.bottom)?;
         dense.extend(made_regular(from_top, params, densities.top)?);
-        let dense = intersect(&dense, &layer.areas)?;
+        let mut dense = intersect(&dense, &layer.areas)?;
+
+        if let Some(same) = same {
+            dense = unite(&[&same.areas[..], &dense].concat())?;
+        }
 
         if dense.is_empty() {
             return Ok(None);
@@ -88,9 +97,14 @@ pub(crate) fn split_interfaces(
     for (layer, split) in between.iter_mut().zip(split) {
         if let Some((interface, rest)) = split {
             layer.areas = rest;
+            known.retain(|dense| (dense.top - interface.layer.top).abs() >= EPSILON);
             interfaces.push(interface);
         }
     }
+
+    // Trees have some where there is nothing else.
+    interfaces.extend(known.drain(..).map(|layer| Interface { layer, is_bottom: false }));
+    interfaces.sort_by(|a, b| a.layer.top.total_cmp(&b.layer.top));
 
     Ok(interfaces)
 }
@@ -101,7 +115,7 @@ fn made_regular(areas: Vec<Polygon>, params: &SupportParams, density: f64) -> Re
         return Ok(areas);
     }
 
-    if params.style == ShapeStyle::Grid {
+    if params.style == ShapeStyle::Grid && params.tree.is_none() {
         return offset_polygons(&areas, SAFETY_OFFSET, Corner::default());
     }
 

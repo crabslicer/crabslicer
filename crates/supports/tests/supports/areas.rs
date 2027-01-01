@@ -205,7 +205,7 @@ fn what_makes_no_sense_is_an_error() {
     assert_eq!(error(SupportParams { top_gap: f64::NAN, ..usual() }), ToolpathError::OutOfRange);
     assert_eq!(error(SupportParams { threshold: Threshold::Angle(0.0), ..usual() }), ToolpathError::OutOfRange);
 
-    let nothing = Model { heights: &heights, layers: &[], surfaces: &[], walls: &[], areas: &[], fills: &[] };
+    let nothing = Model { heights: &heights, layers: &[], surfaces: &[], walls: &[], areas: &[], fills: &[], bed: &[] };
 
     assert_eq!(find_support_areas(&nothing, &usual(), &|| false), Err(ToolpathError::LayersDiffer));
 }

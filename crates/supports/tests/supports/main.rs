@@ -4,6 +4,7 @@
 
 mod areas;
 mod lines;
+mod trees;
 
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
@@ -51,7 +52,15 @@ fn with_model<T>(
     let areas = find_fill_areas(&layers, heights, &surfaces, &walls, &infill, &|| false).unwrap();
     let fills = make_infill(&areas, heights, &infill, &|| false).unwrap();
 
-    make(&Model { heights, layers: &layers, surfaces: &surfaces, walls: &walls, areas: &areas, fills: &fills })
+    make(&Model {
+        heights,
+        layers: &layers,
+        surfaces: &surfaces,
+        walls: &walls,
+        areas: &areas,
+        fills: &fills,
+        bed: &[],
+    })
 }
 
 fn heights_of(blocks: &[Block], params: &SupportParams) -> LayerHeights {

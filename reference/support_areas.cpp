@@ -40,7 +40,7 @@ static void print(const char *kind, const Polygons &polygons)
     }
 }
 
-static void print(const char *kind, const SupportGeneratorLayersPtr &layers, const char *heading)
+void print_support_layers(const char *kind, const SupportGeneratorLayersPtr &layers, const char *heading)
 {
     for (const SupportGeneratorLayer *layer : layers) {
         printf("%s%s/%llx/%llx/%llx%s\n", heading, kind, bits(layer->print_z), bits(layer->bottom_z), bits(layer->height),
@@ -94,6 +94,12 @@ static void generate(PrintObject &object, const char *heading)
     object.m_slicing_params = SlicingParameters::create_from_config(object.print()->config(), object.config(),
         object.m_layers.back()->print_z, { 0 }, Vec3d::Ones());
 
+    if (is_tree(object.config().support_type)) {
+        make_organic_supports(object, heading);
+
+        return;
+    }
+
     // As in generate().
     PrintObjectSupportMaterial   supports(&object, object.m_slicing_params);
     const SlicingParameters     &slicing = supports.m_slicing_params;
@@ -113,9 +119,9 @@ static void generate(PrintObject &object, const char *heading)
     supports.trim_top_contacts_by_bottom_contacts(object, bottom, top);
 
     if (heading) {
-        print("top", top, heading);
-        print("bottom", bottom, heading);
-        print("between", between, heading);
+        print_support_layers("top", top, heading);
+        print_support_layers("bottom", bottom, heading);
+        print_support_layers("between", between, heading);
     }
 
     // Where build.sh leaves out a gap of nothing but rounding, the layer above it has no height, which would end in an

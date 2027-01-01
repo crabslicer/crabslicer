@@ -10,7 +10,7 @@
 pub mod math;
 mod tree;
 
-pub use tree::{Coordinate, PointTree};
+pub use tree::{Coordinate, PointTree, partition};
 
 /// The length in millimetres of one coordinate unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,6 +230,21 @@ impl Polygon {
 
         Polygon::new(points)
     }
+}
+
+/// Whether `point` lies in the area that `polygons` make up: in an odd number of them, or on a side of one.
+pub fn is_within(polygons: &[Polygon], point: Point) -> bool {
+    let mut is_inside = false;
+
+    for polygon in polygons {
+        match polygon.place_of(point) {
+            Place::OnSide => return true,
+            Place::Inside => is_inside = !is_inside,
+            Place::Outside => {}
+        }
+    }
+
+    is_inside
 }
 
 /// A solid area with holes. The outline runs counter-clockwise and the holes clockwise. OrcaSlicer's `ExPolygon`.

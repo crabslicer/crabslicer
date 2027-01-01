@@ -24,6 +24,12 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [9](#9-one-end-too-few-is-marked-as-used) | One end too few is marked as used | Read | Kept |
 | [10](#10-straight-lines-have-no-box) | Straight lines have no box | Read | Kept |
 | [13](#13-the-brim-makes-room-for-supports-in-the-air) | The brim makes room for supports in the air | Read | Kept |
+| [15](#15-slow-computers-get-other-trees) | Slow computers get other trees | Read | Fixed here |
+| [16](#16-trees-miss-one-of-two-overhangs-in-a-layer) | Trees miss one of two overhangs in a layer | Read | Kept |
+| [17](#17-a-percentage-becomes-millimetres) | A percentage becomes millimetres | Read | Kept |
+| [18](#18-micrometres-become-nanometres) | Micrometres become nanometres | Read | Kept |
+| [19](#19-branches-are-pushed-away-by-the-square) | Branches are pushed away by the square | Read | Kept |
+| [20](#20-areas-are-simplified-and-thrown-away) | Areas are simplified and thrown away | Read | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -151,6 +157,70 @@ Both take `support_layers().front()` for the supports on the bed, without lookin
 - **When:** all supports of an object stand on the object itself. The lowest of them is then somewhere up in the air, but
   the brim is still cut out below it, and the skirt goes around it.
 - **Fix:** only take that layer if its bottom is on the bed.
+
+### 15. Slow computers get other trees
+
+`Support/TreeSupport.cpp`, `detect_overhangs()`
+
+When looking for overhangs takes more than 30 seconds, sharp tails are no longer looked for and small overhangs are no
+longer left out. So the same model gets other supports on a slow or busy computer. A layer with more than 100 overhangs
+does the same. Both turn it off for all layers from then on, which are worked on in parallel, so that it depends on
+chance for which ones.
+
+- **Fix:** no limit on the time, and the one on overhangs for each layer alone, or for all of them before the start.
+- **Here:** there is no limit on the time. The one on overhangs works as in OrcaSlicer with one thread: from that layer
+  up.
+
+### 16. Trees miss one of two overhangs in a layer
+
+`Support/TreeSupport.cpp`, `OverhangCluster::push_back()`
+
+Overhangs that are above each other are put in a group, in a `std::map` with one overhang for each layer. When two of a
+layer belong to the same group, `emplace()` does nothing for the second one. Supports are made for what is in the map, so
+the second one gets none.
+
+- **When:** something that hangs over divides in two on its way up.
+- **Fix:** a `std::multimap`, or a list of overhangs for each layer.
+
+### 17. A percentage becomes millimetres
+
+`Support/TreeSupportCommon.hpp`, `TreeSupportMeshGroupSettings`
+
+`min_feature_size` is a percentage of the nozzle's diameter, but goes into `scaled<coord_t>()` as it is. So the usual 25 %
+becomes 25 mm, and not 0.1 mm. It is added to how far branches may move at once without a look at what is in between.
+
+- **Fix:** `config.min_feature_size.get_abs_value(nozzle_diameter)`.
+
+### 18. Micrometres become nanometres
+
+`Support/TreeSupport3D.cpp`
+
+The code is from Cura, whose unit is a micrometre. Here it is a nanometre, and some numbers stayed as they were:
+
+- `extra_speed = 5` is meant to be 5 micrometres against rounding, as its comment says.
+- `max_merge_every_x_layers` is meant to let branches grow together every few layers. `5000 / maximum_move_distance` is
+  always 0, so it is tried in every layer, which takes longer.
+- `xy_distance + smaller_collision_radius - 3` is meant to stay 3 micrometres away.
+- **Fix:** `scaled<coord_t>(0.005)` and so on.
+
+### 19. Branches are pushed away by the square
+
+`Support/TreeSupport3D.cpp`, `organic_smooth_branches_avoid_collisions()`
+
+Where a branch runs into the model, `nudge_vector` is made as long as `nudge_dist`, and then `nudge_vector * nudge_dist` is
+added to its place. Distances are 0.5 mm at most, so a branch moves by 0.25 mm at most, and by 0.01 mm when it should
+move by 0.1 mm.
+
+- **Fix:** add `nudge_vector` alone.
+
+### 20. Areas are simplified and thrown away
+
+`Support/TreeSupport3D.cpp`, `increase_single_area()`
+
+`polygons_simplify(increased, ...)` returns the simpler areas, but nobody takes them. The comment above it says that this
+"is VERY important for performance".
+
+- **Fix:** `increased = polygons_simplify(...)`.
 
 ## Harmless
 

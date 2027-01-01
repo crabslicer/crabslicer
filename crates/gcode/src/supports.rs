@@ -23,6 +23,7 @@ pub struct SupportFills {
 /// Lines that belong together. Each may be in several pieces.
 pub struct Part {
     pub lines: Vec<Vec<Line>>,
+    pub is_reversible: bool,
     pub keeps_order: bool,
 }
 
@@ -47,6 +48,7 @@ impl SupportFills {
                         .collect()
                 })
                 .collect(),
+            is_reversible: part.is_reversible,
             keeps_order: part.keeps_order,
         });
 

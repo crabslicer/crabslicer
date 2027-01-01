@@ -78,10 +78,10 @@ fn a_plan_has_the_settings_of_all_three() {
 
 #[test]
 fn says_what_it_does_not_do() {
-    let plan = with_settings(&[("support_type", "tree(auto)")]);
+    let plan = with_settings(&[("support_type", "tree(auto)"), ("support_style", "tree_slim")]);
 
-    assert!(plan.changes.iter().any(|change| change.contains("branches of a tree")));
-    assert_eq!(plan.settings.choice("support_type"), "normal(auto)");
+    assert!(plan.changes.iter().any(|change| change.contains("hollow branches")));
+    assert_eq!(plan.settings.choice("support_style"), "organic");
     // Arachne's walls are what is usual.
     assert!(plan.walls.variable_width.is_some());
     assert!(!plan.changes.iter().any(|change| change.contains("Arachne")));
@@ -100,6 +100,74 @@ fn supports_are_made_where_the_profile_asks_for_them() {
 }
 
 #[test]
+fn trees_are_made_where_the_profile_asks_for_them() {
+    let trees = [("enable_support", "1"), ("support_type", "tree(auto)"), ("support_base_pattern", "default")];
+    let tree = |plan: &Plan| plan.supports.unwrap().tree;
+    let hollow = with_settings(&trees);
+    let filled = with_settings(&[&trees[..], &[("support_base_pattern", "rectilinear")]].concat());
+    let straight = with_settings(&[&trees[..], &[("support_type", "normal(auto)")]].concat());
+
+    assert!(tree(&hollow).is_some_and(|tree| !tree.is_filled) && hollow.gcode.has_tree_supports);
+    assert!(tree(&filled).is_some_and(|tree| tree.is_filled));
+    assert!(tree(&straight).is_none() && !straight.gcode.has_tree_supports);
+}
+
+#[test]
+fn branches_have_to_be_as_thick_as_a_line() {
+    let key = |more: (&str, &str)| {
+        let mut settings = settings("0.20mm Standard");
+
+        for (key, text) in [("enable_support", "1"), ("support_type", "tree(auto)"), more] {
+            settings.set(key, text).unwrap();
+        }
+
+        Plan::from_settings(settings).map(|_| ()).map_err(|error| error.place)
+    };
+
+    assert_eq!(key(("tree_support_tip_diameter", "0.8")), Ok(()));
+    assert_eq!(key(("tree_support_tip_diameter", "0.1")), Err("tree_support_tip_diameter".into()));
+
+    for thin in ["0.5", "0.79"] {
+        let key = key(("tree_support_branch_diameter_organic", thin));
+
+        assert_eq!(key, Err("tree_support_branch_diameter_organic".into()), "{thin}");
+    }
+}
+
+#[test]
+fn an_object_sees_the_bed_from_its_own_place() {
+    let plan =
+        with_settings(&[("printable_area", "0x0,200x0,200x100,0x100"), ("bed_exclude_area", "0x0,20x0,20x100,0x100")]);
+
+    let corners = |copies: &[Point]| {
+        let mut corners: Vec<[i64; 2]> =
+            plan.bed_around(copies).iter().map(|corner| [corner.x, corner.y].map(|at| at / 1_000_000)).collect();
+
+        corners.sort();
+
+        corners
+    };
+
+    assert_eq!(corners(&[]), [[-80, -50], [-80, 50], [100, -50], [100, 50]]);
+
+    // A frame around the bed is one outline, which touches itself.
+    let framed = with_settings(&[
+        ("printable_area", "0x0,200x0,200x100,0x100"),
+        ("bed_exclude_area", "0x0,200x0,200x100,0x100,0x0,2x2,2x98,198x98,198x2,2x2"),
+    ]);
+
+    let bed = framed.bed_around(&[]);
+
+    assert_eq!(bed.len(), 4);
+    assert!(bed.iter().all(|corner| corner.x.abs() == 98_000_000 && corner.y.abs() == 48_000_000), "{bed:?}");
+
+    // The first copy counts.
+    let copies = [Point::new(10_000_000, 5_000_000), Point::new(-10_000_000, 0)];
+
+    assert_eq!(corners(&copies), [[-90, -55], [-90, 45], [90, -55], [90, 45]]);
+}
+
+#[test]
 fn supports_have_to_be_on_the_bed_too() {
     let plan = plan();
     let layers = blocks(20.0, 1);
@@ -109,7 +177,7 @@ fn supports_have_to_be_on_the_bed_too() {
         let path = [0, 10].map(|y| Point::new(x * 1_000_000, y * 1_000_000)).to_vec();
         let piece = SupportPiece { path, flow: Flow::new(0.4, 0.2).unwrap() };
         let line = SupportLine { is_dense: false, pieces: vec![piece] };
-        let parts = vec![SupportPart { lines: vec![line], keeps_order: false }];
+        let parts = vec![SupportPart { lines: vec![line], is_reversible: true, keeps_order: false }];
         let supports = [PrintedSupport { top: 0.25, height: 0.25, parts, areas: Vec::new() }];
         let solid = Solid { supports: &supports, ..alone(&layers, &heights) };
         let facts = plan.facts("block", LocalTime::default(), &[alone(&layers, &heights)]).unwrap();

@@ -57,8 +57,15 @@ fn print_with(params: &GcodeParams, draw: impl Fn(&Model) -> Vec<PrintedSupport>
     let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print, &|| false).unwrap();
     let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
 
-    let model =
-        Model { heights: &heights, layers: &layers, surfaces: &surfaces, walls: &walls, areas: &areas, fills: &infill };
+    let model = Model {
+        heights: &heights,
+        layers: &layers,
+        surfaces: &surfaces,
+        walls: &walls,
+        areas: &areas,
+        fills: &infill,
+        bed: &[],
+    };
 
     let supports = draw(&model);
 
@@ -174,7 +181,7 @@ fn the_first_support_is_the_nearest_to_the_corner_of_the_bed() {
     };
 
     let draw = |_: &Model| {
-        let parts = vec![SupportPart { lines: vec![line(-15), line(25)], keeps_order: false }];
+        let parts = vec![SupportPart { lines: vec![line(-15), line(25)], is_reversible: true, keeps_order: false }];
 
         vec![PrintedSupport { top: 0.2, height: 0.2, parts, areas: Vec::new() }]
     };
@@ -191,6 +198,40 @@ fn the_first_support_is_the_nearest_to_the_corner_of_the_bed() {
     let (from_left, from_right) = (first_x(100), first_x(-100));
 
     assert_eq!((from_left, from_right), (-15.0, 25.0));
+}
+
+#[test]
+fn the_wipe_goes_on_around_a_branch() {
+    // Around a square, and back to where it began. Along the way it was there already, after a start inside.
+    let corners = [(40, 5), (40, 0), (50, 0), (50, 10), (40, 10), (40, 0)];
+    let path: Vec<Point> = corners.map(|(x, y)| Point::new(x * MM, y * MM)).to_vec();
+
+    let draw = |_: &Model| {
+        let pieces = vec![SupportPiece { path: path.clone(), flow: Flow::new(0.4, 0.2).unwrap() }];
+        let lines = vec![SupportLine { is_dense: false, pieces }];
+
+        vec![PrintedSupport {
+            top: 0.2,
+            height: 0.2,
+            parts: vec![SupportPart { lines, is_reversible: false, keeps_order: false }],
+            areas: Vec::new(),
+        }]
+    };
+
+    let first_wiped = |has_tree_supports: bool| {
+        let mut params = GcodeParams { has_tree_supports, ..without_skirt() };
+        params.retraction.wipes = true;
+        params.retraction.wipe_length = 2.0;
+        let text = print_with(&params, draw, &[Point::default()]).layers.concat();
+        let after = text.split(";TYPE:Support\n").nth(1).unwrap().split(";WIPE_START\n").nth(1).unwrap();
+        let line = after.lines().find(|line| word(line, 'X').is_some()).unwrap();
+
+        [word(line, 'X').unwrap(), word(line, 'Y').unwrap_or(0.0)]
+    };
+
+    // On along the lower side, and not back up the left one.
+    assert_eq!(first_wiped(true), [42.0, 0.0]);
+    assert_eq!(first_wiped(false), [40.0, 2.0]);
 }
 
 #[test]

@@ -778,7 +778,7 @@ impl<'a> Printer<'a> {
             if part.keeps_order {
                 items.push((&part.lines, false));
             } else {
-                items.extend(part.lines.iter().map(|line| (std::slice::from_ref(line), true)));
+                items.extend(part.lines.iter().map(|line| (std::slice::from_ref(line), part.is_reversible)));
             }
         }
 
@@ -795,14 +795,15 @@ impl<'a> Printer<'a> {
             for pieces in items[index].0 {
                 let speed = self.small_support_speed(pieces);
 
+                let mut pieces = pieces.clone();
+
                 if is_reversed {
-                    let mut pieces = pieces.clone();
                     pieces.reverse();
                     pieces.iter_mut().for_each(|piece| piece.points.reverse());
-                    self.print_open_wall(&pieces, speed, None);
-                } else {
-                    self.print_open_wall(pieces, speed, None);
                 }
+
+                self.print_open_wall(&pieces, speed, None);
+                self.wipe_along_branch(&pieces);
             }
         }
 
@@ -1021,6 +1022,34 @@ impl<'a> Printer<'a> {
             self.remember_wipe(lines);
             self.wipe.reverse();
         }
+    }
+
+    /// Lines of trees go around branches, mostly, and start inside. The wipe goes on from where such a line ends.
+    fn wipe_along_branch(&mut self, pieces: &[Line]) {
+        /// In millimetres.
+        const NEAR: f64 = 0.2;
+
+        let ([line], true) = (pieces, self.params.has_tree_supports && self.params.retraction.wipes) else { return };
+        let (Some(&first), Some(&last)) = (line.points.first(), line.points.last()) else { return };
+        let from_end = |point: Point| point.distance_squared(last).sqrt();
+        let near = self.scale.scaled(NEAR);
+        let mut start = 0;
+
+        if from_end(first) > near {
+            let mut least = near;
+
+            // The first point that is farther from the end again than one before it. The end itself is always near.
+            let after = line.points.iter().position(|&point| {
+                let distance = from_end(point);
+                least = least.min(distance);
+
+                least < near && distance > least
+            });
+
+            start = after.unwrap_or(line.points.len()) - 1;
+        }
+
+        self.wipe = line.points[start..].to_vec();
     }
 
     fn remember_wipe(&mut self, lines: &[Line]) {

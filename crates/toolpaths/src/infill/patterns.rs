@@ -12,7 +12,7 @@ use super::Pattern;
 use super::chain::order_paths;
 use super::connect::{Joining, join_lines};
 use super::lines::{
-    Crossing, Kind, Outlines, Path, cut_lines, follow_lines, link_crossings, split_at_pinches, turn, turned,
+    Crossing, Kind, Outlines, Path, cut_lines, follow_lines, link_crossings, split_at_pinches, turn, turned, turned_x,
 };
 use super::monotonic::order_lines;
 use crate::solid::EPSILON;
@@ -39,6 +39,9 @@ pub(super) struct Filling {
     /// Whether full lines may be put a little further apart, so that they just fill the region.
     pub is_adjusted: bool,
     pub layer: usize,
+
+    /// Lines that are apart are as many spacings away from here.
+    pub middle: Point,
 
     /// How high the top of the layer is.
     pub z: f64,
@@ -148,7 +151,8 @@ impl Filling {
                 adjusted = spacing as f64 * self.scale.mm_per_unit();
             }
         } else {
-            x = align(x, spacing);
+            let middle = turned_x(self.middle, -direction);
+            x = middle + align(x - middle, spacing);
         }
 
         let count = (bounds.max.x - x + spacing - 1) / spacing;

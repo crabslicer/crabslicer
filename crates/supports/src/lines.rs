@@ -13,14 +13,18 @@ use crabslicer_toolpaths::{Flow, SupportFilling, SupportPattern, ToolpathError, 
 use crate::interfaces::{Interface, fit_first_layer, split_interfaces};
 use crate::params::{Densities, Sizes};
 use crate::thinning::thin_over;
+use crate::trees::draw_walls;
 use crate::{CLOSE, EPSILON, InterfacePattern, Model, ShapeStyle, SupportAreas, SupportLayer, SupportParams};
-use crate::{for_each, subtract};
+use crate::{for_each, intersect, subtract};
 
 /// How much polygons grow so that those that all but touch become one, in units.
 const SAFETY_OFFSET: f32 = 10.0;
 
 /// With more than this, there is no room for lines that go along the outline.
 const MOST_FOR_SPARSE: f64 = 0.95;
+
+/// How much of the spacing is between the start and the end of a wall.
+pub(crate) const SEAM_GAP: f64 = 0.15;
 
 /// A layer as it is printed. Its parts may be of different heights, which all end at the top.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +45,9 @@ pub struct PrintedSupport {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SupportPart {
     pub lines: Vec<SupportLine>,
+
+    /// Whether a line may be printed from its end to its start.
+    pub is_reversible: bool,
 
     /// Whether the lines must be printed in this order.
     pub keeps_order: bool,
@@ -73,7 +80,13 @@ pub fn draw_supports(
     params.check()?;
     model.check()?;
 
-    if areas.top_contacts.is_empty() || model.layers.is_empty() {
+    // Trees without dense layers have no contacts.
+    let is_empty = match params.tree {
+        Some(_) => areas.between.is_empty() && areas.top_contacts.is_empty() && areas.dense.is_empty(),
+        None => areas.top_contacts.is_empty(),
+    };
+
+    if is_empty || model.layers.is_empty() {
         return Ok(Vec::new());
     }
 
@@ -88,6 +101,11 @@ pub fn draw_supports(
 
     let mut lists = Lists::new(areas, interfaces);
     let printed = lists.align();
+
+    if params.tree.is_some() && !model.bed.is_empty() {
+        lists.stay_on(&Polygon::new(model.bed.to_vec()))?;
+    }
+
     let drawing = Drawing::new(model, params, densities)?;
 
     let drawn = for_each(printed.len(), |index| {
@@ -130,11 +148,11 @@ pub fn draw_supports(
             let below = lists.beside(slot, top);
 
             for part in &slot.parts {
-                let SupportPart { lines, keeps_order } = part.clone();
+                let SupportPart { lines, is_reversible, keeps_order } = part.clone();
                 let lines = if keeps_order { lines } else { thin_over(lines, top, &below, params.scale)? };
 
                 if !lines.is_empty() {
-                    parts.push(SupportPart { lines, keeps_order });
+                    parts.push(SupportPart { lines, is_reversible, keeps_order });
                 }
             }
         }
@@ -256,6 +274,14 @@ impl Lists {
         }
 
         printed
+    }
+
+    fn stay_on(&mut self, bed: &Polygon) -> Result<(), ToolpathError> {
+        for layer in self.layers.iter_mut().flatten() {
+            layer.areas = intersect(&layer.areas, std::slice::from_ref(bed))?;
+        }
+
+        Ok(())
     }
 
     /// The layers that are partly as high as this one and end below it, from the lowest up.
@@ -383,7 +409,7 @@ impl<'a> Drawing<'a> {
             InterfacePattern::Auto | InterfacePattern::Rectilinear => lines,
         };
 
-        let base_pattern = if densities.base > MOST_FOR_SPARSE || params.has_wall {
+        let base_pattern = if densities.base > MOST_FOR_SPARSE || params.has_wall_everywhere() {
             SupportPattern::Rectilinear
         } else {
             SupportPattern::Sparse
@@ -440,7 +466,10 @@ impl<'a> Drawing<'a> {
         let direction = self.interface_angle(printed.interface);
 
         self.fill_dense(top, has_top.then_some((self.densities.top, direction)), index)?;
-        self.fill_dense(bottom, has_bottom.then_some((self.densities.bottom, direction)), index)?;
+
+        if self.params.tree.is_none() {
+            self.fill_dense(bottom, has_bottom.then_some((self.densities.bottom, direction)), index)?;
+        }
 
         let (is_wanted, density) =
             if interface_is_bottom { (has_bottom, self.densities.bottom) } else { (has_top, self.densities.top) };
@@ -470,6 +499,11 @@ impl<'a> Drawing<'a> {
             base.merge(top)?;
         } else if base.is_empty() {
             *base = std::mem::take(top);
+        }
+
+        // Those of trees only tell where there are dense layers.
+        if self.params.tree.is_some() {
+            return Ok(());
         }
 
         if !has_bottom {
@@ -521,7 +555,7 @@ impl<'a> Drawing<'a> {
             self.fill(region, &look, &mut lines)?;
         }
 
-        slot.parts.push(SupportPart { lines, keeps_order: false });
+        slot.parts.push(SupportPart { lines, is_reversible: true, keeps_order: false });
 
         Ok(())
     }
@@ -555,13 +589,22 @@ impl<'a> Drawing<'a> {
             }
         };
 
-        let has_wall = is_on_bed || self.params.has_wall;
+        let hollow = self.params.tree.filter(|tree| !is_on_bed && !tree.is_filled);
+        let has_wall = is_on_bed || self.params.has_wall || self.params.tree.is_some();
         let width = look.flow.scaled_width(self.params.scale) as f64;
         let inwards = if has_wall { (f64::from(CLOSE) + 0.5 * width) as f32 } else { CLOSE };
         let grown = offset_polygons(slot.to_fill(), CLOSE, Corner::default())?;
+        let regions = offset_polygons_to_regions(&grown, -inwards, Corner::default())?;
+
+        if let Some(tree) = hollow {
+            slot.parts = draw_walls(regions, look.flow, tree.walls, self.params.scale)?;
+
+            return Ok(());
+        }
+
         let mut free = Vec::new();
 
-        for region in offset_polygons_to_regions(&grown, -inwards, Corner::default())? {
+        for region in regions {
             let mut lines = Vec::new();
 
             if has_wall {
@@ -572,14 +615,14 @@ impl<'a> Drawing<'a> {
 
             // On the bed, the wall comes first.
             if is_on_bed && !lines.is_empty() {
-                slot.parts.push(SupportPart { lines, keeps_order: true });
+                slot.parts.push(SupportPart { lines, is_reversible: false, keeps_order: true });
             } else {
                 free.append(&mut lines);
             }
         }
 
         if !free.is_empty() {
-            slot.parts.push(SupportPart { lines: free, keeps_order: false });
+            slot.parts.push(SupportPart { lines: free, is_reversible: true, keeps_order: false });
         }
 
         Ok(())
@@ -588,18 +631,7 @@ impl<'a> Drawing<'a> {
     fn fill_with_wall(&self, region: &Region, look: &Look, lines: &mut Vec<SupportLine>) -> Result<(), ToolpathError> {
         let spacing = look.flow.scaled_spacing(self.params.scale) as f64;
 
-        for (index, polygon) in region.polygons().enumerate() {
-            let mut path = polygon.points.clone();
-            path.extend(polygon.points.first());
-
-            // Counter-clockwise, also around holes.
-            if index > 0 {
-                path.reverse();
-            }
-
-            shorten(&mut path, spacing * 0.15);
-            lines.extend(look.line(path));
-        }
+        lines.extend(perimeters(region, spacing * SEAM_GAP).filter_map(|path| look.line(path)));
 
         for inside in offset_to_regions(std::slice::from_ref(region), (-0.4 * spacing) as f32, Corner::default())? {
             self.fill(&inside, look, lines)?;
@@ -615,6 +647,7 @@ impl<'a> Drawing<'a> {
             spacing: look.spacing.into(),
             density: look.density as f32,
             angle: look.angle,
+            layer: None,
         };
 
         lines.extend(filling.fill(region)?.into_iter().filter_map(|path| look.line(path)));
@@ -626,8 +659,29 @@ impl<'a> Drawing<'a> {
 impl Look {
     /// `None` for a path without any length.
     fn line(&self, path: Vec<Point>) -> Option<SupportLine> {
-        let Self { flow, is_dense, .. } = *self;
-
-        (path.len() > 1).then(|| SupportLine { is_dense, pieces: vec![SupportPiece { flow, path }] })
+        SupportLine::new(path, self.flow, self.is_dense)
     }
+}
+
+impl SupportLine {
+    /// `None` for a path without any length.
+    pub(crate) fn new(path: Vec<Point>, flow: Flow, is_dense: bool) -> Option<Self> {
+        (path.len() > 1).then(|| Self { is_dense, pieces: vec![SupportPiece { flow, path }] })
+    }
+}
+
+/// The outline and the holes as paths that go counter-clockwise, each `gap` shorter than all around.
+pub(crate) fn perimeters(region: &Region, gap: f64) -> impl Iterator<Item = Vec<Point>> {
+    region.polygons().enumerate().map(move |(index, polygon)| {
+        let mut path = polygon.points.clone();
+        path.extend(polygon.points.first());
+
+        if index > 0 {
+            path.reverse();
+        }
+
+        shorten(&mut path, gap);
+
+        path
+    })
 }

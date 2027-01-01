@@ -118,7 +118,7 @@ impl<T: Coordinate, const D: usize> PointTree<T, D> {
 }
 
 /// Puts the item that belongs at `wanted` there, lower ones before it and higher ones after it (quickselect).
-fn partition<T: Coordinate, const D: usize>(places: &[[T; D]], part: &mut [usize], axis: usize, wanted: usize) {
+pub fn partition<T: Coordinate, const D: usize>(places: &[[T; D]], part: &mut [usize], axis: usize, wanted: usize) {
     let (mut left, mut right) = (0, part.len() - 1);
     let value = |index: usize| places[index][axis];
 
