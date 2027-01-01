@@ -98,8 +98,8 @@ const LINES: [Color32; LineKind::ALL.len()] = [
 pub const AXES: [Color32; 3] =
     [Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0x3f, 0xa8, 0x5a), Color32::from_rgb(0x3d, 0x8b, 0xe8)];
 
-/// From slow to fast.
-pub const SPEEDS: [Color32; 3] =
+/// From the lowest value to the highest.
+pub const SCALE: [Color32; 3] =
     [Color32::from_rgb(0x3a, 0x7a, 0xbe), Color32::from_rgb(0xd6, 0xc4, 0x78), Color32::from_rgb(0xe8, 0x56, 0x2c)];
 
 const NOZZLE: [Color32; 2] = [Color32::from_rgb(0xd8, 0xa2, 0x3a), Color32::from_rgb(0x9a, 0xa3, 0xb2)];
@@ -123,7 +123,7 @@ impl Look {
             grid: self.grid.map(screen),
             model: screen(self.model),
             lines: LINES.map(screen),
-            speeds: SPEEDS.map(screen),
+            scale: SCALE.map(screen),
             travel: screen(self.travel),
             retraction: screen(self.error),
             nozzle: NOZZLE.map(screen),
@@ -261,11 +261,11 @@ pub fn main_button(ui: &mut Ui, look: &Look, text: &str) -> Response {
 /// Lines from point to point, in a square of 24 by 24.
 pub type Icon = &'static [&'static [[f32; 2]]];
 
-/// The colors of slow to fast lines, from left to right.
-pub fn speed_scale(ui: &Ui, rect: Rect) {
+/// The colors of low to high values, from left to right.
+pub fn color_scale(ui: &Ui, rect: Rect) {
     let mut mesh = Mesh::default();
 
-    for (index, color) in SPEEDS.into_iter().enumerate() {
+    for (index, color) in SCALE.into_iter().enumerate() {
         let x = rect.left() + rect.width() * index as f32 / 2.0;
         mesh.colored_vertex(pos2(x, rect.top()), color);
         mesh.colored_vertex(pos2(x, rect.bottom()), color);

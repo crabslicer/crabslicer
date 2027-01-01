@@ -13,7 +13,7 @@ const PALETTE: Palette = Palette {
     grid: [[0.0, 0.0, 1.0]; 3],
     model: [0.0, 1.0, 0.0],
     lines: [[1.0, 0.0, 0.0]; LineKind::ALL.len()],
-    speeds: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+    scale: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
     travel: [1.0, 1.0, 0.0],
     retraction: [1.0, 1.0, 1.0],
     nozzle: [[0.0, 1.0, 1.0]; 2],
@@ -125,15 +125,15 @@ fn shows_a_print_up_to_a_moment() {
     };
     let mut view = View::new(&device, [100.0, 100.0]);
     let mut print = Print::default();
-    // A slow line far away, and then a fast one over the middle.
-    let stroke = |y, speed| Stroke {
+    // A line of a low value far away, and then one of a high value over the middle.
+    let stroke = |y, value| Stroke {
         from: [-20.0, y],
         to: [20.0, y],
         top: 5.0,
         width: 4.0,
         height: 0.2,
         kind: LineKind::Sparse,
-        speed,
+        value,
     };
     print.lines.add(stroke(40.0, 0.0));
     print.lines.add(stroke(0.0, 1.0));
@@ -149,14 +149,14 @@ fn shows_a_print_up_to_a_moment() {
 
     assert_eq!(color(Moment { lines: 1, ..usual }), [0, 0, 255]);
     assert!(is_red(color(Moment { lines: 2, ..usual })));
-    assert!(is_red(color(Moment { lines: 2, colors_speed: true, ..usual })));
+    assert!(is_red(color(Moment { lines: 2, colors_value: true, ..usual })));
 
     // Only as far as the nozzle.
     let line = |to| Some(Stroke { to, ..stroke(0.0, 0.0) });
     assert_eq!(color(Moment { lines: 1, line: line([-10.0, 0.0]), ..usual }), [0, 0, 255]);
     assert!(is_red(color(Moment { lines: 1, line: line([10.0, 0.0]), ..usual })));
-    let [red, green, _] = color(Moment { lines: 1, line: line([10.0, 0.0]), colors_speed: true, ..usual });
-    assert!(red < 10 && green > 80, "slow");
+    let [red, green, _] = color(Moment { lines: 1, line: line([10.0, 0.0]), colors_value: true, ..usual });
+    assert!(red < 10 && green > 80, "the first of the scale");
 
     // With more of the model's green.
     let [red, green, _] = color(Moment { lines: 2, pale_below: Some(6.0), ..usual });

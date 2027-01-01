@@ -192,6 +192,8 @@ fn places(points: &[Point], scale: Scale) -> impl Iterator<Item = [f32; 2]> {
 
 #[cfg(test)]
 mod tests {
+    use crabslicer_simulation::MoveKind;
+
     use crate::choice::tests::example;
     use crate::choice::{Choice, Profiles};
     use crate::plate::Plate;
@@ -228,7 +230,8 @@ mod tests {
         assert_eq!((sliced.lines.layer_count(), sliced.layer_tops.len()), (100, 100));
         assert_eq!(sliced.gcode.lines().filter(|line| *line == ";LAYER_CHANGE").count(), 100);
         // What is played back is what is drawn, where it is drawn.
-        let (playback, print) = (&sliced.playback, sliced.playback.print());
+        let (playback, print) =
+            (&sliced.playback, sliced.playback.print(&sliced.playback.scale(crate::ColorBy::Speed)));
         assert_eq!(playback.layer_ends().len(), 100);
         // The G-code leaves out points that are almost on a straight line.
         let (drawn, played) = (sliced.lines.len(), print.lines.len());
@@ -242,6 +245,15 @@ mod tests {
         }
 
         assert!((300.0..3600.0).contains(&playback.time()), "{}", playback.time());
+        // The filament that the G-code feeds, and the time of the whole print.
+        let printer = generic().printer();
+        let moves = simulate(&sliced.gcode, &printer, &|| false).unwrap().moves;
+        let printing = moves.iter().filter(|step| step.kind == MoveKind::Extrude);
+        let fed: f64 = printing.map(|step| f64::from(step.filament)).sum();
+        let all = playback.totals.all();
+        let length = all.volume / (std::f64::consts::PI * (printer.filament_diameter / 2.0).powi(2));
+        assert!((length / fed - 1.0).abs() < 1e-4, "{length} of {fed}");
+        assert!((all.time - playback.time()).abs() < 1e-6);
         assert!(sliced.gcode.contains("M104 S0") && sliced.gcode.contains("M140 S0"));
         assert!(sliced.gcode.contains("; for Marlin, 220 × 220 mm, 0.20 mm Standard, Generic PLA\n"));
     }

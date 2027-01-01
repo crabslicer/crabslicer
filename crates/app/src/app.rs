@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use crabslicer_gcode::Speeds;
 use crabslicer_profiles::{Brand, Settings};
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
@@ -21,7 +20,7 @@ use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
 use crate::place::{self, Placement};
 use crate::plate::{Hit, Plate};
-use crate::playback::{At, Extras, Group, Playback, Text, clock};
+use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
 use crate::rings::{Rings, Screen, Turning};
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
 use crate::task::Task;
@@ -106,6 +105,12 @@ const REDO_ICON: Icon = &[
 const FOLD: Icon = &[&[[5.0, 15.0], [12.0, 8.0], [19.0, 15.0]]];
 const UNFOLD: Icon = &[&[[5.0, 9.0], [12.0, 16.0], [19.0, 9.0]]];
 const LINES: Icon = &[&[[4.0, 6.0], [20.0, 6.0]], &[[4.0, 12.0], [20.0, 12.0]], &[[4.0, 18.0], [14.0, 18.0]]];
+const MORE: Icon = &[
+    &[[4.0, 7.0], [20.0, 7.0]],
+    &[[9.0, 4.0], [9.0, 10.0]],
+    &[[4.0, 17.0], [20.0, 17.0]],
+    &[[15.0, 14.0], [15.0, 20.0]],
+];
 const SPEED: Icon = &[
     &[
         [4.0, 18.0],
@@ -182,6 +187,9 @@ const RATES: [u32; 4] = [1, 5, 20, 100];
 /// How high what is told about a move is, without its G-code.
 const MOVE_HEIGHT: f32 = 184.0;
 
+/// How wide the boxes at the right of Preview are.
+const LEGEND: f32 = 286.0;
+
 /// Of the name, the buttons and the text beside a slider of the footer.
 const ROW: [f32; 3] = [50.0, 166.0, 176.0];
 
@@ -229,16 +237,37 @@ struct Wanted {
     changes: Changes,
 }
 
+/// What turns cubic millimetres into metres and grams.
+#[derive(Clone, Copy)]
+struct Filament {
+    /// In millimetres.
+    diameter: f64,
+    /// In grams a cubic centimetre, or zero where the profile does not say.
+    density: f64,
+}
+
+impl Filament {
+    fn metres(&self, volume: f64) -> String {
+        let area = std::f64::consts::PI * (self.diameter / 2.0).powi(2);
+        format!("{:.2} m", volume / area / 1000.0)
+    }
+
+    /// How heavy it is, or how long where that is not known.
+    fn amount(&self, volume: f64) -> String {
+        if self.density > 0.0 { format!("{:.2} g", volume * self.density / 1000.0) } else { self.metres(volume) }
+    }
+}
+
 struct Running {
     wanted: Wanted,
-    speeds: Speeds,
+    filament: Filament,
     since: Instant,
     task: Task,
 }
 
 struct Finished {
     wanted: Wanted,
-    speeds: Speeds,
+    filament: Filament,
     layer_tops: Vec<f32>,
     lines: usize,
     gcode: String,
@@ -246,8 +275,8 @@ struct Finished {
     playback: Playback,
     /// Of the G-code, once it is shown.
     text: Option<Text>,
-    /// Whether the view has the lines of the playback.
-    is_drawn: bool,
+    /// The values that the lines of the playback have in the view, once it has them.
+    drawn: Option<Scale>,
 }
 
 pub struct App {
@@ -293,7 +322,7 @@ pub struct App {
     simulating: Option<Instant>,
     rate: u32,
     extras: Extras,
-    colors_speed: bool,
+    color_by: ColorBy,
     shows_shadow: bool,
     shows_about: bool,
     shows_help: bool,
@@ -362,7 +391,7 @@ impl App {
             simulating: None,
             rate: 20,
             extras: Extras { travels: true, retractions: false, nozzle: true },
-            colors_speed: false,
+            color_by: ColorBy::LineType,
             shows_shadow: true,
             shows_about: false,
             shows_help: false,
@@ -524,7 +553,7 @@ impl App {
                 self.error = None;
                 self.running = Some(Running {
                     wanted: self.wanted(),
-                    speeds: plan.gcode.speeds,
+                    filament: Filament { diameter: plan.printer().filament_diameter, density: plan.filament_density() },
                     since: Instant::now(),
                     task: Task::start(context, model, &plan),
                 });
@@ -639,14 +668,14 @@ impl App {
                 let layer = if showed_all { layers } else { self.layer.min(layers) };
                 self.finished = Some(Finished {
                     wanted: running.wanted,
-                    speeds: running.speeds,
+                    filament: running.filament,
                     layer_tops: sliced.layer_tops,
                     lines: sliced.lines.len(),
                     gcode: sliced.gcode,
                     took: running.since.elapsed(),
                     playback: sliced.playback,
                     text: None,
-                    is_drawn: false,
+                    drawn: None,
                 });
                 self.view.set_print(&self.graphics.device, None);
                 self.show_layer(layer);
@@ -779,14 +808,19 @@ impl App {
             && finished.wanted.plate == self.plate.contents())
         .then(|| top(self.layer));
 
-        if !self.simulates && !self.colors_speed {
+        let is_by_type = self.color_by == ColorBy::LineType;
+
+        if !self.simulates && is_by_type {
             return Shown::Lines { layers: self.layer, shadow_above };
         }
 
-        if !finished.is_drawn {
-            self.view.set_print(&self.graphics.device, Some(&finished.playback.print()));
-            finished.is_drawn = true;
-        }
+        let drawn = finished.drawn.filter(|scale| scale.by == self.color_by);
+        let scale = drawn.unwrap_or_else(|| {
+            let scale = finished.playback.scale(self.color_by);
+            self.view.set_print(&self.graphics.device, Some(&finished.playback.print(&scale)));
+            scale
+        });
+        finished.drawn = Some(scale);
 
         let extras =
             if self.simulates { self.extras } else { Extras { travels: false, retractions: false, nozzle: false } };
@@ -795,9 +829,9 @@ impl App {
         Shown::Print {
             moment: Moment {
                 dot: 7.0 * pixels_per_point,
-                pale_below: (self.simulates && !self.colors_speed).then_some(pale_below),
-                colors_speed: self.colors_speed,
-                ..finished.playback.moment(self.at, extras)
+                pale_below: (self.simulates && is_by_type).then_some(pale_below),
+                colors_value: !is_by_type,
+                ..finished.playback.moment(self.at, extras, &scale)
             },
             shadow_above,
         }
@@ -1253,13 +1287,36 @@ impl App {
                 }
                 Mode::Preview => {
                     group(ui, "Color by", &mut |ui| {
-                        if theme::tool(ui, look, LINES, "Line type", !self.colors_speed, true).clicked() {
-                            self.colors_speed = false;
+                        // With the tools of the simulation, a small window has no room for speed but in the menu.
+                        let has_speed = !self.simulates || rect.width() > 720.0;
+                        let mut is_in_menu = true;
+
+                        for (icon, by, is_shown) in
+                            [(LINES, ColorBy::LineType, true), (SPEED, ColorBy::Speed, has_speed)]
+                        {
+                            if is_shown {
+                                let is_chosen = self.color_by == by;
+                                is_in_menu &= !is_chosen;
+
+                                if theme::tool(ui, look, icon, by.name(), is_chosen, true).clicked() {
+                                    self.color_by = by;
+                                }
+                            }
                         }
 
-                        if theme::tool(ui, look, SPEED, "Speed", self.colors_speed, true).clicked() {
-                            self.colors_speed = true;
-                        }
+                        let more = theme::tool(ui, look, MORE, "More", is_in_menu, true);
+
+                        egui::Popup::menu(&more).show(|ui| {
+                            for by in ColorBy::VALUES.into_iter().filter(|by| *by != ColorBy::Speed || !has_speed) {
+                                let choice = ui.selectable_label(self.color_by == by, by.name());
+                                let choice =
+                                    if by.hint().is_empty() { choice } else { choice.on_hover_text(by.hint()) };
+
+                                if choice.clicked() {
+                                    self.color_by = by;
+                                }
+                            }
+                        });
                     });
                     group(ui, "Show", &mut |ui| {
                         if theme::tool(ui, look, BOX, "Whole model", self.shows_shadow, true).clicked() {
@@ -1573,42 +1630,72 @@ impl App {
     /// Gives where it ends, which is at `lowest` or above. What there is no room for can be scrolled to.
     fn show_legend(&mut self, ui: &mut Ui, look: &Look, corner: egui::Pos2, lowest: f32) -> f32 {
         let Some(finished) = &self.finished else { return corner.y };
-        let extras = self.extras;
-        let rows = [
-            (self.simulates && extras.travels, look.travel, "Travel"),
-            (self.simulates && extras.retractions, look.error, "Retraction"),
-        ];
-        let rows: Vec<_> = rows.into_iter().filter(|row| row.0).collect();
-        let height = if self.colors_speed { 176.0 } else { 330.0 } + 24.0 * rows.len() as f32;
-        let height = if self.is_folded { FOLDED } else { height };
-        let rect = Rect::from_min_size(corner - vec2(236.0, 0.0), vec2(236.0, height.min(lowest - corner.y)));
-        let speeds = &finished.speeds;
+        let (totals, filament) = (&finished.playback.totals, finished.filament);
+        let all = totals.all();
+        let is_by_type = self.color_by == ColorBy::LineType;
         let kinds = [
-            (LineKind::OuterWall, "Outer wall", speeds.outer_wall),
-            (LineKind::InnerWall, "Inner wall", speeds.inner_wall),
-            (LineKind::Overhang, "Overhang wall", speeds.outer_wall),
-            (LineKind::Sparse, "Sparse infill", speeds.sparse),
-            (LineKind::Solid, "Internal solid infill", speeds.solid),
-            (LineKind::Top, "Top surface", speeds.top),
-            (LineKind::Bottom, "Bottom surface", speeds.solid),
-            (LineKind::Bridge, "Bridge", speeds.bridge),
+            (LineKind::OuterWall, "Outer wall"),
+            (LineKind::InnerWall, "Inner wall"),
+            (LineKind::Overhang, "Overhang wall"),
+            (LineKind::Sparse, "Sparse infill"),
+            (LineKind::Solid, "Internal solid infill"),
+            (LineKind::Top, "Top surface"),
+            (LineKind::Bottom, "Bottom surface"),
+            (LineKind::Bridge, "Bridge"),
+            (LineKind::Other, "Skirt, start and end"),
         ];
-        let show = |ui: &mut Ui, color, size: egui::Vec2, name: &str, speed: Option<f64>| {
-            ui.horizontal(|ui| {
-                let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                ui.painter().rect_filled(Rect::from_center_size(swatch.center(), size), 4.0, color);
-                ui.label(name);
+        // What is not drawn has no color.
+        let travel = (self.simulates && self.extras.travels).then_some((look.travel, vec2(14.0, 3.0)));
+        let retraction = (self.simulates && self.extras.retractions).then_some((look.error, vec2(8.0, 8.0)));
+        let mut rows: Vec<(_, &str, Total)> = Vec::new();
 
-                if let Some(speed) = speed {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{speed:.0} mm/s")).color(look.dim));
-                    });
+        if is_by_type {
+            for (kind, name) in kinds {
+                let total = totals.lines[kind as usize];
+
+                if total != Total::default() {
+                    rows.push((Some((theme::line_color(kind), vec2(14.0, 14.0))), name, total));
                 }
+            }
+        }
+
+        for (swatch, name, total) in [(travel, "Travel", totals.travel), (retraction, "Retraction", totals.retraction)]
+        {
+            if swatch.is_some() || is_by_type && total.time > 0.0 {
+                rows.push((swatch, name, total));
+            }
+        }
+
+        let heads = if is_by_type || !rows.is_empty() { 24.0 } else { 0.0 };
+        let height = 146.0 + heads + 26.0 * rows.len() as f32 + if is_by_type { 0.0 } else { 52.0 };
+        let height = if self.is_folded { FOLDED } else { height };
+        let rect = Rect::from_min_size(corner - vec2(LEGEND, 0.0), vec2(LEGEND, height.min(lowest - corner.y)));
+        // Columns of the same width, from the right.
+        let cells = |ui: &mut Ui, texts: [RichText; 2], add: &mut dyn FnMut(&mut Ui)| {
+            let row = ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+
+                    for (text, width) in texts.into_iter().zip([58.0, 54.0]) {
+                        ui.allocate_ui_with_layout(vec2(width, 18.0), Layout::right_to_left(Align::Center), |ui| {
+                            ui.set_min_width(width);
+                            ui.label(text);
+                        });
+                    }
+
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        add(ui);
+                    });
+                });
             });
+            row.response
         };
 
         theme::panel(ui, look, "legend", rect, vec2(14.0, 10.0), |ui| {
-            let title = if self.colors_speed { "Speeds in the G-code" } else { "Line types" };
+            ui.style_mut().interaction.selectable_labels = false;
+
+            let title = if is_by_type { "Line types" } else { self.color_by.name() };
 
             if show_title(ui, look, None, title, &mut self.is_folded) {
                 return;
@@ -1616,42 +1703,50 @@ impl App {
 
             ScrollArea::vertical().show(ui, |ui| {
                 ui.spacing_mut().interact_size.y = 18.0;
+                let dim = |text: String| RichText::new(text).color(look.dim);
 
-                if self.colors_speed {
-                    let (scale, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
-                    theme::speed_scale(ui, scale);
-                    let fastest = finished.playback.fastest;
-
-                    ui.columns(3, |columns| {
-                        let label = |text: String| RichText::new(text).color(look.dim);
-                        columns[0].label(label("0".into()));
-                        columns[1].vertical_centered(|ui| ui.label(label(format!("{:.0}", fastest / 2.0))));
-                        columns[2].with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            ui.label(label(format!("{fastest:.0} mm/s")));
-                        });
-                    });
-                } else {
-                    for (kind, name, speed) in kinds {
-                        show(ui, theme::line_color(kind), vec2(14.0, 14.0), name, Some(speed));
-                    }
+                if let Some(scale) = finished.drawn.filter(|scale| scale.by == self.color_by && !is_by_type) {
+                    show_scale(ui, look, &scale);
                 }
 
-                for (_, color, name) in rows {
-                    let is_travel = name == "Travel";
-                    let size = if is_travel { vec2(14.0, 3.0) } else { vec2(8.0, 8.0) };
-                    show(ui, color, size, name, is_travel.then_some(speeds.travel));
+                if is_by_type || !rows.is_empty() {
+                    let heads = [dim("Filament".into()).small(), dim("Time".into()).small()];
+                    cells(ui, heads, &mut |_| {});
+                }
+
+                for (swatch, name, total) in rows {
+                    let used = if total.volume > 0.0 { filament.amount(total.volume) } else { String::new() };
+                    let row = cells(ui, [dim(used), dim(clock(total.time))], &mut |ui| {
+                        let (place, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+
+                        if let Some((color, size)) = swatch {
+                            ui.painter().rect_filled(Rect::from_center_size(place.center(), size), 4.0, color);
+                        }
+
+                        ui.label(name);
+                    });
+                    let part = 100.0 * total.time / all.time.max(f64::MIN_POSITIVE);
+                    let length = filament.metres(total.volume);
+                    let used = if total.volume > 0.0 { format!(", and {length} of filament") } else { String::new() };
+                    let row = ui.interact(row.rect, ui.scope_id().with(name), Sense::hover());
+                    row.on_hover_text(format!("{part:.1} % of the time{used}"));
                 }
 
                 ui.separator();
+                cells(ui, [filament.amount(all.volume).into(), clock(all.time).into()], &mut |ui| {
+                    ui.label("Whole print");
+                });
+
                 let took = finished.took.as_secs_f32();
                 let count = thousands(finished.lines);
+                let length = filament.metres(all.volume);
 
                 for text in [
-                    format!("Print time {}, without heating up", clock(finished.playback.time())),
+                    format!("Without heating up. {length} of filament."),
                     format!("{count} lines, sliced in {took:.1} s"),
                     "Not tried on a printer yet. Look through the G-code first.".into(),
                 ] {
-                    ui.label(RichText::new(text).color(look.dim).small());
+                    ui.label(dim(text).small());
                 }
             });
         });
@@ -1659,16 +1754,23 @@ impl App {
         rect.bottom()
     }
 
+    /// Of what is told about a move, without its G-code.
+    fn move_height(&self) -> f32 {
+        MOVE_HEIGHT + if is_extra(self.color_by) { 22.0 } else { 0.0 }
+    }
+
     /// The move that the printer is on, and its place in the G-code.
     fn show_move(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
         /// Below the G-code.
         const MARGIN: f32 = 10.0;
         const LINE: f32 = 17.0;
+        let most = self.move_height();
         let Some(finished) = &mut self.finished else { return };
         let playback = &finished.playback;
         let step = playback.step(self.at);
         let layer = playback.layer(playback.layer_at(self.at));
         let [x, y, z] = playback.printer_place(playback.nozzle(self.at));
+        let value = is_extra(self.color_by).then(|| playback.value_at(self.at, self.color_by)).flatten();
         let number = self.at.done + usize::from(self.at.into > 0.0);
         let (size, flow) = match step.line_size() {
             Some(([width, height], flow)) => (format!("{width:.2} × {height:.2} mm"), format!("{flow:.1} mm³/s")),
@@ -1681,8 +1783,8 @@ impl App {
             Group::Still => look.dim,
         };
         // As many lines as there is room for.
-        let count = ((rect.height() - MOVE_HEIGHT - MARGIN) / LINE).floor().clamp(0.0, 6.0);
-        let height = if count > 0.0 { MOVE_HEIGHT + MARGIN + count * LINE } else { MOVE_HEIGHT.min(rect.height()) };
+        let count = ((rect.height() - most - MARGIN) / LINE).floor().clamp(0.0, 6.0);
+        let height = if count > 0.0 { most + MARGIN + count * LINE } else { most.min(rect.height()) };
         let height = if self.is_move_folded { FOLDED } else { height };
         let rect = Rect::from_min_size(rect.min, vec2(rect.width(), height));
 
@@ -1705,7 +1807,10 @@ impl App {
                 ("Fan", format!("{} %", step.fan)),
                 ("X, Y, Z", format!("{x:.1}, {y:.1}, {z:.1}")),
                 ("Move", format!("{} of {}", thousands(number.saturating_sub(layer.start)), thousands(layer.len()))),
-            ] {
+            ]
+            .into_iter()
+            .chain(value.map(|value| (self.color_by.name(), self.color_by.text(value))))
+            {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(name).color(look.dim));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(value));
@@ -1747,8 +1852,8 @@ impl App {
     fn show_cameras(&mut self, ui: &mut Ui, look: &Look, free: Rect) {
         use std::f32::consts::FRAC_PI_2;
         let size = vec2(244.0, 38.0);
-        // Beside the move, where that reaches as far down.
-        let most = free.right() - if self.mode == Mode::Preview && self.simulates { 236.0 + GAP } else { 0.0 };
+        // Beside the legend and the move, which may reach as far down.
+        let most = free.right() - if self.mode == Mode::Preview { LEGEND + GAP } else { 0.0 };
         let middle = free.center().x.min(most - size.x / 2.0);
         let rect = Rect::from_center_size(pos2(middle, free.bottom() - size.y / 2.0), size);
 
@@ -2074,11 +2179,11 @@ impl eframe::App for App {
         match self.mode {
             Mode::Prepare => self.show_object(ui, look, free),
             Mode::Preview => {
-                let lowest = free.bottom() - if self.simulates { MOVE_HEIGHT + GAP } else { 0.0 };
+                let lowest = free.bottom() - if self.simulates { self.move_height() + GAP } else { 0.0 };
                 let bottom = self.show_legend(ui, look, free.right_top(), lowest);
 
                 if self.simulates {
-                    let corner = pos2(free.right() - 236.0, bottom + GAP);
+                    let corner = pos2(free.right() - LEGEND, bottom + GAP);
                     self.show_move(ui, look, Rect::from_min_max(corner, free.max));
                 }
             }
@@ -2141,6 +2246,37 @@ fn row_slider(ui: &mut Ui, look: &Look, value: usize, most: usize, name: &str) -
     slider.widget_info(|| egui::WidgetInfo::slider(true, value as f64, name));
     theme::focus_ring(ui, look, &slider);
     slider.changed().then_some(value)
+}
+
+/// The colors of the values, and what they stand for.
+fn show_scale(ui: &mut Ui, look: &Look, scale: &Scale) {
+    let label = |value: f32| RichText::new(scale.by.text(value)).color(look.dim);
+
+    if scale.is_flat() {
+        ui.horizontal(|ui| {
+            let (swatch, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            ui.painter().rect_filled(swatch, 4.0, theme::SCALE[1]);
+            ui.label("All lines");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(label(scale.low)));
+        });
+        return;
+    }
+
+    let (colors, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
+    theme::color_scale(ui, colors);
+    ui.columns(3, |columns| {
+        columns[0].label(label(scale.low));
+        columns[1].vertical_centered(|ui| ui.label(label(scale.middle())));
+        columns[2].with_layout(Layout::right_to_left(Align::Min), |ui| ui.label(label(scale.high)));
+    });
+}
+
+/// Whether a move has this value only while the lines are colored by it.
+fn is_extra(by: ColorBy) -> bool {
+    !matches!(
+        by,
+        ColorBy::LineType | ColorBy::Speed | ColorBy::Flow | ColorBy::LineWidth | ColorBy::LineHeight | ColorBy::Fan
+    )
 }
 
 /// The title of a box that can be folded. Gives whether it is, as nothing else fits then.

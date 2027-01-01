@@ -52,7 +52,7 @@ pub struct Palette {
     /// For each [`LineKind`].
     pub lines: [Color; LineKind::ALL.len()],
     /// Of slow, middling and fast lines.
-    pub speeds: [Color; 3],
+    pub scale: [Color; 3],
     pub travel: Color,
     pub retraction: Color,
     /// Its tip, and the block above.
@@ -604,11 +604,11 @@ fn bed_buffers(device: &wgpu::Device, size: [f32; 2]) -> (wgpu::Buffer, wgpu::Bu
 }
 
 fn scene(picture: &Picture) -> Scene {
-    let Palette { backdrop, bed, grid, model, lines, speeds, travel, retraction, nozzle } = picture.palette;
+    let Palette { backdrop, bed, grid, model, lines, scale, travel, retraction, nozzle } = picture.palette;
     let all = backdrop.into_iter().chain([bed]).chain(grid).chain([model]).chain(lines);
     let mut colors = [[0.0; 4]; COLORS];
 
-    for (slot, [red, green, blue]) in colors.iter_mut().zip(all.chain([travel, retraction]).chain(nozzle).chain(speeds))
+    for (slot, [red, green, blue]) in colors.iter_mut().zip(all.chain([travel, retraction]).chain(nozzle).chain(scale))
     {
         *slot = [red, green, blue, 1.0];
     }
@@ -628,7 +628,7 @@ fn scene(picture: &Picture) -> Scene {
         light: picture.camera.light().extend(0.0).to_array(),
         model: [lowest, opacity, 0.0, 0.0],
         nozzle: moment.nozzle.unwrap_or_default().extend(0.0).to_array(),
-        print: [moment.pale_below.unwrap_or(f32::MIN), f32::from(moment.colors_speed), width, height],
+        print: [moment.pale_below.unwrap_or(f32::MIN), f32::from(moment.colors_value), width, height],
         colors,
     }
 }

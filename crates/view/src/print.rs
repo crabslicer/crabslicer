@@ -44,8 +44,8 @@ pub struct Moment {
     pub nozzle: Option<Vec3>,
     /// Lines whose upper side is below this are close to the color of the model.
     pub pale_below: Option<f32>,
-    /// Lines have the color of their speed, and not of their kind.
-    pub colors_speed: bool,
+    /// Lines have the color of their value, and not of their kind.
+    pub colors_value: bool,
 }
 
 pub(crate) fn travel(from: [f32; 3], to: [f32; 3]) -> [Corner; 2] {

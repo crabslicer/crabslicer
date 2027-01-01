@@ -69,6 +69,152 @@ fn kind_of(step: &Move) -> Kind {
     }
 }
 
+/// What gives the lines their color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorBy {
+    LineType,
+    Speed,
+    RealSpeed,
+    Flow,
+    LineWidth,
+    LineHeight,
+    LayerTime,
+    /// So that one slow layer does not make all others look the same.
+    LayerTimeLog,
+    Fan,
+    Temperature,
+    Acceleration,
+    Jerk,
+    PressureAdvance,
+}
+
+impl ColorBy {
+    /// Those with a value for each line, and so a scale of colors.
+    pub const VALUES: [ColorBy; 12] = [
+        ColorBy::Speed,
+        ColorBy::RealSpeed,
+        ColorBy::Flow,
+        ColorBy::LineWidth,
+        ColorBy::LineHeight,
+        ColorBy::LayerTime,
+        ColorBy::LayerTimeLog,
+        ColorBy::Fan,
+        ColorBy::Temperature,
+        ColorBy::Acceleration,
+        ColorBy::Jerk,
+        ColorBy::PressureAdvance,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ColorBy::LineType => "Line type",
+            ColorBy::Speed => "Speed",
+            ColorBy::RealSpeed => "Real speed",
+            ColorBy::Flow => "Flow",
+            ColorBy::LineWidth => "Line width",
+            ColorBy::LineHeight => "Line height",
+            ColorBy::LayerTime => "Layer time",
+            ColorBy::LayerTimeLog => "Layer time (logarithmic)",
+            ColorBy::Fan => "Fan",
+            ColorBy::Temperature => "Nozzle temperature",
+            ColorBy::Acceleration => "Acceleration",
+            ColorBy::Jerk => "Jerk",
+            ColorBy::PressureAdvance => "Pressure advance",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            ColorBy::Speed => "As the G-code says",
+            ColorBy::RealSpeed => "On average along each line, with speeding up and slowing down",
+            ColorBy::Jerk => "How much the speed may change at once",
+            ColorBy::Acceleration => "As the G-code says, before the limits of each axis",
+            _ => "",
+        }
+    }
+
+    /// A value with its unit.
+    pub fn text(self, value: f32) -> String {
+        match self {
+            ColorBy::LineType => String::new(),
+            ColorBy::Speed | ColorBy::RealSpeed => format!("{value:.0} mm/s"),
+            ColorBy::Flow => format!("{value:.1} mm³/s"),
+            ColorBy::LineWidth | ColorBy::LineHeight => format!("{value:.2} mm"),
+            ColorBy::LayerTime | ColorBy::LayerTimeLog if value < 60.0 => format!("{value:.1} s"),
+            ColorBy::LayerTime | ColorBy::LayerTimeLog => clock(value.into()),
+            ColorBy::Fan => format!("{value:.0} %"),
+            ColorBy::Temperature => format!("{value:.0} °C"),
+            ColorBy::Acceleration => format!("{value:.0} mm/s²"),
+            ColorBy::Jerk => format!("{value:.1} mm/s"),
+            ColorBy::PressureAdvance => format!("{value:.3}"),
+        }
+    }
+}
+
+/// The values of the lines of a print, from the first color to the last.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scale {
+    pub by: ColorBy,
+    pub low: f32,
+    pub high: f32,
+}
+
+impl Scale {
+    /// Where a value is between low, 0, and high, 1.
+    fn part(&self, value: f32) -> f32 {
+        let part = match self.by {
+            ColorBy::LayerTimeLog => (value / self.low).ln() / (self.high / self.low).ln(),
+            _ => (value - self.low) / (self.high - self.low),
+        };
+
+        if self.is_flat() { 0.5 } else { part.clamp(0.0, 1.0) }
+    }
+
+    pub fn middle(&self) -> f32 {
+        match self.by {
+            ColorBy::LayerTimeLog => (self.low * self.high).sqrt(),
+            _ => (self.low + self.high) / 2.0,
+        }
+    }
+
+    /// Whether all lines have the same value.
+    pub fn is_flat(&self) -> bool {
+        self.low == self.high
+    }
+}
+
+/// How long something takes in all, in seconds, and how much filament, in cubic millimetres.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Total {
+    pub time: f64,
+    pub volume: f64,
+}
+
+impl Total {
+    fn add(&mut self, other: Total) {
+        self.time += other.time;
+        self.volume += other.volume;
+    }
+}
+
+/// What a whole print takes, by what the printer does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Totals {
+    /// In the order of the kinds of lines.
+    pub lines: [Total; LineKind::ALL.len()],
+    pub travel: Total,
+    /// Pulling the filament back and pushing it forward again, and loading it.
+    pub retraction: Total,
+}
+
+impl Totals {
+    pub fn all(&self) -> Total {
+        let mut all = self.travel;
+        self.lines.iter().chain([&self.retraction]).for_each(|total| all.add(*total));
+        all
+    }
+}
+
 /// One move of the printer, as small as it can be. In millimetres from the middle of the bed, and seconds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -88,7 +234,17 @@ pub struct Step {
     kind: Kind,
     /// In percent.
     pub fan: u8,
-    unused: [u8; 2],
+    /// Of the nozzle, in degrees Celsius.
+    temperature: u16,
+    /// On average, without what the printer waits.
+    real_speed: f32,
+    /// In steps of 10 mm/s².
+    acceleration: u16,
+    /// In steps of 0.01 mm/s.
+    jerk: u16,
+    /// In steps of 0.0001.
+    pressure_advance: u16,
+    unused: u16,
 }
 
 impl Step {
@@ -151,8 +307,8 @@ pub struct Playback {
     /// Where the nozzle is at first.
     origin: [f32; 3],
     before: Vec<Before>,
-    /// The fastest line of the model, in millimetres a second.
-    pub fastest: f32,
+    layer_times: Vec<f32>,
+    pub totals: Totals,
 }
 
 impl Playback {
@@ -160,7 +316,8 @@ impl Playback {
     pub fn new(simulation: &Simulation, layers: usize, middle: [f32; 2]) -> Self {
         let mut layer_ends = Vec::with_capacity(layers);
         let mut steps = Vec::with_capacity(simulation.moves.len());
-        let micrometres = |length: f32| (length * 1000.0).round() as u16;
+        let steps_of = |value: f32, in_one: f32| (value * in_one).round() as u16;
+        let micrometres = |length: f32| steps_of(length, 1000.0);
 
         for step in simulation.moves.iter().filter(|step| step.kind != MoveKind::Seam) {
             while layer_ends.len() < (step.layer as usize).min(layers.saturating_sub(1)) {
@@ -168,6 +325,7 @@ impl Playback {
             }
 
             let [x, y, z] = step.to;
+            let moving = step.course.time();
             steps.push(Step {
                 to: [x - middle[0], y - middle[1], z],
                 time: step.time,
@@ -178,7 +336,12 @@ impl Playback {
                 height: micrometres(step.height),
                 kind: kind_of(step),
                 fan: step.fan.round() as u8,
-                unused: [0; 2],
+                temperature: steps_of(step.temperature, 1.0),
+                real_speed: if moving > 0.0 { step.course.length / moving } else { step.speed },
+                acceleration: steps_of(step.acceleration, 0.1),
+                jerk: steps_of(step.jerk, 100.0),
+                pressure_advance: steps_of(step.pressure_advance, 10_000.0),
+                unused: 0,
             });
         }
 
@@ -197,7 +360,8 @@ impl Playback {
     pub fn from_steps(steps: Vec<Step>, layer_ends: Vec<u32>, middle: [f32; 2]) -> Self {
         let mut now = Before::default();
         let mut before = Vec::with_capacity(steps.len() / EVERY + 2);
-        let mut fastest = 0.0_f32;
+        let mut totals = Totals::default();
+        let mut from = [-middle[0], -middle[1], 0.0];
 
         for (index, step) in steps.iter().enumerate() {
             if index.is_multiple_of(EVERY) {
@@ -206,21 +370,35 @@ impl Playback {
 
             now.add(step);
 
-            if let Group::Line(kind) = step.group()
-                && kind != LineKind::Other
-            {
-                fastest = fastest.max(step.speed);
+            let length = (0..3).map(|axis| f64::from(step.to[axis] - from[axis]).powi(2)).sum::<f64>().sqrt();
+            let time = f64::from(step.time);
+            from = step.to;
+
+            match step.group() {
+                Group::Line(kind) => {
+                    totals.lines[kind as usize].add(Total { time, volume: length * f64::from(step.area) });
+                }
+                Group::Travel => totals.travel.time += time,
+                Group::Retraction | Group::Still => totals.retraction.time += time,
             }
         }
 
         before.push(now);
 
+        let mut first = 0;
+        let layer_times = layer_ends.iter().map(|&end| {
+            let layer = &steps[first..end as usize];
+            first = end as usize;
+            layer.iter().map(|step| step.time).sum()
+        });
+
         Self {
+            layer_times: layer_times.collect(),
+            totals,
             steps,
             layer_ends,
             origin: [-middle[0], -middle[1], 0.0],
             before,
-            fastest: (fastest / 10.0).ceil().max(1.0) * 10.0,
         }
     }
 
@@ -283,11 +461,56 @@ impl Playback {
         layer.checked_sub(1).map_or(0, end)..end(layer)
     }
 
+    fn index(&self, at: At) -> Option<usize> {
+        let index = if at.into > 0.0 { Some(at.done) } else { at.done.checked_sub(1) };
+        index.filter(|index| *index < self.steps.len())
+    }
+
     /// The step that the printer is on, or has just done.
     pub fn step(&self, at: At) -> Step {
-        let index = if at.into > 0.0 { Some(at.done) } else { at.done.checked_sub(1) };
         let still = Step { to: self.origin, kind: NOTHING, ..Step::zeroed() };
-        index.and_then(|index| self.steps.get(index)).copied().unwrap_or(still)
+        self.index(at).map_or(still, |index| self.steps[index])
+    }
+
+    /// The value of that step.
+    pub fn value_at(&self, at: At, by: ColorBy) -> Option<f32> {
+        self.index(at).map(|index| self.value(index, by))
+    }
+
+    fn value(&self, index: usize, by: ColorBy) -> f32 {
+        let step = &self.steps[index];
+
+        match by {
+            ColorBy::LineType => 0.0,
+            ColorBy::Speed => step.speed,
+            ColorBy::RealSpeed => step.real_speed,
+            ColorBy::Flow => step.area * step.speed,
+            ColorBy::LineWidth => f32::from(step.width) / 1000.0,
+            ColorBy::LineHeight => f32::from(step.height) / 1000.0,
+            ColorBy::LayerTime | ColorBy::LayerTimeLog => {
+                let layer = self.layer_ends.partition_point(|end| *end as usize <= index);
+                self.layer_times.get(layer).copied().unwrap_or_default()
+            }
+            ColorBy::Fan => step.fan.into(),
+            ColorBy::Temperature => step.temperature.into(),
+            ColorBy::Acceleration => f32::from(step.acceleration) * 10.0,
+            ColorBy::Jerk => f32::from(step.jerk) / 100.0,
+            ColorBy::PressureAdvance => f32::from(step.pressure_advance) / 10_000.0,
+        }
+    }
+
+    /// From the lowest to the highest value among the lines of the model.
+    pub fn scale(&self, by: ColorBy) -> Scale {
+        let is_of_model = |step: &Step| matches!(step.group(), Group::Line(kind) if kind != LineKind::Other);
+        let lines = self.steps.iter().enumerate().filter(|(_, step)| is_of_model(step));
+        let values = lines.map(|(index, _)| self.value(index, by));
+        let none = [f32::INFINITY, f32::NEG_INFINITY];
+        let [low, high] = values.fold(none, |[low, high], value| [low.min(value), high.max(value)]);
+        let [low, high] = if low <= high { [low, high] } else { [0.0; 2] };
+        // What reads the same is the same.
+        let high = if by.text(low) == by.text(high) { low } else { high };
+
+        Scale { by, low, high }
     }
 
     /// The layer that it belongs to, counted from zero.
@@ -314,7 +537,8 @@ impl Playback {
         }
     }
 
-    fn stroke(&self, step: &Step, from: [f32; 3], to: [f32; 3]) -> Option<Stroke> {
+    fn stroke(&self, index: usize, to: [f32; 3], scale: &Scale) -> Option<Stroke> {
+        let (step, from) = (&self.steps[index], self.start(index));
         let Group::Line(kind) = step.group() else { return None };
         let ([width, height], _) = step.line_size()?;
 
@@ -325,19 +549,19 @@ impl Playback {
             width,
             height,
             kind,
-            speed: step.speed / self.fastest,
+            value: scale.part(self.value(index, scale.by)),
         })
     }
 
     /// All of it, to draw.
-    pub fn print(&self) -> Print {
+    pub fn print(&self, scale: &Scale) -> Print {
         let mut print = Print::default();
 
         for (index, step) in self.steps.iter().enumerate() {
             let from = self.start(index);
 
             match step.group() {
-                Group::Line(_) => self.stroke(step, from, step.to).into_iter().for_each(|line| print.lines.add(line)),
+                Group::Line(_) => self.stroke(index, step.to, scale).into_iter().for_each(|line| print.lines.add(line)),
                 Group::Travel => print.add_travel(from, step.to),
                 Group::Retraction => print.add_retraction(from),
                 Group::Still => {}
@@ -348,7 +572,7 @@ impl Playback {
     }
 
     /// What [`Playback::print`] shows at a moment: travels and retractions of this layer only.
-    pub fn moment(&self, at: At, extras: Extras) -> Moment {
+    pub fn moment(&self, at: At, extras: Extras, scale: &Scale) -> Moment {
         let now = self.before(at.done);
         let layer = self.before(self.layer(self.layer_at(at)).start);
         let nozzle = self.nozzle(at);
@@ -358,7 +582,7 @@ impl Playback {
 
         Moment {
             lines: now.lines,
-            line: current.and_then(|step| self.stroke(step, from, nozzle)),
+            line: current.and_then(|_| self.stroke(at.done, nozzle, scale)),
             travels: range(extras.travels, layer.travels, now.travels),
             travel: current.filter(|step| extras.travels && step.group() == Group::Travel).map(|_| [from, nozzle]),
             retractions: range(extras.retractions, layer.retractions, now.retractions),
@@ -407,6 +631,7 @@ mod tests {
         Playback::from_steps([layer, layer].concat(), vec![3, 6], [0.0; 2])
     }
 
+    const PLAIN: Scale = Scale { by: ColorBy::LineType, low: 0.0, high: 0.0 };
     const ALL: Extras = Extras { travels: true, retractions: true, nozzle: true };
 
     #[test]
@@ -427,20 +652,80 @@ mod tests {
     #[test]
     fn shows_what_is_done() {
         let playback = playback();
-        let moment = playback.moment(At { done: 1, into: 1.0 }, ALL);
+        let moment = playback.moment(At { done: 1, into: 1.0 }, ALL, &PLAIN);
 
         assert_eq!((moment.lines, moment.travels, moment.retractions), (0, [0, 1], [0, 0]));
         assert_eq!(moment.line.map(|line| (line.from, line.to)), Some(([10.0, 0.0], [15.0, 0.0])));
         assert_eq!(moment.nozzle, Some(Vec3::new(15.0, 0.0, 0.2)));
 
         // Lines of the layers below stay, and travels do not.
-        let moment = playback.moment(At { done: 6, into: 0.0 }, ALL);
+        let moment = playback.moment(At { done: 6, into: 0.0 }, ALL, &PLAIN);
         assert_eq!((moment.lines, moment.travels, moment.retractions), (2, [1, 2], [1, 2]));
-        assert_eq!(playback.print().lines.len(), 2);
+        assert_eq!(playback.print(&PLAIN).lines.len(), 2);
 
         let none = Extras { travels: false, retractions: false, nozzle: false };
-        let moment = playback.moment(At { done: 0, into: 0.5 }, none);
+        let moment = playback.moment(At { done: 0, into: 0.5 }, none, &PLAIN);
         assert_eq!((moment.travels, moment.travel, moment.nozzle), ([0; 2], None, None));
+    }
+
+    #[test]
+    fn adds_up_time_and_filament() {
+        let layer = [
+            step(10.0, 1.0, TRAVEL),
+            Step { area: 0.08, ..step(20.0, 2.0, 0) },
+            Step { area: 0.1, ..step(50.0, 4.0, 3) },
+            step(50.0, 0.5, 14),
+            step(50.0, 0.25, 15),
+        ];
+        let playback = Playback::from_steps(layer.to_vec(), vec![5], [0.0; 2]);
+        let totals = playback.totals;
+        let is_near = |total: Total, time: f64, volume: f64| {
+            assert!(total.time == time && (total.volume - volume).abs() < 1e-4, "{total:?}");
+        };
+
+        is_near(totals.lines[LineKind::OuterWall as usize], 2.0, 0.8);
+        is_near(totals.lines[LineKind::Sparse as usize], 4.0, 3.0);
+        is_near(totals.travel, 1.0, 0.0);
+        is_near(totals.retraction, 0.75, 0.0);
+        is_near(totals.all(), playback.time(), 3.8);
+    }
+
+    #[test]
+    fn colors_lines_from_low_to_high() {
+        let line = |x, speed, time| Step { speed, ..step(x, time, 0) };
+        // The skirt, and travel, do not count.
+        let steps = vec![
+            Step { speed: 5.0, ..step(1.0, 1.0, 9) },
+            line(2.0, 20.0, 1.0),
+            Step { speed: 300.0, ..step(3.0, 2.0, TRAVEL) },
+            line(4.0, 60.0, 1.0),
+            line(5.0, 40.0, 99.0),
+            line(6.0, 40.0, 5.0),
+            line(7.0, 40.0, 5.0),
+        ];
+        let playback = Playback::from_steps(steps, vec![4, 5, 7], [0.0; 2]);
+        let parts = |scale: &Scale| -> Vec<f32> {
+            [0, 1, 3, 4, 5].map(|index| playback.stroke(index, [0.0; 3], scale).unwrap().value).to_vec()
+        };
+
+        let speed = playback.scale(ColorBy::Speed);
+        assert_eq!((speed.low, speed.middle(), speed.high, speed.is_flat()), (20.0, 40.0, 60.0, false));
+        assert_eq!(parts(&speed), [0.0, 0.0, 1.0, 0.5, 0.5]);
+
+        let time = playback.scale(ColorBy::LayerTime);
+        assert_eq!((time.low, time.high), (5.0, 99.0));
+        assert_eq!(parts(&time), [0.0, 0.0, 0.0, 1.0, 5.0 / 94.0]);
+        assert_eq!(playback.value_at(At { done: 6, into: 0.5 }, ColorBy::LayerTime), Some(10.0));
+
+        let logarithmic = playback.scale(ColorBy::LayerTimeLog);
+        assert!((logarithmic.middle() - 22.25).abs() < 0.01);
+        assert!((logarithmic.part(logarithmic.middle()) - 0.5).abs() < 1e-6);
+
+        let fan = playback.scale(ColorBy::Fan);
+        assert!(fan.is_flat() && parts(&fan) == [0.5; 5]);
+
+        let empty = Playback::from_steps(Vec::new(), Vec::new(), [0.0; 2]);
+        assert!(ColorBy::VALUES.iter().all(|by| empty.scale(*by).is_flat()));
     }
 
     #[test]
@@ -461,7 +746,7 @@ mod tests {
         let playback = Playback::from_steps(steps, vec![1000], [0.0; 2]);
 
         assert_eq!(playback.later(At::default(), 300.25), At { done: 600, into: 0.25 });
-        let moment = playback.moment(At { done: 601, into: 0.0 }, ALL);
+        let moment = playback.moment(At { done: 601, into: 0.0 }, ALL, &PLAIN);
         assert_eq!((moment.lines, moment.travels), (301, [0, 300]));
         assert_eq!(playback.later(At { done: 990, into: 0.0 }, 99.0).done, 1000);
     }
@@ -472,7 +757,7 @@ mod tests {
         let at = playback.later(At::default(), 1.0);
 
         assert_eq!((at, playback.layer_at(at), playback.time()), (At::default(), 0, 0.0));
-        assert_eq!(playback.moment(at, ALL).lines, 0);
+        assert_eq!(playback.moment(at, ALL, &PLAIN).lines, 0);
     }
 
     #[test]
@@ -490,5 +775,7 @@ mod tests {
     fn tells_the_time() {
         assert_eq!(clock(0.9), "0:00:00");
         assert_eq!(clock(36_605.0), "10:10:05");
+        assert_eq!(ColorBy::LayerTime.text(8.26), "8.3 s");
+        assert_eq!(ColorBy::LayerTime.text(90.0), "0:01:30");
     }
 }

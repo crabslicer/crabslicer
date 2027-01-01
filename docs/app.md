@@ -48,9 +48,10 @@ turns, with `extruder_idler.obj` scaled up:
 
 A screen that shows 60 pictures a second leaves 16.7 ms for each, so the last one is at about 40 a second. The view
 always draws every line; leaving out those hidden inside the model is the obvious next gain. A line takes 24 bytes of
-graphics memory. The simulation draws as fast, and has lines of its own, which take as much again once it is switched on.
+graphics memory. The simulation and the colors by value draw as fast, and have lines of their own, which take as much
+again once they are switched on.
 
-Slicing includes following the G-code, which is about a third of it. A move takes 36 bytes of memory.
+Slicing includes following the G-code, which is about a third of it. A move takes 48 bytes of memory.
 
 In the browser it was tried with WebGPU, and with WebGL 2 for those without it, up to 577,686 lines. Drawing was not
 timed there.
@@ -93,7 +94,20 @@ Preview shows whole layers.
 - Space plays and pauses, and the left and right arrows go from move to move.
 - Within a move the nozzle goes at an even speed, though the time of the move counts speeding up and slowing down.
 
-Coloring by speed uses the speeds in the G-code, with the simulation or without.
+## Colors, time and filament
+
+**Color by** gives the lines the color of their type or of one of their values, with the simulation or without. Speed has
+its own button, and **More** has the others: real speed, flow, line width and height, layer time, fan, nozzle
+temperature, acceleration, jerk and pressure advance. All are read from the G-code, and the scale goes from the lowest to
+the highest value among the lines of the model.
+
+- **Real speed** is the average along a line, with speeding up and slowing down. OrcaSlicer splits a line where its speed
+  changes, and colors each part.
+- **Layer time (logarithmic)** tells layers apart when one of them takes much longer than the others.
+
+The legend tells how long each type of line takes, and how much filament. The filament is what the lines need, in grams,
+or in metres where the profile does not say how heavy the filament is. Travel and retraction have their time, so that all
+rows add up to the whole print.
 
 ## Slicing beside the interface
 

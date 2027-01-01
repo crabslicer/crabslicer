@@ -9,10 +9,10 @@ struct Scene {
     model: vec4<f32>,
     /// Where its tip is.
     nozzle: vec4<f32>,
-    /// x: lines below this height are pale. y: whether lines have the color of their speed. zw: how large a dot is, where
+    /// x: lines below this height are pale. y: whether lines have the color of their value. zw: how large a dot is, where
     /// the picture is 1.
     print: vec4<f32>,
-    /// 0: backdrop, 2: bed, 3: grid, 6: model, 7: lines, 16: travel, 17: retraction, 18: nozzle, 20: speeds.
+    /// 0: backdrop, 2: bed, 3: grid, 6: model, 7: lines, 16: travel, 17: retraction, 18: nozzle, 20: scale.
     colors: array<vec4<f32>, 24>,
 }
 
@@ -101,9 +101,9 @@ struct Ridge {
 
 fn line_color(shape: u32, top: f32) -> vec3<f32> {
     if scene.print.y > 0.0 {
-        let speed = f32(shape >> 26u) / 63.0 * 2.0;
-        let slower = mix(scene.colors[20].rgb, scene.colors[21].rgb, min(speed, 1.0));
-        return mix(slower, scene.colors[22].rgb, max(speed - 1.0, 0.0));
+        let value = f32(shape >> 26u) / 63.0 * 2.0;
+        let lower = mix(scene.colors[20].rgb, scene.colors[21].rgb, min(value, 1.0));
+        return mix(lower, scene.colors[22].rgb, max(value - 1.0, 0.0));
     }
 
     let color = scene.colors[7u + ((shape >> 22u) & 0xfu)].rgb;

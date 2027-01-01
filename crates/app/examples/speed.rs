@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use crabslicer_app::{Changes, Choice, Model, Profiles, change, slice};
+use crabslicer_app::{Changes, Choice, ColorBy, Model, Profiles, change, slice};
 use crabslicer_view::glam::{Vec2, Vec3};
 use crabslicer_view::{Camera, LineKind, Moment, Palette, Picture, Shown, Standing, View, wgpu};
 
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("on the {} in {:.2?}", adapter.get_info().name, start.elapsed());
 
     let start = Instant::now();
-    let print = sliced.playback.print();
+    let print = sliced.playback.print(&sliced.playback.scale(ColorBy::Speed));
     let moment = Moment {
         lines: print.lines.len(),
         nozzle: Some(Vec3::new(0.0, 0.0, model.size[2])),
@@ -102,7 +102,7 @@ const PALETTE: Palette = Palette {
     grid: [[0.3; 3]; 3],
     model: [0.6; 3],
     lines: [[0.8; 3]; LineKind::ALL.len()],
-    speeds: [[0.8; 3]; 3],
+    scale: [[0.8; 3]; 3],
     travel: [0.5; 3],
     retraction: [0.5; 3],
     nozzle: [[0.5; 3]; 2],

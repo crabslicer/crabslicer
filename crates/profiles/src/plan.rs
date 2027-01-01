@@ -100,6 +100,11 @@ impl Plan {
         self.settings.printer(self.gcode.flavor)
     }
 
+    /// In grams a cubic centimetre, or zero where the profile does not say.
+    pub fn filament_density(&self) -> f64 {
+        self.settings.number("filament_density", 0)
+    }
+
     /// `transform` puts the model on the bed.
     pub fn regions_of(&self, transform: Transform) -> RegionParams {
         RegionParams { slice: SliceParams { transform, ..self.regions.slice }, ..self.regions }

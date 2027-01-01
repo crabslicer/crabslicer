@@ -41,7 +41,7 @@ pub(crate) struct Line {
     ends: [f32; 4],
     top: f32,
     /// From the lowest bit up: 11 bits of width and 11 of height, both in steps of 2 micrometres, 4 for the kind, and 6
-    /// for the speed.
+    /// for the value.
     shape: u32,
 }
 
@@ -55,20 +55,20 @@ pub struct Stroke {
     pub width: f32,
     pub height: f32,
     pub kind: LineKind,
-    /// From slow, 0, to fast, 1.
-    pub speed: f32,
+    /// Where it is between the first color of the scale, 0, and the last, 1.
+    pub value: f32,
 }
 
 impl From<Stroke> for Line {
     fn from(stroke: Stroke) -> Self {
         let steps = |length: f32| (length * 500.0).round().clamp(1.0, 2047.0) as u32;
-        let speed = (stroke.speed * 63.0).round().clamp(0.0, 63.0) as u32;
+        let value = (stroke.value * 63.0).round().clamp(0.0, 63.0) as u32;
         let ([x, y], [to_x, to_y]) = (stroke.from, stroke.to);
 
         Self {
             ends: [x, y, to_x, to_y],
             top: stroke.top,
-            shape: steps(stroke.width) | steps(stroke.height) << 11 | (stroke.kind as u32) << 22 | speed << 26,
+            shape: steps(stroke.width) | steps(stroke.height) << 11 | (stroke.kind as u32) << 22 | value << 26,
         }
     }
 }
@@ -96,7 +96,7 @@ impl Lines {
 
         for to in points {
             if from != to {
-                self.add(Stroke { from, to, top, width, height, kind, speed: 0.0 });
+                self.add(Stroke { from, to, top, width, height, kind, value: 0.0 });
             }
 
             from = to;
