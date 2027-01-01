@@ -25,7 +25,7 @@ void Slic3r::reference_gap(const ExPolygon &gap) { gaps.push_back(gap); }
 namespace Slic3r::Feature::FuzzySkin {
 void    group_region_by_fuzzify(PerimeterGenerator &) {}
 Polygon apply_fuzzy_skin(const Polygon &polygon, const PerimeterGenerator &, size_t, bool) { return polygon; }
-void    apply_fuzzy_skin(Arachne::ExtrusionLine *, const PerimeterGenerator &, bool) {}
+void    apply_fuzzy_skin(Arachne::ExtrusionLine *, const PerimeterGenerator &, bool, bool) {}
 }
 
 // Only thin walls and extra walls on overhangs get here, and those are off.
@@ -115,13 +115,13 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
     region.alternate_extra_wall.value            = number() != 0;
     region.only_one_wall_first_layer.value       = number() != 0;
     region.only_one_wall_top.value               = length(region.min_width_top_surface);
-    region.gap_infill_speed.value                = number() != 0 ? 30 : 0;
+    set_option(region.gap_infill_speed, number() != 0 ? 30. : 0.);
     region.sparse_infill_line_width              = ConfigOptionFloatOrPercent(number(), false);
     region.sparse_infill_density.value           = number();
     region.infill_wall_overlap.value             = number();
     region.top_bottom_infill_wall_overlap.value  = number();
     print_config.resolution.value                = number();
-    print_config.enable_arc_fitting.value        = number() != 0;
+    print_config.enable_arc_fitting.value        = number() != 0 ? ArcFittingMode::Enabled : ArcFittingMode::Disabled;
     object.brim_type.value                       = btOuterOnly;
     object.brim_width.value                      = number() != 0 ? 5 : 0;
     vase_bottom_layers                           = int(number());

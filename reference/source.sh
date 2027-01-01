@@ -4,8 +4,8 @@
 set -eu
 cd "$(dirname "$0")"
 
-VERSION=v2.4.2
-COMMIT=8500fcdccaa10b5099ac20d252af3a7c560046f1
+VERSION=v2.5.5
+COMMIT=3c88cf761ea11187b6b7fb48b2e0dd85ddf8a49a
 SOURCE=${ORCA_SOURCE:-src}
 
 if [ ! -d "$SOURCE" ]; then

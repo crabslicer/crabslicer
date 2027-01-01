@@ -90,6 +90,12 @@ profiles. It is the first step of [following a new release](https://github.com/c
 ./reference/changes.py v2.5.5 --diff make_expolygons
 ```
 
+That says what the code is like. To see what it does, build the reference of both versions, each in a folder of its own, and compare them with each other. For each case it counts the layers that are identical, in another order, the same shape with other points on straight lines, the same but for rounding, and different:
+
+```sh
+cargo run --release -p crabslicer-conformance -- versions old/build/slice_mesh new/build/slice_mesh tests/data/*.obj
+```
+
 The first writes a report, and the second shows the changes in the functions with that in their name. `--since` compares
 with another version than the usual one. It needs Python 3.9 or newer, and the first time it fetches both versions, about
 150 MB each.

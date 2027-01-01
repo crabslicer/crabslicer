@@ -19,9 +19,10 @@ template<typename T> struct Option {
     operator T() const { return value; }
 };
 
-enum FlowRole { frExternalPerimeter, frPerimeter };
+enum FlowRole { frExternalPerimeter, frPerimeter, frTopSolidInfill };
 enum SupportType { stNormalAuto, stTreeAuto, stNormal };
 enum CounterboreHoleBridging { chbNone, chbFilled };
+enum class TopSurfaceExpansionDirection { InwardAndOutward, Inward, Outward };
 enum ExtraBridgeLayer { eblDisabled, eblExternalBridgeOnly, eblApplyToAll };
 
 static bool        is_auto(SupportType type) { return type != stNormal; }
@@ -31,17 +32,24 @@ struct Flow {
     double width;
     // As in Flow.hpp, where the width is a float.
     coord_t scaled_width() const { return coord_t(scale_(float(width))); }
+    // Only for the expansion of top surfaces, which is off.
+    coord_t scaled_spacing() const { return scaled_width(); }
 };
 
-struct RegionConfig {
+struct PrintRegionConfig {
     Option<int>                     bottom_shell_layers;
     Option<CounterboreHoleBridging> counterbore_hole_bridging { chbNone };
-    int                             wall_loops;
+    Option<int>                     wall_loops;
+    Option<double>                  top_surface_expansion { 0 }, top_surface_expansion_margin { 0 };
+    Option<TopSurfaceExpansionDirection> top_surface_expansion_direction { TopSurfaceExpansionDirection::InwardAndOutward };
+    Option<int>                     top_shell_layers { 1 };
+    Option<double>                  top_surface_density { 100 };
+    Option<bool>                    only_one_wall_top { false };
 };
 
 struct PrintRegion {
-    RegionConfig        settings;
-    const RegionConfig &config() const { return settings; }
+    PrintRegionConfig        settings;
+    const PrintRegionConfig &config() const { return settings; }
 };
 
 struct Slices {
@@ -63,6 +71,8 @@ struct LayerRegion {
 struct Layer {
     std::vector<LayerRegion*> m_regions;
     ExPolygons                lslices;
+
+    const std::vector<LayerRegion*> &regions() const { return m_regions; }
 };
 
 struct PrintConfig { Option<bool> spiral_mode; };
@@ -134,7 +144,7 @@ void print_surfaces(const std::vector<ExPolygons> &layers, const SurfaceSettings
     Print       print_settings { { { settings.vase_bottom_layers >= 0 } } };
     PrintObject object { &print_settings };
     object.m_region.settings.bottom_shell_layers.value = std::max(0, settings.vase_bottom_layers);
-    object.m_region.settings.wall_loops = settings.walls;
+    object.m_region.settings.wall_loops.value = settings.walls;
     object.m_has_support = settings.is_fully_supported;
     object.m_config.enable_extra_bridge_layer.value = settings.has_second_bridge_layer ? eblApplyToAll : eblDisabled;
 

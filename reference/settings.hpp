@@ -17,4 +17,18 @@ struct WallSettings
     Slic3r::PrintConfig       print  = Slic3r::PrintConfig::defaults();
 };
 
+// Many settings have a value for each nozzle, and others just one. This sets either.
+template<class Value, class New> void set_option(Slic3r::ConfigOptionVector<Value> &option, const New &value)
+{
+    option.values.assign(1, Value(value));
+}
+inline void set_option(Slic3r::ConfigOptionFloatOrPercent &option, const Slic3r::FloatOrPercent &value)
+{
+    option = Slic3r::ConfigOptionFloatOrPercent(value.value, value.percent);
+}
+template<class Value, class New> void set_option(Slic3r::ConfigOptionSingle<Value> &option, const New &value)
+{
+    option.value = Value(value);
+}
+
 WallSettings read_wall_settings(const std::vector<double> &numbers);

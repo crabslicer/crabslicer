@@ -2,6 +2,7 @@
 // Runs OrcaSlicer's own GCode, SeamPlacer and CoolingBuffer classes with its own settings. Never shipped.
 
 #include "open_classes.hpp"
+#include "libslic3r/ExclusionVolumeGeometry.hpp"
 #include "libslic3r/GCode.hpp"
 #include "libslic3r/GCode/CoolingBuffer.hpp"
 #include "libslic3r/GCode/ToolOrdering.hpp"
@@ -15,6 +16,7 @@
 #include "gcode_text.hpp"
 #include "infill.hpp"
 #include "job.hpp"
+#include "settings.hpp"
 #include "walls.hpp"
 
 using namespace Slic3r;
@@ -54,9 +56,28 @@ double SmallAreaInfillFlowCompensator::modify_flow(double, double, ExtrusionRole
 Point TimelapsePosPicker::pick_pos(const PosPickCtx &) { not_here(); }
 void its_short_edge_collpase(indexed_triangle_set &, size_t) { not_here(); }
 TriangleSetSamples sample_its_uniform_parallel(size_t, const indexed_triangle_set &) { not_here(); }
+const WipeTowerData &Print::wipe_tower_data(size_t) const { return m_wipe_tower_data; }
+bool wipe_tower_layer_is_sparse(const std::vector<WipeTower::ToolChangeResult> &) { not_here(); }
+bool wipe_tower_layer_is_combined_away(const std::vector<WipeTower::ToolChangeResult> &) { not_here(); }
+bool WipeTower2::use_gap_wall(const PrintConfig &) { not_here(); }
+bool WipeTower2::wait_for_temp_enabled(const PrintConfig &) { not_here(); }
+const char *flush_planner_queue_command(GCodeFlavor) { not_here(); }
+std::vector<ExPolygons> PrintObject::slice_single_volume_regions(const ModelVolume *) const { not_here(); }
+TriangleSelector::TriangleSelector(const TriangleMesh &mesh, float) : m_mesh(mesh) { not_here(); }
+void TriangleSelector::deserialize(const TriangleSplittingData &, bool, EnforcerBlockerType, EnforcerBlockerType,
+                                   EnforcerBlockerType) { not_here(); }
+indexed_triangle_set TriangleSelector::get_facets(EnforcerBlockerType) const { not_here(); }
+indexed_triangle_set TriangleSelector::get_facets_strict(EnforcerBlockerType, std::vector<int> *) const { not_here(); }
+bool TimelapsePosPicker::get_is_clear_to_x0(const PosPickCtx &) { not_here(); }
+ExclusionVolumeTravelAvoidance::Result ExclusionVolumeTravelAvoidance::route(const Polyline &, double, double, int) { not_here(); }
+bool ExclusionVolumeTravelAvoidance::empty() const { return true; }
 #include "utf8_length.inc"
 
-using namespace ClipperLib;
+// Parts of the bed that are left out. No printer here has any.
+static std::vector<std::vector<BedExcludeRegion>> translated_bed_exclusion_volumes_by_extruder(const Print &) { not_here(); }
+std::vector<size_t> bed_exclusion_physical_extruders(const Print &, const std::vector<unsigned int> &, size_t, int) { not_here(); }
+ExPolygons active_bed_exclusion_footprints(const std::vector<std::vector<BedExcludeRegion>> &, const std::vector<size_t> &,
+                                           double, double, const Point &, coord_t) { not_here(); }
 #include "make_skirt.inc"
 }
 
@@ -66,12 +87,12 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
 {
     size_t next   = WALL_NUMBERS + INFILL_NUMBERS;
     auto   number = [&] { return numbers.at(next ++); };
-    auto   one    = [&](auto &option) { option.value = number(); };
+    auto   one    = [&](auto &option) { set_option(option, number()); };
     auto   whole  = [&](auto &option) { option.value = int(number()); };
     auto   floats = [&](auto &option) { option.values.assign(1, number()); };
     auto   ints   = [&](auto &option) { option.values.assign(1, int(number())); };
     auto   bools  = [&](auto &option) { option.values.assign(1, (unsigned char)(number() != 0)); };
-    auto   length = [&](auto &option) { option = ConfigOptionFloatOrPercent(number(), false); };
+    auto   length = [&](auto &option) { set_option(option, FloatOrPercent(number(), false)); };
 
     print.gcode_flavor.value = number() != 0 ? gcfMarlinFirmware : gcfMarlinLegacy;
 
@@ -171,7 +192,7 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     print.machine_max_acceleration_travel.values.assign(2, 0.);
     print.enable_overhang_bridge_fan.values.assign(1, true);
     object.seam_position.value           = spRear;
-    region.enable_overhang_speed.value   = false;
+    set_option(region.enable_overhang_speed, false);
     region.wipe_on_loops.value           = false;
     apply_job_settings(print);
     apply_job_settings(object);
@@ -260,9 +281,9 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     new (&print.m_default_object_config) PrintObjectConfig(print.m_objects.front()->m_config);
     new (&print.m_default_region_config) PrintRegionConfig(region.m_config);
     new (&print.m_brimMap) decltype(print.m_brimMap)();
-    new (&print.m_supportBrimMap) decltype(print.m_supportBrimMap)();
-    new (&print.m_objectBrimAreas) decltype(print.m_objectBrimAreas)();
-    new (&print.m_supportBrimAreas) decltype(print.m_supportBrimAreas)();
+    new (&print.m_brimFilamentMap) decltype(print.m_brimFilamentMap)();
+    new (&print.m_brimMapByInstance) decltype(print.m_brimMapByInstance)();
+    new (&print.m_objectBrimAreasByInstance) decltype(print.m_objectBrimAreasByInstance)();
     print.m_print_regions.push_back(&region);
     // With no filament, the bed would be turned off.
     new (&print.m_slice_used_filaments) std::vector<unsigned int>{ 0 };
@@ -270,7 +291,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
 
     for (PrintObject *object : print.m_objects) for (Layer *layer : object->m_layers) {
         LayerRegion &only = *layer->get_region(0);
-        layer->make_fills(nullptr, nullptr, nullptr);
+        layer->make_fills(nullptr);
         simplify(only.perimeters, scaled<double>(print.m_config.resolution.value));
         simplify(only.fills, scaled<double>(print.m_config.resolution.value));
         for (const ExPolygon &island : layer->lslices)
@@ -294,9 +315,9 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
     gcode.m_config.apply(print.m_default_object_config);
     gcode.m_config.apply(print.m_default_region_config);
     gcode.set_extruders({ 0 });
-    gcode.m_pa_processor = std::make_unique<AdaptivePAProcessor>(gcode, std::vector<unsigned int>{ 0 });
+    gcode.m_pa_processor = std::make_unique<AdaptivePAProcessor>(gcode);
     gcode.m_cooling_buffer = std::make_unique<CoolingBuffer>(gcode);
-    gcode.m_cooling_buffer->set_current_extruder(0);
+    gcode.m_cooling_buffer->set_current_extruder(0, 0);
 
     // Printed as it is, with nothing worked out from it.
     fflush(stdout);

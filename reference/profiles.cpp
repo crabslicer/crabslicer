@@ -20,6 +20,7 @@ using namespace Slic3r;
 namespace Slic3r {
 // Only asked for when presets are saved.
 const std::string &data_dir() { static const std::string none; return none; }
+std::error_code write_file_atomically(const std::string &, std::initializer_list<std::string_view>, bool) { return {}; }
 }
 
 static const char *type_name(ConfigOptionType type)
@@ -191,10 +192,21 @@ static void settle(DynamicPrintConfig &config)
     config.normalize_fdm_2(1, 1);
     if (config.opt_enum<SeamScarfType>("seam_slope_type") != SeamScarfType::None)
         config.set("has_scarf_joint_seam", true);
-    config.update_values_to_printer_extruders(config, printer_options_with_variant_1, "printer_extruder_id", "printer_extruder_variant");
-    config.update_values_to_printer_extruders(config, printer_options_with_variant_2, "printer_extruder_id", "printer_extruder_variant", 2);
-    config.update_values_to_printer_extruders(config, print_options_with_variant, "print_extruder_id", "print_extruder_variant");
-    config.update_values_to_printer_extruders_for_multiple_filaments(config, filament_options_with_variant, "filament_self_index", "filament_extruder_variant");
+    int                                        nozzles = 1;
+    std::vector<std::vector<NozzleVolumeType>> types;
+    bool has_variants = config.support_different_extruders(nozzles);
+    int  volume_types = config.get_extruder_nozzle_volume_count(nozzles, types);
+    if (nozzles > 1 || has_variants) {
+        config.update_values_to_printer_extruders(config, nozzles, volume_types, types, printer_options_with_variant_2, "printer_extruder_id", "printer_extruder_variant", 2);
+        config.update_values_to_printer_extruders(config, nozzles, volume_types, types, printer_options_with_variant_1, "printer_extruder_id", "printer_extruder_variant");
+        config.update_values_to_printer_extruders(config, nozzles, volume_types, types, print_options_with_variant, "print_extruder_id", "print_extruder_variant");
+    }
+    std::set<std::string> filament_keys = filament_options_with_variant;
+    filament_keys.insert("filament_self_index");
+    if (nozzles > 1 || has_variants || config.has_multi_variant_filament()) {
+        DynamicPrintConfig original = config;
+        config.update_values_to_printer_extruders_for_multiple_filaments(original, nozzles, volume_types, filament_keys, "filament_self_index", "filament_extruder_variant");
+    }
 
     std::vector<int> extruders = config.option<ConfigOptionInts>("filament_map")->values;
     bool is_cut = config.option<ConfigOptionInt>("enable_long_retraction_when_cut")->value == LongRectrationLevel::EnableFilament;

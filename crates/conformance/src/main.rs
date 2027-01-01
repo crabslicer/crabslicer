@@ -4,6 +4,7 @@
 //!
 //!     crabslicer-conformance compare <reference program> <model>...
 //!     crabslicer-conformance print <model>...
+//!     crabslicer-conformance versions <old reference program> <new reference program> <model>...
 //!     crabslicer-conformance clip <reference program> <rounds>
 //!     crabslicer-conformance profiles <reference program> <folder of profiles>
 //!     crabslicer-conformance whole <reference program> <folder of profiles> <model>
@@ -18,6 +19,7 @@ mod gcode;
 mod infill;
 mod profiles;
 mod times;
+mod versions;
 mod walls;
 mod whole;
 
@@ -47,6 +49,9 @@ fn main() -> ExitCode {
     let outcome = match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["compare", reference, ref models @ ..] if !models.is_empty() => compare(Path::new(reference), models),
         ["print", ref models @ ..] if !models.is_empty() => print(models),
+        ["versions", old, new, ref models @ ..] if !models.is_empty() => {
+            versions::compare(Path::new(old), Path::new(new), models)
+        }
         ["profiles", reference, folder] => {
             profiles::compare_all(Path::new(reference), Path::new(folder))
         }
@@ -58,6 +63,7 @@ fn main() -> ExitCode {
         }
         ["clip", reference, rounds] => clip::compare(Path::new(reference), rounds),
         _ => Err("usage: crabslicer-conformance compare <reference program> <model>... | print <model>... | \
+                  versions <old reference program> <new reference program> <model>... | \
                   clip <reference program> <rounds> | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
                   times <reference program> <folder> <model> <rounds>"
             .into()),

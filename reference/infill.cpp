@@ -26,13 +26,15 @@ bool PrintObject::infill_only_where_needed = false;
 I18N::translate_fn_type I18N::translate_fn = nullptr;
 std::string log_memory_info(bool) { return {}; }
 bool check_layer_id_pattern(const std::string &, int) { return false; }
-void multiline_fill(Polylines &, const FillParams &params, float) { if (params.multiline > 1) not_here(); }
 std::vector<Vec3d> triangulate_expolygon_3d(const ExPolygon &, coordf_t, bool) { not_here(); }
+// The rest of it is for printers with a belt.
+Transform3d PrintObject::trafo_sliced() const { return this->trafo_centered(); }
 indexed_triangle_set ModelObject::raw_indexed_triangle_set() const { not_here(); }
 
 namespace FillAdaptive {
-std::pair<double, double> adaptive_fill_line_spacing(const PrintObject &) { return {0., 0.}; }
+std::vector<double> adaptive_fill_line_spacing(const PrintObject &) { return {}; }
 Eigen::Quaterniond transform_to_octree() { not_here(); }
+Eigen::Quaterniond transform_to_world() { not_here(); }
 OctreePtr build_octree(const indexed_triangle_set &, const std::vector<Vec3d> &, coordf_t, bool) { not_here(); }
 void OctreeDeleter::operator()(Octree *) {}
 }
@@ -215,7 +217,7 @@ void print_infill(const std::vector<ExPolygons> &layers, const std::vector<doubl
         if (!fills)
             continue;
 
-        layer->make_fills(nullptr, nullptr, nullptr);
+        layer->make_fills(nullptr);
         size_t count = 0;
         for (const ExtrusionEntity *fill : only.fills.entities) {
             const auto &collection = static_cast<const ExtrusionEntityCollection&>(*fill);

@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <boost/log/core.hpp>
+#include <clipper2/clipper.h>
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/ExPolygon.hpp"
 #include "surfaces.hpp"
@@ -67,14 +68,33 @@ static void print(const ExPolygons &regions)
     }
 }
 
-static void print(const ClipperLib::PolyNode &outline)
+static void print(const char *kind, const Clipper2Lib::Path64 &path)
 {
-    print("contour", outline.Contour);
-    for (const ClipperLib::PolyNode *hole : outline.Childs)
-        print("hole", hole->Contour);
-    for (const ClipperLib::PolyNode *hole : outline.Childs)
-        for (const ClipperLib::PolyNode *island : hole->Childs)
+    printf("%s", kind);
+    for (const Clipper2Lib::Point64 &point : path)
+        printf(" %lld,%lld", (long long) point.x, (long long) point.y);
+    printf("\n");
+}
+
+static void print(const Clipper2Lib::PolyPath64 &outline)
+{
+    print("contour", outline.Polygon());
+    for (const auto &hole : outline)
+        print("hole", hole->Polygon());
+    for (const auto &hole : outline)
+        for (const auto &island : *hole)
             print(*island);
+}
+
+static Clipper2Lib::Paths64 paths(const Polygons &polygons)
+{
+    Clipper2Lib::Paths64 result;
+    for (const Polygon &polygon : polygons) {
+        result.emplace_back();
+        for (const Point &point : polygon.points)
+            result.back().emplace_back(point.x(), point.y());
+    }
+    return result;
 }
 
 int main()
@@ -84,9 +104,9 @@ int main()
 
     for (size_t cases = count(); cases > 0; -- cases) {
         int   kind   = int(number());
-        auto  op     = ClipperLib::ClipType(int(number()));
-        auto  rule   = ClipperLib::PolyFillType(int(number()));
-        auto  corner = ClipperLib::JoinType(int(number()));
+        auto  op     = ClipType(int(number()));
+        auto  rule   = PolyFillType(int(number()));
+        auto  corner = JoinType(int(number()));
         double limit = number();
         float delta1 = float(number()), delta2 = float(number());
         Polygons subject = polygons(), clip = polygons();
@@ -94,18 +114,26 @@ int main()
         printf("layer\n");
 
         if (kind <= 3) {
-            ClipperLib::Clipper clipper;
-            clipper.StrictlySimple(kind == 1);
-            clipper.AddPaths(ClipperUtils::PolygonsProvider(subject), ClipperLib::ptSubject, kind != 3);
-            clipper.AddPaths(ClipperUtils::PolygonsProvider(clip), ClipperLib::ptClip, true);
-            ClipperLib::Paths    paths;
-            ClipperLib::PolyTree tree;
-            if (! (kind < 2 ? clipper.Execute(op, paths, rule, rule) : clipper.Execute(op, tree, rule, rule)))
+            // As ClipperUtils.cpp uses it, whose numbers for these are the same as Clipper2's, less one for the operation.
+            Clipper2Lib::Clipper64 clipper;
+            clipper.PreserveCollinear(kind == 1);
+            if (kind == 3)
+                clipper.AddOpenSubject(paths(subject));
+            else
+                clipper.AddSubject(paths(subject));
+            clipper.AddClip(paths(clip));
+            auto operation = Clipper2Lib::ClipType(int(op) + 1);
+            auto filled    = Clipper2Lib::FillRule(int(rule));
+            Clipper2Lib::Paths64    closed, open;
+            Clipper2Lib::PolyTree64 tree;
+            if (! (kind < 2 ? clipper.Execute(operation, filled, closed) : clipper.Execute(operation, filled, tree, open)))
                 printf("failed\n");
-            for (const ClipperLib::Path &path : paths)
+            for (const Clipper2Lib::Path64 &path : closed)
                 print("contour", path);
-            for (const ClipperLib::PolyNode *outline : tree.Childs)
+            for (const auto &outline : tree)
                 print(*outline);
+            for (const Clipper2Lib::Path64 &path : open)
+                print("line", path);
             continue;
         }
 

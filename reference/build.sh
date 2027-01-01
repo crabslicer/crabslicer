@@ -19,10 +19,10 @@ cat > build/libslic3r_version.h <<'H'
 #pragma once
 #define SLIC3R_APP_NAME "reference"
 #define SLIC3R_APP_KEY "reference"
-#define SLIC3R_VERSION "2.4.2"
-#define SoftFever_VERSION "2.4.2"
+#define SLIC3R_VERSION "2.5.5"
+#define SoftFever_VERSION "2.5.5"
 #define SLIC3R_BUILD_ID "reference"
-#define GIT_COMMIT_HASH "8500fcd"
+#define GIT_COMMIT_HASH "3c88cf7"
 #define BBL_INTERNAL_TESTING 0
 #define ORCA_CHECK_GCODE_PLACEHOLDERS 0
 H
@@ -32,7 +32,7 @@ H
 # does x86_to_integer() below, for numbers too large for an integer, and -fwrapv for sums that are.
 FLAGS=(-std=c++17 -O2 -w -DNDEBUG -ffp-contract=off -fwrapv -include x86_rounding.hpp -DBOOST_ALL_DYN_LINK -ffunction-sections -fdata-sections
     -Ibuild -I. -I"$SOURCE/src" -I"$SOURCE/src/libslic3r" -I"$SOURCE/src/libslic3r/Arachne" -I"$SOURCE/src/libslic3r/Geometry" -isystem "$SOURCE/deps_src")
-for dep in admesh clipper semver ankerl libigl nlohmann fast_float libnest2d qhull/src mcut miniz eigen; do
+for dep in admesh clipper2/Clipper2Lib/include semver ankerl libigl nlohmann fast_float libnest2d qhull/src mcut miniz eigen; do
     FLAGS+=(-isystem "$SOURCE/deps_src/$dep")
 done
 FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
@@ -42,11 +42,13 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 FLAGS+=(-include no_step.hpp -include sstream)
 
 FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp)
-for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils clipper Surface \
+for name in libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils ClipperZUtils Surface \
     SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
     BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
     PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder PlaceholderParser \
-    GCode/AdaptivePAProcessor GCode/AdaptivePAInterpolator GCode/PchipInterpolatorHelper GCode/GCodeProcessor GCode/ToolOrdering GCodeReader LocalesUtils \
+    GCode/AdaptivePAProcessor GCode/AdaptivePAInterpolator GCode/PchipInterpolatorHelper GCode/GCodeProcessor GCode/ToolOrdering GCodeReader GCode/SeamContour GCode/PreciseSeam LocalesUtils \
+    MultiNozzleUtils IMEXHelpers GCode/WipePathHelpers GCode/MachineKinematics GCode/OrderingStrategies Fill/FillCornerSmoothing \
+    BeltTransform GCode/MachineFrameTransform GCode/ElegooGCodeProcessorHelper InstanceLock PresetCacheFormat FilamentMixer Fill/AdaptiveInfillField GCode/ExclusionVolumePathCheck \
     Preset PresetBundle AppConfig Geometry/Voronoi Geometry/VoronoiUtils Arachne/SkeletalTrapezoidationGraph Arachne/WallToolPaths \
     Arachne/BeadingStrategy/{BeadingStrategy,BeadingStrategyFactory,DistributedBeadingStrategy,LimitedBeadingStrategy} \
     Arachne/BeadingStrategy/{OuterWallInset,Redistribute,Widening}BeadingStrategy Arachne/utils/{ExtrusionLine,PolylineStitcher,SquareGrid}; do
@@ -67,9 +69,7 @@ for name in TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/Re
     case "$name" in
     # Only the patterns that the port has. The class of a fill is known, and needs no looking up.
     Fill/Fill) sed "s/dynamic_cast<Fill/static_cast<Fill/g" "$file" ;;
-    # Several lines beside each other need Clipper2, and are not in the port.
-    Fill/FillBase) awk '/Fill Multiline -Clipper2 version/ { print "}"; exit } { print }' "$file" |
-        sed -E -e '/Clipper2Utils.hpp/d' -e "$PATTERNS" ;;
+    Fill/FillBase) sed -E -e "$PATTERNS" "$file" ;;
     # G-code is only written, and not read again to tell how long it takes.
     # A printer with a bed that moves or with two nozzles would take its picture of a layer twice: the second time in
     # the middle of the layer, which is meant for Bambu Lab's printers only.
@@ -84,19 +84,17 @@ r seam_curve.inc
         -e 's|#include "RegionExpansion|#include "Algorithm/RegionExpansion|' \
         -e 's|#include "Fill\([^/"]*\)"|#include "Fill/Fill\1"|' \
         -e 's|#include "SeamPlacer|#include "GCode/SeamPlacer|' \
+        -e 's|#include "SeamContour|#include "GCode/SeamContour|' -e 's|#include "PreciseSeam|#include "GCode/PreciseSeam|' \
         -e 's|#include "CoolingBuffer|#include "GCode/CoolingBuffer|' | copy "build/$name.cpp"
     FILES+=("build/$name.cpp")
 done
 grep -q 'curve_in_order(observations' build/GCode/SeamPlacer.cpp
-# libslic3r/clipper.cpp includes <clipper/clipper.cpp>, and finds this copy first.
-mkdir -p build/clipper
-sed -e "s/std::sort(/$SORT(/g" -e "s/return static_cast<IType>(v);/return IType(x86_to_integer(v));/" \
-    "$SOURCE/deps_src/clipper/clipper.cpp" > build/clipper.new
-grep -q x86_to_integer build/clipper.new
-cmp -s build/clipper.new build/clipper/clipper.cpp || cp build/clipper.new build/clipper/clipper.cpp
-copy build/clipper/clipper_z.cpp < "$SOURCE/deps_src/clipper/clipper_z.cpp"
-copy build/clipper/clipper.hpp < "$SOURCE/deps_src/clipper/clipper.hpp"
-FILES+=(build/clipper/clipper_z.cpp)
+# Clipper2, with the same change.
+mkdir -p build/clipper2
+for name in clipper.engine clipper.offset clipper.rectclip clipper.triangulation clipper2_z; do
+    sed "s/std::sort(/$SORT(/g" "$SOURCE/deps_src/clipper2/Clipper2Lib/src/$name.cpp" | copy "build/clipper2/$name.cpp"
+    FILES+=("build/clipper2/$name.cpp")
+done
 
 # Of two bridge directions that are as good, OrcaSlicer takes the one that its hash table happens to give first. This
 # takes the first in the outline, as the port does.
@@ -138,7 +136,7 @@ cmp -s build/detect_surfaces_type.new build/detect_surfaces_type.inc ||
     cp build/detect_surfaces_type.new build/detect_surfaces_type.inc
 
 # And a few of Print.cpp, for gcode_text.cpp.
-awk '/^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height)\(\)/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+awk '/^(void Print::_make_skirt|Flow Print::(skirt|brim)_flow|bool Print::has_(infinite_)?skirt|double Print::skirt_first_layer_height|bool Print::has_(belt_brim|tilted_belt)|Polygons Print::get_extruder_shared_printable_polygon)\(\)|^int Print::get_(config_index|nozzle_config_index|filament_config_indx)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
     "$SOURCE/src/libslic3r/Print.cpp" | copy build/make_skirt.inc
 grep -q 'm_skirt_brim_groups.push_back' build/make_skirt.inc
 
@@ -157,7 +155,7 @@ namespace Slic3r { void reference_gap(const ExPolygon \&gap); }/' \
     -e "s/std::sort(/$SORT(/g" \
     "$SOURCE/src/libslic3r/PerimeterGenerator.cpp" > build/PerimeterGenerator.new
 [ "$(grep -c 'reference_gap(' build/PerimeterGenerator.new)" = 2 ]
-[ "$(grep -c 'InOrder\(Set\|Map\)' build/PerimeterGenerator.new)" = 6 ]
+[ "$(grep -c 'InOrder\(Set\|Map\)' build/PerimeterGenerator.new)" = 5 ]
 cmp -s build/PerimeterGenerator.new build/PerimeterGenerator.cpp ||
     cp build/PerimeterGenerator.new build/PerimeterGenerator.cpp
 FILES+=(build/PerimeterGenerator.cpp)
@@ -165,7 +163,7 @@ FILES+=(build/PerimeterGenerator.cpp)
 # Reading a list of thumbnail sizes, without what draws thumbnails.
 {
     printf '#include "GCode/Thumbnails.hpp"\n#include "format.hpp"\n#include <boost/algorithm/string.hpp>\n'
-    printf 'namespace Slic3r::GCodeThumbnails {\nusing namespace std::literals;\n'
+    printf 'namespace Slic3r::GCodeThumbnails {\nusing namespace std::literals;\nstatic std::string _u8L(const char *text) { return text; }\n'
     sed -n '/^std::pair<.*make_and_check_thumbnail_list(const std::string/,$p' "$SOURCE/src/libslic3r/GCode/Thumbnails.cpp"
 } | copy build/GCode/Thumbnails.cpp
 grep -q 'InvalidExt' build/GCode/Thumbnails.cpp
@@ -177,7 +175,7 @@ JOBS=${JOBS:-3}
 
 # Everything is built again when the flags or what the files share change.
 echo "${FLAGS[@]}" | copy build/flags
-SHARED=(build/flags x86_rounding.hpp no_step.hpp cgal.hpp in_order.hpp build/boost/polygon/voronoi_builder.hpp build/clipper/clipper.cpp build/BridgeDetector.hpp)
+SHARED=(build/flags x86_rounding.hpp no_step.hpp cgal.hpp in_order.hpp build/boost/polygon/voronoi_builder.hpp build/BridgeDetector.hpp)
 OBJECTS=() PIDS=()
 for file in "${FILES[@]}"; do
     object="build/$(basename "$file" .cpp).o"
