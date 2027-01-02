@@ -53,6 +53,7 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [42](#42-supports-do-not-keep-away-from-every-bridge) | Supports do not keep away from every bridge | Read | Kept |
 | [43](#43-branches-at-painted-walls-start-into-mirrored-models) | Branches at painted walls start into mirrored models | Read | Fixed here |
 | [44](#44-copies-are-as-high-as-the-first-one) | Copies are as high as the first one | Read | Fixed here |
+| [45](#45-a-raft-of-one-layer-costs-the-models-first-layer) | A raft of one layer costs the model's first layer | Seen | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -483,6 +484,22 @@ is, and so how many layers it gets, comes from `max_z()` of the whole object, wh
   are higher than the first one lose their top.
 - **Fix:** work out the height with the transform of the copies that are sliced, as `trafo_centered()` has it.
 - **Here:** each copy has its own height (`heights_are_those_of_the_file`).
+
+### 45. A raft of one layer costs the model's first layer
+
+`Support/TreeSupport.cpp`, `create_tree_support_layers()`, and `GCode.cpp`, both `collect_layers_to_print()`
+
+The second layer that such a raft gets ([22](#22-a-raft-of-one-layer-gets-a-second-one)) ends above the model's first
+layer, but comes before the trees' own layers in `support_layers()`. Pairing them with the model's layers expects them from
+the lowest up, and so makes two entries for the height of the model's first layer: one with that layer, and one with the
+supports beside it. When all objects are put together, each has only one entry for a height, and the second overwrites the
+first. The `assert()` that would notice is not in a release.
+
+The first layer of the model is then not printed at all, and its second one starts in the air. In a print with layers of
+0.24 mm and a raft of 0.2 mm, the model's lines start at 0.68 mm instead of 0.44 mm.
+
+- **When:** slim, strong or hybrid trees that reach down to the raft, with `raft_layers = 1`.
+- **Fix:** that of 22. Sorting `support_layers()` by `print_z` helps too.
 
 ## Harmless
 
