@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for _ in 0..PICTURES {
             camera.orbit(Vec2::new(15.0, 0.0));
             let start = Instant::now();
-            let models = vec![Standing { shape: 0, at: Vec2::ZERO, color: [0.6; 3] }];
+            let models = vec![Standing { shape: 0, at: Vec2::ZERO, color: [0.6; 3], opacity: 1.0 }];
 
             view.draw(
                 &device,

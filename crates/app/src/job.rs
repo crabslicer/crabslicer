@@ -112,6 +112,9 @@ pub struct Object {
     /// Where it should have supports, and where not.
     pub paint: Arc<Paint>,
 
+    /// Shapes that say the same, where they are around the model.
+    pub zones: Vec<(Wish, Arc<TriangleMesh>)>,
+
     /// The middle of each copy, in millimetres from the middle of the bed.
     pub places: Vec<[f32; 2]>,
 }
@@ -119,7 +122,7 @@ pub struct Object {
 impl Object {
     /// In the middle of the bed.
     pub fn alone(model: Model) -> Self {
-        Self { model, paint: Arc::default(), places: vec![[0.0; 2]] }
+        Self { model, paint: Arc::default(), zones: Vec::new(), places: vec![[0.0; 2]] }
     }
 }
 
@@ -171,7 +174,7 @@ struct Made {
 
 impl Made {
     fn new(object: &Object, plan: &Plan, share: Share) -> Result<Self, String> {
-        let Object { model, paint, places } = object;
+        let Object { model, places, .. } = object;
         let height = f64::from(model.size[2]);
 
         if height / plan.infill.layer_height > MAX_LAYERS {
@@ -209,7 +212,7 @@ impl Made {
                 let (layers, surfaces, walls) = (&layers[..], &surfaces[..], &walls[..]);
                 let bed = &plan.bed_around(&copies)[..];
                 let size = [model.size[0], model.size[1]].map(scaled);
-                let requests = &painted_requests(model, paint, &heights, plan.infill.scale, &step(filled, 0.86, 1))?;
+                let requests = &requests_of(object, &heights, plan.infill.scale, &step(filled, 0.86, 1))?;
 
                 let model = Supported {
                     heights: &heights,
@@ -297,21 +300,24 @@ impl Made {
     }
 }
 
-/// What is painted on a model, for each layer.
-fn painted_requests(
-    model: &Model,
-    paint: &Paint,
+/// Where a model should have supports and where not, for each layer.
+fn requests_of(
+    object: &Object,
     heights: &LayerHeights,
     scale: Scale,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Requests, String> {
-    if paint.is_empty() {
+    let Object { model, paint, zones, .. } = object;
+
+    if paint.is_empty() && zones.is_empty() {
         return Ok(Requests::default());
     }
 
     let [wanted, blocked] = [Color::WANTED, Color::BLOCKED].map(|color| paint.painted(&model.mesh, color));
     let (wanted, blocked) = (wanted.map_err(words)?, blocked.map_err(words)?);
-    let all = [Request::Faces(Wish::Wanted, &wanted), Request::Faces(Wish::Blocked, &blocked)];
+    let faces = [Request::Faces(Wish::Wanted, &wanted), Request::Faces(Wish::Blocked, &blocked)];
+    let shapes = zones.iter().map(|(wish, mesh)| Request::Shape(*wish, mesh));
+    let all: Vec<Request> = shapes.chain(faces).collect();
     let params = SliceParams { scale, ..SliceParams::default() };
 
     Requests::new(&all, &heights.middles(), &params, is_cancelled).map_err(words)
@@ -559,6 +565,29 @@ mod tests {
             assert!(!print(Some(Color::BLOCKED), auto).contains(";TYPE:Support"));
             assert!(!print(None, manual).contains(";TYPE:Support"));
             assert!(print(Some(Color::WANTED), manual).contains(";TYPE:Support"));
+        }
+    }
+
+    #[test]
+    fn supports_are_where_shapes_ask_for_them() {
+        let model = Model::read("Overhang.obj", include_bytes!("../../../tests/data/overhang.obj")).unwrap();
+        let cube = Model::read("Cube.obj", include_bytes!("../../../tests/data/20mm_cube.obj")).unwrap();
+
+        // Around all of the model.
+        let around: Arc<TriangleMesh> = cube.scaled(100.0).mesh;
+
+        let print = |wish: Option<Wish>, kind: &str| {
+            let changes = Changes::from([("enable_support", "1".to_owned()), ("support_type", kind.to_owned())]);
+            let zones = wish.map(|wish| (wish, around.clone())).into_iter().collect();
+            let object = Object { zones, ..Object::alone(model.clone()) };
+
+            slice(&[object], &change(&generic(), &changes).unwrap(), TIME, &|_| false).unwrap().gcode
+        };
+
+        for (auto, manual) in [("normal(auto)", "normal(manual)"), ("tree(auto)", "tree(manual)")] {
+            assert!(!print(Some(Wish::Blocked), auto).contains(";TYPE:Support"));
+            assert!(!print(None, manual).contains(";TYPE:Support"));
+            assert!(print(Some(Wish::Wanted), manual).contains(";TYPE:Support"));
         }
     }
 

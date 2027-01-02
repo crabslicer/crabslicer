@@ -100,6 +100,9 @@ pub struct Standing {
     /// How far it is moved from where its corners are.
     pub at: Vec2,
     pub color: Color,
+
+    /// From 0 to 1. What is less than 1 is drawn last, and hides nothing.
+    pub opacity: f32,
 }
 
 /// All that a picture depends on, besides the shapes and the lines.
@@ -422,20 +425,27 @@ impl View {
         };
 
         if let Some(pipeline) = model.filter(|_| !picture.models.is_empty()) {
-            let places: Vec<[f32; 5]> = picture
+            let places: Vec<[f32; 6]> = picture
                 .models
                 .iter()
-                .map(|Standing { at, color: [red, green, blue], .. }| [at.x, at.y, *red, *green, *blue])
+                .map(|Standing { at, color: [red, green, blue], opacity, .. }| {
+                    [at.x, at.y, *red, *green, *blue, *opacity]
+                })
                 .collect();
 
-            pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(1, buffer(device, "places", &places, wgpu::BufferUsages::VERTEX).slice(..));
 
-            for (index, model) in (0..).zip(&picture.models) {
-                if let Some((corners, triangles)) = self.shapes.get(&model.shape) {
-                    pass.set_vertex_buffer(0, corners.slice(..));
-                    pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..(triangles.size() / 4) as u32, 0, index..index + 1);
+            for (pipeline, is_opaque) in [(pipeline, true), (&self.pipelines.shadow, false)] {
+                pass.set_pipeline(pipeline);
+
+                for (index, model) in (0..).zip(&picture.models) {
+                    if (model.opacity >= 1.0) == is_opaque
+                        && let Some((corners, triangles)) = self.shapes.get(&model.shape)
+                    {
+                        pass.set_vertex_buffer(0, corners.slice(..));
+                        pass.set_index_buffer(triangles.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..(triangles.size() / 4) as u32, 0, index..index + 1);
+                    }
                 }
             }
         }
@@ -577,9 +587,9 @@ impl Pipelines {
                 attributes: &wgpu::vertex_attr_array![0 => Float32x3],
             },
             wgpu::VertexBufferLayout {
-                array_stride: size_of::<[f32; 5]>() as u64,
+                array_stride: size_of::<[f32; 6]>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x3],
+                attributes: &wgpu::vertex_attr_array![1 => Float32x2, 2 => Float32x3, 3 => Float32],
             },
         ];
 

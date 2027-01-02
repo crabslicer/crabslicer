@@ -115,6 +115,7 @@ mod web {
     use bytemuck::Zeroable;
     use crabslicer_mesh::{Paint, TriangleMesh};
     use crabslicer_profiles::Settings;
+    use crabslicer_supports::Wish;
     use crabslicer_view::Lines;
     use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
     use wasm_bindgen::prelude::*;
@@ -196,11 +197,19 @@ mod web {
         }
     }
 
-    /// The vertices, the triangles, the size, the name, the places, and what is painted: the number of each triangle and
-    /// its text.
+    /// The vertices, the triangles, the size, the name, the places, what is painted: the number of each triangle and its
+    /// text, and the shapes around it: whether supports are wanted there, the vertices, and the triangles.
     fn to_parts(object: &Object) -> Array {
-        let Object { model, paint, places } = object;
+        let Object { model, paint, zones, places } = object;
         let paint: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
+
+        let zones = zones.iter().map(|(wish, mesh)| {
+            Array::of(&[
+                JsValue::from(*wish == Wish::Wanted),
+                Float32Array::from(mesh.vertices.as_flattened()).into(),
+                Uint32Array::from(mesh.triangles.as_flattened()).into(),
+            ])
+        });
 
         Array::of(&[
             Float32Array::from(model.mesh.vertices.as_flattened()).into(),
@@ -209,13 +218,21 @@ mod web {
             model.name.as_str().into(),
             Float32Array::from(places.as_flattened()).into(),
             paint.join("\n").into(),
+            zones.collect::<Array>().into(),
         ])
+    }
+
+    /// From its vertices, which are at `index`, and its triangles after them.
+    fn mesh_from(parts: &Array, index: u32) -> TriangleMesh {
+        let vertices = parts.get(index).unchecked_into::<Float32Array>().to_vec();
+        let triangles = parts.get(index + 1).unchecked_into::<Uint32Array>().to_vec();
+
+        TriangleMesh::new(vertices.as_chunks().0.to_vec(), triangles.as_chunks().0.to_vec())
     }
 
     fn from_parts(parts: &Array) -> Object {
         let floats = |index| parts.get(index).unchecked_into::<Float32Array>().to_vec();
-        let triangles = parts.get(1).unchecked_into::<Uint32Array>().to_vec();
-        let mesh = TriangleMesh::new(floats(0).as_chunks().0.to_vec(), triangles.as_chunks().0.to_vec());
+        let mesh = mesh_from(parts, 0);
         let size = floats(2);
         let name = parts.get(3).as_string().unwrap_or_default();
         let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]] };
@@ -231,7 +248,16 @@ mod web {
             }
         }
 
-        Object { model, paint: paint.into(), places: floats(4).as_chunks().0.to_vec() }
+        let zones = parts.get(6).unchecked_into::<Array>();
+
+        let zones = zones.iter().map(|zone| {
+            let zone: &Array = zone.unchecked_ref();
+            let wish = if zone.get(0).is_truthy() { Wish::Wanted } else { Wish::Blocked };
+
+            (wish, mesh_from(zone, 1).into())
+        });
+
+        Object { model, paint: paint.into(), zones: zones.collect(), places: floats(4).as_chunks().0.to_vec() }
     }
 
     /// Runs in the worker. Sends how many percent are done. Gives what went wrong in words, or what `read` takes.

@@ -6,10 +6,12 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use crabslicer_mesh::{Brush, Color, Paint, TriangleMesh, face_neighbors};
+use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Vec2, Vec3};
 
 use crate::job::{Model, Object};
 use crate::place::{self, Placement};
+use crate::zone::{Form, Frame, Kept, Zone};
 
 /// Between models, and around them on the bed, in millimetres.
 const GAP: f32 = 5.0;
@@ -18,6 +20,9 @@ const GAP: f32 = 5.0;
 const PRECISION: f32 = 0.01;
 
 const MOST_STEPS: usize = 100;
+
+/// How wide, deep and high a new shape is, in millimetres.
+const NEW_ZONE: f32 = 10.0;
 
 /// What can be painted: where supports should be, and where not.
 const PAINTS: [Color; 2] = [Color::WANTED, Color::BLOCKED];
@@ -53,12 +58,25 @@ pub struct Item {
 
     /// The triangles beside each, which are the same for all copies and sizes.
     neighbors: Arc<OnceLock<Vec<[Option<usize>; 3]>>>,
+
+    /// Shapes around it that say where it should have supports, and where not.
+    zones: Arc<Vec<Kept>>,
+
+    /// What each of `zones` is drawn and sliced from, as `model` is.
+    solids: Vec<Solid>,
+}
+
+#[derive(Clone)]
+pub struct Solid {
+    /// The same only if `mesh` is.
+    pub shape: u64,
+    pub mesh: Arc<TriangleMesh>,
 }
 
 impl PartialEq for Item {
     /// The rest follows from these.
     fn eq(&self, other: &Self) -> bool {
-        (self.id, self.placement, self.strokes) == (other.id, other.placement, other.strokes)
+        (self.id, self.placement, self.strokes, &self.zones) == (other.id, other.placement, other.strokes, &other.zones)
     }
 }
 
@@ -67,8 +85,19 @@ impl Item {
         self.placement.at.into()
     }
 
-    pub fn is_painted(&self) -> bool {
-        self.strokes != 0
+    /// Whether anything says where it should have supports, or where not.
+    pub fn is_marked(&self) -> bool {
+        self.strokes != 0 || !self.zones.is_empty()
+    }
+
+    /// The shapes around it: the number of each, what it says, and what it is drawn from.
+    pub fn zones(&self) -> impl Iterator<Item = (u64, Wish, &Solid)> {
+        self.zones.iter().zip(&self.solids).map(|(zone, solid)| (zone.id, zone.wish(), solid))
+    }
+
+    /// From the model in its file to where it is on the bed.
+    fn frame(&self) -> Frame {
+        Frame::new(&self.placement, &self.original.mesh, &self.model.mesh)
     }
 
     /// The shapes of what is painted, each with the color of [`PAINTS`].
@@ -173,13 +202,16 @@ pub struct Hit {
     pub place: Vec3,
 }
 
-/// The file of a model, what is painted on it, and where it stands.
-pub type Placed = (u64, u64, Placement);
+/// The file of a model, what is painted on it, where it stands, and the shapes around it.
+pub type Placed = (u64, u64, Placement, Arc<Vec<Kept>>);
 
 #[derive(Default)]
 pub struct Plate {
     items: Vec<Item>,
     selected: BTreeSet<u64>,
+
+    /// The model of the shape that is selected, and the shape.
+    zone: Option<[u64; 2]>,
 
     /// Given to items, files and shapes.
     last_number: u64,
@@ -264,6 +296,8 @@ impl Plate {
             strokes: 0,
             marks: [None; 2],
             neighbors: Arc::default(),
+            zones: Arc::default(),
+            solids: Vec::new(),
         };
 
         self.insert(vec![item], bed);
@@ -345,6 +379,7 @@ impl Plate {
             item.shape = shape;
             self.last_number = shape;
             self.renew_marks(id);
+            self.renew_zones(id);
         }
     }
 
@@ -363,15 +398,107 @@ impl Plate {
         }
     }
 
-    /// Takes all paint off the models that are selected.
-    pub fn clear_paint(&mut self) {
+    /// Takes all paint off the models that are selected, and the shapes around them away.
+    pub fn clear_marks(&mut self) {
         let selected = &self.selected;
 
         for item in self.items.iter_mut().filter(|item| selected.contains(&item.id)) {
             item.paint = Arc::default();
             item.strokes = 0;
             item.marks = [None; 2];
+            item.zones = Arc::default();
+            item.solids.clear();
         }
+    }
+
+    /// Puts a new shape around a place on a model, and selects both.
+    pub fn add_zone(&mut self, hit: &Hit, form: Form, wish: Wish) {
+        let id = self.next_number();
+        let Some(item) = self.items.iter_mut().find(|item| item.id == hit.id) else { return };
+        let zone = Zone { form, wish, middle: hit.place, size: [NEW_ZONE; 3], turn: 0.0 };
+        let kept = Kept::new(id, zone, &item.frame());
+
+        Arc::make_mut(&mut item.zones).push(kept);
+        self.renew_zones(hit.id);
+        self.select_zone(Some([hit.id, id]));
+    }
+
+    /// The model and the shape are given by their numbers.
+    pub fn select_zone(&mut self, zone: Option<[u64; 2]>) {
+        self.zone = zone;
+
+        if let Some([item, _]) = zone {
+            self.select(Some(item), false);
+        }
+    }
+
+    /// The shape that is selected, and its model, by their numbers.
+    pub fn selected_zone(&self) -> Option<[u64; 2]> {
+        let [id, zone] = self.zone?;
+
+        // It may be gone since, or another model selected.
+        let item = self.only_selected().filter(|item| item.id == id)?;
+
+        item.zones.iter().any(|kept| kept.id == zone).then_some([id, zone])
+    }
+
+    /// The shape that is selected, as it is on the bed.
+    pub fn zone(&self) -> Option<Zone> {
+        let [_, zone] = self.selected_zone()?;
+        let item = self.only_selected()?;
+        let kept = item.zones.iter().find(|kept| kept.id == zone)?;
+
+        Some(kept.on_bed(&item.frame()))
+    }
+
+    /// Changes the shape that is selected.
+    pub fn set_zone(&mut self, zone: Zone) {
+        let Some([id, number]) = self.selected_zone() else { return };
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else { return };
+        let frame = item.frame();
+
+        if let Some(kept) = Arc::make_mut(&mut item.zones).iter_mut().find(|kept| kept.id == number) {
+            kept.set(zone, &frame);
+        }
+
+        self.renew_zones(id);
+    }
+
+    pub fn delete_zone(&mut self, [id, number]: [u64; 2]) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            Arc::make_mut(&mut item.zones).retain(|kept| kept.id != number);
+            self.renew_zones(id);
+        }
+    }
+
+    /// The shape that a ray meets first, and where, if no model is before it.
+    pub fn pick_zone(&self, origin: Vec3, direction: Vec3) -> Option<([u64; 2], Vec3)> {
+        let hits = self.items.iter().flat_map(|item| {
+            let at = item.at().extend(0.0);
+
+            item.zones().filter_map(move |(zone, _, solid)| {
+                let (_, place) = place::pick(&solid.mesh, origin - at, direction)?;
+
+                Some(([item.id, zone], place + at))
+            })
+        });
+
+        let nearest = hits.min_by(|(_, one), (_, other)| one.distance(origin).total_cmp(&other.distance(origin)))?;
+        let model = self.pick(origin, direction).map_or(f32::INFINITY, |hit| hit.place.distance(origin));
+
+        (nearest.1.distance(origin) <= model).then_some(nearest)
+    }
+
+    /// The shapes around a model are not where they were.
+    fn renew_zones(&mut self, id: u64) {
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else { return };
+        // From the middle of the bed, as the model itself.
+        let placement = Placement { at: [0.0; 2], ..item.placement };
+        let frame = Frame::new(&placement, &item.original.mesh, &item.model.mesh);
+
+        let solids = item.zones.iter().zip(self.last_number + 1..);
+        item.solids = solids.map(|(kept, shape)| Solid { shape, mesh: kept.mesh(&frame).into() }).collect();
+        self.last_number += item.solids.len() as u64;
     }
 
     /// The shapes of what is painted are not what they were.
@@ -477,10 +604,10 @@ impl Plate {
 
     /// The same for the same models in the same places.
     pub fn contents(&self) -> Vec<Placed> {
-        self.items.iter().map(|item| (item.file, item.strokes, item.placement)).collect()
+        self.items.iter().map(|item| (item.file, item.strokes, item.placement, item.zones.clone())).collect()
     }
 
-    /// What is to be printed. Copies with the same size, rotation and paint are one object.
+    /// What is to be printed. Copies with the same size, rotation, paint and shapes are one object.
     pub fn objects(&self) -> Vec<Object> {
         let mut objects: Vec<(&Item, Object)> = Vec::new();
 
@@ -488,14 +615,18 @@ impl Plate {
             let at = item.placement.at;
 
             let is_same = |other: &Item| {
-                (other.file, other.strokes) == (item.file, item.strokes)
+                (other.file, other.strokes, &other.zones) == (item.file, item.strokes, &item.zones)
                     && Placement { at, ..other.placement } == item.placement
             };
 
             match objects.iter_mut().find(|(other, _)| is_same(other)) {
                 Some((_, object)) => object.places.push(at),
-                None => objects
-                    .push((item, Object { model: item.model.clone(), paint: item.paint.clone(), places: vec![at] })),
+                None => {
+                    let zones = item.zones().map(|(_, wish, solid)| (wish, solid.mesh.clone())).collect();
+                    let (model, paint) = (item.model.clone(), item.paint.clone());
+
+                    objects.push((item, Object { model, paint, zones, places: vec![at] }));
+                }
             }
         }
 
@@ -854,7 +985,7 @@ mod tests {
         let item = &plate.items()[0];
         let marks: Vec<(u64, Color)> = item.marks().collect();
 
-        assert!(painted != plain && item.is_painted());
+        assert!(painted != plain && item.is_marked());
         assert!(matches!(marks[..], [(_, Color::WANTED)]));
 
         // Just above the top, and no wider than the brush and a bit.
@@ -895,8 +1026,76 @@ mod tests {
 
         // Without any paint it is the model that it was.
         plate.select_all();
-        plate.clear_paint();
+        plate.clear_marks();
 
-        assert!(plate.items().iter().all(|item| !item.is_painted() && item.marks().next().is_none()));
+        assert!(plate.items().iter().all(|item| !item.is_marked() && item.marks().next().is_none()));
+    }
+
+    #[test]
+    fn shapes_go_with_a_model_and_can_be_undone() {
+        let mut plate = Plate::default();
+        let id = plate.add(cube(), BED);
+        plate.settle();
+
+        let plain = plate.contents();
+        let hit = plate.pick(Vec3::new(5.0, 0.0, 100.0), Vec3::NEG_Z).unwrap();
+        plate.add_zone(&hit, Form::Box, Wish::Blocked);
+        plate.settle();
+
+        let zone = plate.zone().unwrap();
+
+        assert!(zone.middle.abs_diff_eq(Vec3::new(5.0, 0.0, 20.0), 1e-3) && zone.size == [NEW_ZONE; 3]);
+        assert!(plate.items()[0].is_marked() && plate.contents() != plain);
+
+        // The upper half is above the model, and the rest inside it.
+        let from = |x: f32, z: f32| plate.pick_zone(Vec3::new(x, 0.0, z), Vec3::NEG_X);
+
+        assert!(from(100.0, 22.0).is_some_and(|(_, place)| (place.x - 10.0).abs() < 1e-3));
+        assert!(from(100.0, 10.0).is_none() && from(100.0, 26.0).is_none());
+
+        // It goes with the model: to another place, and as large as it gets.
+        plate.place(id, Placement { scale: 200.0, at: [30.0, 0.0], ..Placement::default() });
+
+        let zone = plate.zone().unwrap();
+
+        assert!(zone.middle.abs_diff_eq(Vec3::new(40.0, 0.0, 40.0), 1e-3) && zone.size == [2.0 * NEW_ZONE; 3]);
+
+        // A copy has it too, and both are one object until one of the shapes is changed.
+        plate.copy_selected(1, BED);
+
+        assert!(plate.zone().is_none());
+        assert_eq!(plate.objects().iter().map(|object| object.zones.len()).collect::<Vec<_>>(), [1]);
+
+        let first = [id, plate.items()[0].zones().next().unwrap().0];
+        plate.select_zone(Some(first));
+        plate.set_zone(Zone { size: [5.0; 3], ..zone });
+
+        assert_eq!(plate.objects().len(), 2);
+
+        plate.settle();
+        plate.undo();
+
+        assert!(plate.contents() != plain);
+
+        plate.undo();
+
+        assert!(plate.contents() == plain && plate.zone().is_none());
+
+        // What is taken away comes back.
+        plate.redo();
+        let zone = [id, plate.items()[0].zones().next().unwrap().0];
+        plate.delete_zone(zone);
+        plate.settle();
+
+        assert_eq!(plate.contents(), plain);
+
+        plate.undo();
+        plate.select_zone(Some(zone));
+
+        assert!(plate.zone().is_some());
+
+        plate.clear_marks();
+
+        assert!(plate.zone().is_none() && !plate.items()[0].is_marked());
     }
 }

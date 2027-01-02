@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crabslicer_mesh::Color;
 use crabslicer_profiles::{Brand, Settings};
+use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
 use eframe::egui::{
@@ -22,7 +23,7 @@ use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
 use crate::licences::Licences;
 use crate::place::{self, Placement};
-use crate::plate::{Hit, Placed, Plate};
+use crate::plate::{Hit, Item, Placed, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::printers_tab::Printers;
@@ -35,6 +36,7 @@ use crate::task::Task;
 use crate::theme::{self, Icon, Look};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::update::Updates;
+use crate::zone::{Form, Zone};
 
 /// Between panels, and around them.
 const GAP: f32 = 8.0;
@@ -266,6 +268,12 @@ struct Brush {
     color: Color,
     radius: f32,
 
+    /// What it puts around a model, if it does not paint.
+    form: Option<Form>,
+
+    /// The shape that follows the pointer.
+    carried: Option<Carried>,
+
     /// Where the pointer was last, while it paints.
     last: Option<Pos2>,
 
@@ -286,6 +294,18 @@ struct Grabbed {
 
     /// Where each stood then.
     stood: Vec<(u64, Flat)>,
+}
+
+/// The selected shape follows the pointer, in a plane.
+struct Carried {
+    /// Where it was taken.
+    from: Place,
+
+    /// The middle of the shape then.
+    stood: Place,
+
+    /// Of the plane.
+    normal: Place,
 }
 
 /// The list of profiles that is open.
@@ -542,7 +562,7 @@ impl App {
             tool: None,
             grabbed: None,
             turning: None,
-            brush: Brush { color: Color::WANTED, radius: 2.0, last: None, spot: None },
+            brush: Brush { color: Color::WANTED, radius: 2.0, form: None, carried: None, last: None, spot: None },
             tab: Tab::Strength,
             search: String::new(),
             list: None,
@@ -592,7 +612,7 @@ impl App {
 
         // Only if nothing was done with it.
         if let (Some(starter), [item], false) = (self.starter, self.plate.items(), is_sample)
-            && (item.id, item.placement, item.is_painted()) == (starter, Placement::default(), false)
+            && (item.id, item.placement, item.is_marked()) == (starter, Placement::default(), false)
         {
             self.plate.delete(starter);
         }
@@ -705,7 +725,10 @@ impl App {
                     (Key::Z, true, true) | (Key::Y, true, false) => self.redo(),
                     (Key::D, true, false) => self.copy_selected(1),
                     (Key::A, true, false) => self.plate.select_all(),
-                    (Key::Delete | Key::Backspace, false, false) => self.delete_selected(),
+                    (Key::Delete | Key::Backspace, false, false) => match self.shown_zone() {
+                        Some(zone) => self.plate.delete_zone(zone),
+                        None => self.delete_selected(),
+                    },
                     _ => {}
                 }
 
@@ -1047,18 +1070,29 @@ impl App {
             let is_dim = is_any_selected && !self.plate.is_selected(item.id);
             let color = if is_dim { color.lerp_to_gamma(look.bed, 0.45) } else { color };
 
-            Standing { shape: item.shape, at: item.at(), color: theme::screen(color) }
+            Standing { shape: item.shape, at: item.at(), color: theme::screen(color), opacity: 1.0 }
         });
 
         let marks = self.plate.items().iter().filter(|_| is_preparing).flat_map(|item| {
             item.marks().map(|(shape, color)| {
                 let color = theme::PAINTS[usize::from(color == Color::BLOCKED)];
 
-                Standing { shape, at: item.at(), color: theme::screen(color) }
+                Standing { shape, at: item.at(), color: theme::screen(color), opacity: 1.0 }
             })
         });
 
-        models.chain(marks).collect()
+        let chosen = self.shown_zone();
+
+        let zones = self.plate.items().iter().filter(|_| is_preparing).flat_map(|item| {
+            item.zones().map(move |(zone, wish, solid)| {
+                let color = theme::PAINTS[usize::from(wish == Wish::Blocked)];
+                let opacity = if chosen == Some([item.id, zone]) { 0.65 } else { 0.35 };
+
+                Standing { shape: solid.shape, at: item.at(), color: theme::screen(color), opacity }
+            })
+        });
+
+        models.chain(marks).chain(zones).collect()
     }
 
     /// The 3D view, behind everything. The models are in the middle of `free`, where no panel is.
@@ -1081,7 +1115,9 @@ impl App {
         self.use_rings(ui, &response, rect, &picture);
         let face = self.use_tool(ui, &response, rect, &picture);
 
-        if self.grabbed.is_some() || self.turning.is_some() || self.brush.last.is_some() {
+        let is_used = self.brush.last.is_some() || self.brush.carried.is_some();
+
+        if self.grabbed.is_some() || self.turning.is_some() || is_used {
             // The models move or are painted, and not the camera.
             zoom_camera(ui, &response, &mut self.camera);
         } else {
@@ -1112,8 +1148,19 @@ impl App {
             }
         }
 
+        for (_, _, solid) in self.plate.items().iter().flat_map(Item::zones) {
+            if !self.view.has_shape(solid.shape) {
+                let mesh = &solid.mesh;
+                self.view.set_shape(&self.graphics.device, solid.shape, &mesh.vertices, &mesh.triangles);
+            }
+        }
+
         self.view.keep_shapes(|shape| {
-            self.plate.items().iter().any(|item| item.shape == shape || item.marks().any(|(mark, _)| mark == shape))
+            self.plate.items().iter().any(|item| {
+                item.shape == shape
+                    || item.marks().any(|(mark, _)| mark == shape)
+                    || item.zones().any(|(_, _, solid)| solid.shape == shape)
+            })
         });
 
         let before = self.view.texture().map(|texture| texture.size());
@@ -1301,6 +1348,115 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// The selected shape, while shapes are what the tool is for.
+    fn shown_zone(&self) -> Option<[u64; 2]> {
+        let is_for_shapes = self.mode == Mode::Prepare && self.tool == Some(Tool::Paint) && self.brush.form.is_some();
+
+        self.plate.selected_zone().filter(|_| is_for_shapes)
+    }
+
+    /// Puts shapes around models, selects them, moves them, or takes them away.
+    fn use_shapes(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture, form: Form) {
+        /// How far the camera looks down, in radians, for shapes to move over the bed and not up and down.
+        const STEEP: f32 = 0.35;
+
+        let ray = |pointer| picture.ray(from_middle(rect, pointer) / half_of(rect));
+
+        let wish = match self.brush.color {
+            Color::WANTED => Some(Wish::Wanted),
+            Color::BLOCKED => Some(Wish::Blocked),
+            // It erases.
+            _ => None,
+        };
+
+        if response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let (eye, direction) = ray(pointer);
+
+            match (self.plate.pick_zone(eye, direction), wish) {
+                (Some((zone, _)), Some(_)) => self.select_zone(zone),
+                (Some((zone, _)), None) => self.plate.delete_zone(zone),
+                (None, _) => {
+                    let hit = self.plate.pick(eye, direction);
+                    self.plate.select_zone(None);
+                    self.plate.select(hit.as_ref().map(|hit| hit.id), false);
+
+                    if let (Some(hit), Some(wish)) = (hit, wish) {
+                        self.plate.add_zone(&hit, form, wish);
+                    }
+                }
+            }
+        }
+
+        let moves_camera = wish.is_none() || ui.input(|input| input.modifiers.shift);
+
+        if response.drag_started_by(PointerButton::Primary) && !moves_camera {
+            let pressed = ui.input(|input| input.pointer.press_origin());
+
+            let found = pressed.and_then(|pointer| {
+                let (eye, direction) = ray(pointer);
+
+                self.plate.pick_zone(eye, direction)
+            });
+
+            if let Some((zone, from)) = found {
+                self.select_zone(zone);
+                let (_, ahead) = picture.ray(Flat::ZERO);
+                let is_steep = self.camera.tilt.abs() > STEEP;
+                let normal = if is_steep { Place::Z } else { ahead.with_z(0.0).normalize_or(Place::Y) };
+
+                self.brush.carried = self.plate.zone().map(|zone| Carried { from, stood: zone.middle, normal });
+            }
+        } else if !response.dragged_by(PointerButton::Primary) {
+            self.brush.carried = None;
+        }
+
+        if let (Some(carried), Some(pointer)) = (&self.brush.carried, response.interact_pointer_pos()) {
+            ui.set_cursor_icon(CursorIcon::Grabbing);
+            let (eye, direction) = ray(pointer);
+            let distance = (carried.from - eye).dot(carried.normal) / direction.dot(carried.normal);
+
+            // Not towards the sky.
+            if distance.is_finite()
+                && distance > 0.0
+                && let Some(zone) = self.plate.zone()
+            {
+                let middle = carried.stood + eye + direction * distance - carried.from;
+                self.set_zone(Zone { middle, ..zone });
+            }
+
+            ui.ctx().request_repaint();
+        } else if let Some(pointer) = response.hover_pos().filter(|_| !response.dragged()) {
+            let (eye, direction) = ray(pointer);
+
+            if self.plate.pick_zone(eye, direction).is_some() {
+                ui.set_cursor_icon(if wish.is_some() { CursorIcon::Grab } else { CursorIcon::PointingHand });
+            } else if wish.is_some() && self.plate.pick(eye, direction).is_some() {
+                ui.set_cursor_icon(CursorIcon::Crosshair);
+            }
+        }
+    }
+
+    /// Selects a shape. The tool is then for more of the same kind.
+    fn select_zone(&mut self, zone: [u64; 2]) {
+        self.plate.select_zone(Some(zone));
+
+        if let Some(Zone { form, wish, .. }) = self.plate.zone() {
+            self.brush.form = Some(form);
+            self.brush.color = if wish == Wish::Wanted { Color::WANTED } else { Color::BLOCKED };
+        }
+    }
+
+    /// Changes the selected shape, and keeps it near the bed.
+    fn set_zone(&mut self, zone: Zone) {
+        let [width, depth] = self.bed.size;
+        let most = Place::new(width, depth, width.max(depth));
+        let middle = zone.middle.clamp(-most.with_z(0.0), most);
+
+        self.plate.set_zone(Zone { middle, ..zone });
+    }
+
     /// Selects models, moves them, or lays one flat. Gives the side under the pointer that a model can be laid on.
     fn use_tool(
         &mut self,
@@ -1314,18 +1470,30 @@ impl App {
         if self.mode != Mode::Prepare || self.plate.is_empty() {
             self.grabbed = None;
             self.brush.last = None;
+            self.brush.carried = None;
 
             return None;
         }
 
         if self.tool == Some(Tool::Paint) {
             self.grabbed = None;
-            self.use_brush(ui, response, rect, picture);
+
+            match self.brush.form {
+                Some(form) => {
+                    self.brush.last = None;
+                    self.use_shapes(ui, response, rect, picture, form);
+                }
+                None => {
+                    self.brush.carried = None;
+                    self.use_brush(ui, response, rect, picture);
+                }
+            }
 
             return None;
         }
 
         self.brush.last = None;
+        self.brush.carried = None;
 
         let ray = |pointer: egui::Pos2| {
             let place = (pointer - rect.center()) / rect.size() * 2.0;
@@ -1599,7 +1767,8 @@ impl App {
                         let is_chosen = self.tool == Some(Tool::Paint);
                         let paint = theme::tool(ui, look, PAINT, "Paint", is_chosen, !self.plate.is_empty());
 
-                        if paint.on_hover_text("Paint where supports should be, and where not").clicked() {
+                        if paint.on_hover_text("Paint or put shapes where supports should be, and where not").clicked()
+                        {
                             self.tool = (!is_chosen).then_some(Tool::Paint);
                         }
                     });
@@ -1917,14 +2086,20 @@ impl App {
         let selected = self.plate.selected().count();
 
         let has_supports = self.has_supports();
+        let zone = self.shown_zone().and_then(|_| self.plate.zone());
 
         let rows = match (self.tool, &only) {
             (Some(Tool::Paint), _) => {
-                if has_supports {
-                    3
-                } else {
-                    4
-                }
+                let own = match self.brush.form {
+                    // How wide it is, and to erase all.
+                    None => 2,
+                    // The same with one line of help.
+                    Some(_) if zone.is_none() => 2,
+                    // Its size, its place, and how it is turned.
+                    Some(_) => 3,
+                };
+
+                2 + own + usize::from(!has_supports)
             }
             (None, _) | (_, None) => 0,
             (Some(Tool::Move), _) => 3,
@@ -2050,32 +2225,109 @@ impl App {
                     for (name, color, hint) in [
                         ("Support", Color::WANTED, "Supports should be here"),
                         ("Block", Color::BLOCKED, "No supports should be here"),
-                        ("Erase", Color::NONE, "Take the paint off"),
+                        ("Erase", Color::NONE, "Take away what is there"),
                     ] {
                         let button = egui::Button::selectable(self.brush.color == color, name);
 
                         if ui.add_sized([68.0, 28.0], button).on_hover_text(hint).clicked() {
                             self.brush.color = color;
+                            // It is for the next shape.
+                            self.plate.select_zone(None);
                         }
                     }
                 });
 
-                row(ui, "Brush", &mut |ui| {
-                    let mut width = 2.0 * self.brush.radius;
-                    number(ui, &mut width, " mm", 90.0);
-                    self.brush.radius = (width / 2.0).clamp(0.1, 50.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().button_padding.x = 2.0;
+
+                    let forms = Form::ALL.into_iter().map(Some).zip([40.0, 64.0, 54.0]);
+
+                    for (form, width) in std::iter::once((None, 48.0)).chain(forms) {
+                        let name = form.map_or("Brush", Form::name);
+                        let button = egui::Button::selectable(self.brush.form == form, name);
+
+                        if ui.add_sized([width, 28.0], button).clicked() {
+                            self.brush.form = form;
+                            self.plate.select_zone(None);
+                        }
+                    }
                 });
 
-                row(ui, "", &mut |ui| {
-                    let is_painted = self.plate.selected().any(|item| item.is_painted());
-                    let clear = egui::Button::new("Erase all");
+                let is_marked = self.plate.selected().any(|item| item.is_marked());
 
-                    ui.add_enabled_ui(is_painted, |ui| {
-                        if ui.add_sized([90.0, 28.0], clear).clicked() {
-                            self.plate.clear_paint();
+                let clear = |ui: &mut Ui, plate: &mut Plate| {
+                    let button = egui::Button::new("Erase all");
+
+                    ui.add_enabled_ui(is_marked, |ui| {
+                        if ui.add_sized([90.0, 28.0], button).clicked() {
+                            plate.clear_marks();
                         }
                     });
-                });
+                };
+
+                match (self.brush.form, zone) {
+                    (None, _) => {
+                        row(ui, "Width", &mut |ui| {
+                            let mut width = 2.0 * self.brush.radius;
+                            number(ui, &mut width, " mm", 90.0);
+                            self.brush.radius = (width / 2.0).clamp(0.1, 50.0);
+                        });
+
+                        row(ui, "", &mut |ui| clear(ui, &mut self.plate));
+                    }
+                    (Some(_), None) => {
+                        let text = match self.brush.color {
+                            Color::NONE => "Click a shape to take it away",
+                            _ => "Click a model to put one there",
+                        };
+
+                        row(ui, text, &mut |_| {});
+                        row(ui, "", &mut |ui| clear(ui, &mut self.plate));
+                    }
+                    (Some(_), Some(before)) => {
+                        let mut zone = before;
+                        let [x, y] = self.bed.middle;
+                        // As the printer counts.
+                        let corner = Place::new(x, y, 0.0);
+                        let mut at = (zone.middle + corner).to_array();
+
+                        for (name, values, hint) in [
+                            ("Sides", &mut zone.size, "Width, depth and height in millimetres"),
+                            ("At", &mut at, "X, Y and Z of the middle in millimetres"),
+                        ] {
+                            row(ui, name, &mut |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+
+                                // From the right.
+                                for value in values.iter_mut().rev() {
+                                    ui.scope(|ui| number(ui, value, "", 52.0)).response.on_hover_text(hint);
+                                }
+                            });
+                        }
+
+                        row(ui, "Turn", &mut |ui| {
+                            if ui.add_sized([62.0, 28.0], egui::Button::new("Remove")).clicked()
+                                && let Some(zone) = self.plate.selected_zone()
+                            {
+                                self.plate.delete_zone(zone);
+                            }
+
+                            number(ui, &mut zone.turn, "°", 72.0);
+                        });
+
+                        let at = Place::from(at) - corner;
+
+                        // Back and forth, a place is not exactly what it was.
+                        if !at.abs_diff_eq(before.middle, 1e-3) {
+                            zone.middle = at;
+                        }
+
+                        if zone != before {
+                            self.set_zone(zone);
+                        }
+                    }
+                }
 
                 if !has_supports {
                     row(ui, "Supports are off", &mut |ui| {
@@ -2661,6 +2913,7 @@ impl App {
                     ("Drag, with Move chosen".into(), "Move what is selected"),
                     ("Drag a ring, with Rotate chosen".into(), "Rotate in steps of 5°, or 1° with Shift"),
                     ("Drag on a model, with Paint chosen".into(), "Paint where supports should be, or not"),
+                    ("Click a model, with a shape chosen".into(), "Put one there; drag it to move it"),
                     (command(Key::D), "Clone"),
                     ("Delete or Backspace".into(), "Delete"),
                     (command(Key::Z), "Undo"),

@@ -37,7 +37,7 @@ fn graphics() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
 }
 
 fn standing(at: Vec2) -> Standing {
-    Standing { shape: 7, at, color: [0.0, 1.0, 0.0] }
+    Standing { shape: 7, at, color: [0.0, 1.0, 0.0], opacity: 1.0 }
 }
 
 fn picture(shown: Shown) -> Picture {
@@ -118,6 +118,15 @@ fn shows_the_model_or_its_lines() {
     let [red, green, _] = middle(&device, &queue, &view);
 
     assert!(red > 80 && green == 0);
+
+    // What is behind a model that can be seen through stays, and it hides nothing that comes after it.
+    let pale = Standing { opacity: 0.5, ..other };
+
+    assert!(view.draw(&device, &queue, &Picture { models: vec![pale], ..picture(Shown::Models) }));
+
+    let [red, green, blue] = middle(&device, &queue, &view);
+
+    assert!(red > 40 && green == 0 && blue > 100);
 
     // Two layers, the upper one in the middle of the picture.
     let mut lines = Lines::default();

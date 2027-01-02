@@ -62,7 +62,7 @@ fn bed_fragment(in: Flat) -> @location(0) vec4<f32> {
 struct Model {
     @builtin(position) position: vec4<f32>,
     @location(0) world: vec3<f32>,
-    @location(1) @interpolate(flat) color: vec3<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
 }
 
 @vertex
@@ -70,9 +70,10 @@ fn model_vertex(
     @location(0) position: vec3<f32>,
     @location(1) at: vec2<f32>,
     @location(2) color: vec3<f32>,
+    @location(3) opacity: f32,
 ) -> Model {
     let place = position + vec3<f32>(at, 0.0);
-    return Model(scene.to_clip * vec4<f32>(place, 1.0), place, color);
+    return Model(scene.to_clip * vec4<f32>(place, 1.0), place, vec4<f32>(color, opacity));
 }
 
 @fragment
@@ -87,7 +88,7 @@ fn model_fragment(in: Model) -> @location(0) vec4<f32> {
         discard;
     }
 
-    return vec4<f32>(lit(in.color, normal), scene.model.y);
+    return vec4<f32>(lit(in.color.rgb, normal), scene.model.y * in.color.a);
 }
 
 // The lines of a print. Each is a ridge: two sides that lean against each other, and a point at both ends. The normals
