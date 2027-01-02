@@ -1,7 +1,7 @@
 # The desktop and browser app
 
 The app runs on the desktop and [in a browser](https://crabslicer.org/app/), from the same code.
-[development.md](development.md) says how to start it. It opens an STL or OBJ file or one of a few samples, slices it
+[development.md](development.md) says how to start it. It opens an STL, OBJ or 3MF file or one of a few samples, slices it
 with OrcaSlicer's profiles, shows the lines layer by layer, and saves the G-code.
 
 ## Profiles
@@ -12,6 +12,21 @@ another process undoes the changes. What the engine does not do as the profile a
 
 [Packages of the desktop app](development.md#package-the-desktop-app) have the profiles in the program. They are not in
 this repository, and an app that is built without them has three generic Marlin printers.
+
+## Projects
+
+A 3MF file of OrcaSlicer's is opened as a project when nothing is on the bed: the models stand where they did, and are
+printed with the settings of the project, whose names are shown in place of those of the profiles. Choosing another
+printer, process or filament goes back to the profiles. When there are models already, those of the file are added to them,
+and the settings stay as they are.
+
+Of a file from another program, or for a printer of Bambu Lab, only the models are used. So are those of a project that are
+on its first plate, with the first filament. Parts of an object are put together to one model. Supports that are painted
+and shapes that ask for them or block them come along.
+
+What is in the file and not used is listed below the profiles: negative parts, modifiers, settings of one object alone,
+seams, colors, fuzzy skin, brim ears, other plates and filaments, models that are not to be printed, and supports that are
+painted on a mirrored part. Projects cannot be saved yet.
 
 ## egui and wgpu
 
@@ -189,8 +204,7 @@ worker uses one processor core; the desktop uses them all.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".
 - Profiles of your own cannot be opened.
-- Shapes that say where supports should be are boxes, cylinders and spheres. Shapes of your own, from a file,
-  cannot be used.
+- Shapes that say where supports should be are boxes, cylinders and spheres. Others only come with a project.
 - In a browser, screen readers find nothing in the app: egui draws it as one picture.
 - On a phone the page is the desktop's, made smaller.
 - Linux and Windows have not been tried.

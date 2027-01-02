@@ -3,12 +3,14 @@
 //! Shapes around a model that say where it should have supports and where not.
 
 use std::f32::consts::{PI, SQRT_2, TAU};
+use std::sync::Arc;
 
 use crabslicer_mesh::TriangleMesh;
 use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Mat3, Vec2, Vec3};
 
 use crate::place::Placement;
+use crate::project::boxed;
 
 /// Around a cylinder or a sphere.
 const SIDES: u32 = 48;
@@ -23,6 +25,9 @@ pub enum Form {
     Box,
     Cylinder,
     Sphere,
+
+    /// One from a file, which has a mesh of its own.
+    Free,
 }
 
 /// A shape as it is on the bed. Lengths are in millimetres.
@@ -40,13 +45,23 @@ pub struct Zone {
 }
 
 /// A shape as it is beside the model in its file, so that it goes with the model wherever that is put.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Kept {
     pub id: u64,
     zone: Zone,
 
     /// How it stood against the model before it was turned itself.
     base: Mat3,
+
+    /// Of [`Form::Free`], with corners from -1 to 1.
+    surface: Option<Arc<TriangleMesh>>,
+}
+
+impl PartialEq for Kept {
+    /// A shape keeps its mesh.
+    fn eq(&self, other: &Self) -> bool {
+        (self.id, self.zone, self.base) == (other.id, other.zone, other.base)
+    }
 }
 
 /// From a model in its file to where it is on the bed.
@@ -81,10 +96,18 @@ impl Frame {
 impl Kept {
     /// A new one has its sides along those of the bed.
     pub fn new(id: u64, zone: Zone, frame: &Frame) -> Self {
-        let mut kept = Self { id, zone, base: frame.rotation.transpose() };
+        let mut kept = Self { id, zone, base: frame.rotation.transpose(), surface: None };
         kept.set(zone, frame);
 
         kept
+    }
+
+    /// One from a file. `mesh` is beside the model as that is in its file.
+    pub fn free(id: u64, wish: Wish, mesh: &TriangleMesh) -> Self {
+        let (surface, middle, size) = boxed(mesh);
+        let zone = Zone { form: Form::Free, wish, middle, size: size.to_array(), turn: 0.0 };
+
+        Self { id, zone, base: Mat3::IDENTITY, surface: Some(surface) }
     }
 
     pub fn set(&mut self, zone: Zone, frame: &Frame) {
@@ -108,7 +131,12 @@ impl Kept {
         let Zone { form, middle, size, turn, .. } = self.zone;
         let rotation = self.base * Mat3::from_rotation_z(turn.to_radians());
         let half = Vec3::from(size) / 2.0;
-        let (corners, triangles) = form.surface();
+
+        let (corners, triangles) = match &self.surface {
+            Some(mesh) => (mesh.vertices.iter().map(|&corner| corner.into()).collect(), mesh.triangles.clone()),
+            None => form.surface(),
+        };
+
         let place = |corner: Vec3| frame.put(middle + rotation * (corner * half)).to_array();
 
         TriangleMesh::new(corners.into_iter().map(place).collect(), triangles)
@@ -116,6 +144,7 @@ impl Kept {
 }
 
 impl Form {
+    /// Those that can be added.
     pub const ALL: [Self; 3] = [Self::Box, Self::Cylinder, Self::Sphere];
 
     pub fn name(self) -> &'static str {
@@ -123,6 +152,7 @@ impl Form {
             Self::Box => "Box",
             Self::Cylinder => "Cylinder",
             Self::Sphere => "Sphere",
+            Self::Free => "From the file",
         }
     }
 
@@ -137,6 +167,8 @@ impl Form {
 
                 (SIDES, angles.map(|angle| [angle.sin(), -angle.cos()]).collect())
             }
+            // It has its own.
+            Self::Free => return (Vec::new(), Vec::new()),
         };
 
         let mut corners = vec![Vec3::NEG_Z];

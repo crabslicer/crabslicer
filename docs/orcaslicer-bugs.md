@@ -41,6 +41,8 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [30](#30-a-blocked-sharp-tail-has-the-height-of-another) | A blocked sharp tail has the height of another | Read | Kept |
 | [31](#31-contacts-at-painted-walls-get-no-radius) | Contacts at painted walls get no radius | Read | Kept |
 | [32](#32-a-number-of-corners-becomes-an-allowed-error) | A number of corners becomes an allowed error | Read | Kept |
+| [33](#33-objects-of-two-files-share-a-mesh) | Objects of two files share a mesh | Seen | Fixed here |
+| [34](#34-parts-in-inches-are-put-together-in-millimetres) | Parts in inches are put together in millimetres | Seen | Fixed here |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -389,6 +391,32 @@ always taken out.
   strong trees, `movement.dot(...)` is asked while it is still zero.
 - In `generate_contact_points()`, the result of `overhang_bounds.inflated(-radius_scaled)` is thrown away.
 - There, too, each area of hybrid trees is added twice: by `insert_point()` and right after it.
+
+## Opening 3MF files
+
+Both were seen with `reference/build/project`, whose reader is OrcaSlicer's without a change.
+
+### 33. Objects of two files share a mesh
+
+`Format/bbs_3mf.cpp`, `_generate_volumes_new()`
+
+A 3MF file may have its objects in several `.model` files, and a number only has to be unique in its own. But
+`m_shared_meshes` remembers each mesh by the object's number alone. When two files have an object 1, both get the mesh of
+the first. OrcaSlicer's own projects number them all differently, so only files of other programs are affected.
+
+- **Fix:** look it up by the file and the number.
+- **Here:** each gets its own (`objects_of_two_files_may_have_the_same_number`).
+
+### 34. Parts in inches are put together in millimetres
+
+`Format/bbs_3mf.cpp`, `_handle_start_component()` and `_handle_start_item()`
+
+`m_unit_factor` turns the corners of a mesh into millimetres, but not how far a part or an object is moved, which is in
+the unit of the file too. Two boxes of an inch that are 3 inches apart end up 3 mm apart, one inside the other.
+
+- **Fix:** multiply the last column of the transform by `m_unit_factor`, and by `object_unit_factor` in
+  `_handle_object_start_component()`.
+- **Here:** they are where the file puts them (`units_become_millimetres`).
 
 ## Adding one
 

@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! From a 3MF file to models on the bed: what of it is used, and what is not.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crabslicer_mesh::{Paint, Transform, TriangleMesh};
+use crabslicer_profiles::Settings;
+use crabslicer_project::{Copy, Object, Part, PartKind, Project, combined};
+use crabslicer_supports::Wish;
+use crabslicer_view::glam::{Mat3, Vec3};
+
+use crate::job::Model;
+use crate::place::Placement;
+
+/// Of all models together. A file that is small can have more than any computer could draw.
+const MOST_TRIANGLES: usize = 10_000_000;
+
+const MOST_MODELS: usize = 1000;
+
+/// What a turned and scaled model may be off by, where it is one unit long.
+const PRECISION: f32 = 1e-4;
+
+/// Higher above the bed than this, or deeper below it, in millimetres, is not by rounding.
+const ON_BED: f32 = 0.01;
+
+/// What a 3MF file has for the bed.
+pub struct Opening {
+    pub models: Vec<Found>,
+
+    /// Of the printer, the process and the filament.
+    pub settings: Option<Settings>,
+
+    /// Whether the models were arranged on a bed. Otherwise their places say nothing.
+    pub has_places: bool,
+
+    /// What is in the file but not used, in words.
+    pub unused: BTreeSet<String>,
+}
+
+/// A model, and where its copies are.
+pub struct Found {
+    pub model: Model,
+    pub paint: Paint,
+
+    /// Shapes that say where it should have supports and where not, beside the model as it is in `model`.
+    pub zones: Vec<(Wish, TriangleMesh)>,
+
+    /// From the corner of the bed, unlike on a plate.
+    pub placements: Vec<Placement>,
+}
+
+impl Opening {
+    /// `name` is that of the file, without its ending.
+    pub fn read(name: &str, bytes: &[u8]) -> Result<Self, String> {
+        let project = Project::read(bytes).map_err(|error| error.to_string())?;
+        let mut unused = BTreeSet::new();
+        let mut note = |is_there: bool, what: &str| is_there.then(|| unused.insert(what.to_owned()));
+
+        // Only the first bed that has anything on it.
+        let plates = || project.plates.iter().enumerate().filter(|(_, plate)| !plate.copies.is_empty());
+        let plate = plates().next();
+        note(plates().count() > 1, "All plates but the first");
+
+        let is_on_plate =
+            |object: &Object, copy: usize| plate.is_none_or(|(_, plate)| plate.copies.contains(&(object.id, copy)));
+
+        let mut chosen: Vec<(&Object, Vec<&Copy>)> = Vec::new();
+
+        for object in &project.objects {
+            let on_plate = object.copies.iter().enumerate().filter(|(index, _)| is_on_plate(object, *index));
+            let (printed, others): (Vec<&Copy>, Vec<&Copy>) =
+                on_plate.map(|(_, copy)| copy).partition(|copy| copy.is_printed);
+
+            note(!others.is_empty(), "Models that are not to be printed");
+
+            if printed.is_empty() {
+                continue;
+            }
+
+            if !object.parts.iter().any(is_solid) {
+                note(true, "Objects without a model in them");
+
+                continue;
+            }
+
+            let has = |kind: PartKind| object.parts.iter().any(|part| part.kind == kind);
+            let has_own = |settings: &[(String, String)]| settings.iter().any(|(key, _)| key != "extruder");
+            note(has(PartKind::Negative), "Negative parts, which cut something out");
+            note(has(PartKind::Modifier), "Modifiers, which have other settings inside");
+            note(has(PartKind::Seam) || object.parts.iter().any(|part| part.has_seam), "Where seams should be");
+            note(object.parts.iter().any(|part| part.has_colors), "Colors");
+            note(object.parts.iter().any(|part| part.has_fuzzy_skin), "Painted fuzzy skin");
+            note(!object.brim_ears.is_empty(), "Brim ears");
+
+            let of_solids = object.parts.iter().filter(|part| is_solid(part));
+            let has_own_parts = of_solids.into_iter().any(|part| has_own(&part.settings));
+            note(has_own(&object.settings) || has_own_parts, "Settings of one object or part alone");
+
+            chosen.push((object, printed));
+        }
+
+        let models: usize = chosen.iter().map(|(_, copies)| copies.len()).sum();
+        let triangles = |object: &Object| -> usize {
+            object.parts.iter().filter(|part| is_used(part)).map(|part| part.mesh.triangles.len()).sum()
+        };
+
+        if models == 0 {
+            return Err("there is nothing in it to print".into());
+        }
+
+        if models > MOST_MODELS
+            || chosen.iter().map(|(object, copies)| triangles(object) * copies.len()).sum::<usize>() > MOST_TRIANGLES
+        {
+            return Err("it has more in it than can be shown".into());
+        }
+
+        let mut found = Vec::new();
+
+        for (object, copies) in &chosen {
+            let name = match &object.name[..] {
+                // The name of the file says more than that of the only model in it.
+                "" => name,
+                _ if !project.is_project && project.objects.len() == 1 => name,
+                own => own,
+            };
+
+            add(name, object, copies, &mut found, &mut unused)?;
+        }
+
+        let settings = match project.settings.as_deref().map(Settings::of_project).transpose() {
+            Ok(Some((settings, unknown))) => {
+                if settings.count("filament_diameter") > 1 {
+                    unused.insert("All filaments but the first".into());
+                }
+
+                if !unknown.is_empty() {
+                    unused.insert(format!("Settings that could not be understood: {}", unknown.join(", ")));
+                }
+
+                Some(settings)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                unused.insert(format!("Its settings: {}", error.problem));
+
+                None
+            }
+        };
+
+        // The other beds are beside the first one, and not where the printer's is.
+        let has_places = project.is_project && plate.is_none_or(|(index, _)| index == 0);
+
+        Ok(Self { models: found, settings, has_places, unused })
+    }
+}
+
+fn is_solid(part: &Part) -> bool {
+    part.kind == PartKind::Model && !part.mesh.triangles.is_empty()
+}
+
+fn wish(part: &Part) -> Option<Wish> {
+    match part.kind {
+        PartKind::SupportWanted => Some(Wish::Wanted),
+        PartKind::SupportBlocked => Some(Wish::Blocked),
+        _ => None,
+    }
+}
+
+fn is_used(part: &Part) -> bool {
+    is_solid(part) || wish(part).is_some()
+}
+
+/// Copies that are only turned and scaled share a model. One that is mirrored or stretched gets its own.
+fn add(
+    name: &str,
+    object: &Object,
+    copies: &[&Copy],
+    found: &mut Vec<Found>,
+    unused: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let mut shared: Option<Found> = None;
+
+    for copy in copies {
+        let turned = turned(&copy.transform);
+
+        let (mut own, placement) = match turned {
+            Some(placement) => {
+                let own = match shared.take() {
+                    Some(own) => own,
+                    None => built(name, object, &Transform::IDENTITY, unused)?,
+                };
+
+                (own, placement)
+            }
+            None => (built(name, object, &copy.transform, unused)?, Placement::default()),
+        };
+
+        let solids = object.parts.iter().filter(|part| is_solid(part));
+        let corners = solids.flat_map(|part| corners(part, &copy.transform));
+        let (low, high) = corners.fold((Vec3::MAX, Vec3::MIN), |(low, high), at| (low.min(at), high.max(at)));
+        let middle = (low + high) / 2.0;
+
+        if low.z.abs() > ON_BED {
+            unused.insert("Heights above or below the bed".into());
+        }
+
+        own.placements.push(Placement { at: middle.truncate().into(), ..placement });
+
+        if turned.is_some() {
+            shared = Some(own);
+        } else {
+            found.push(own);
+        }
+    }
+
+    found.extend(shared);
+
+    Ok(())
+}
+
+/// All parts of an object as one model.
+fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeSet<String>) -> Result<Found, String> {
+    let mut whole = TriangleMesh::new(Vec::new(), Vec::new());
+    let mut paint = Paint::default();
+
+    for part in object.parts.iter().filter(|part| is_solid(part)) {
+        let first = whole.triangles.len();
+        let is_mirrored = append(&mut whole, part, transform);
+
+        if is_mirrored && !part.supports.is_empty() {
+            // How a triangle is split depends on the order of its corners, which is another one now.
+            unused.insert("Painted supports of mirrored parts".into());
+
+            continue;
+        }
+
+        for (triangle, text) in part.supports.texts() {
+            paint.set_text(first + triangle, &text).map_err(|error| error.to_string())?;
+        }
+    }
+
+    let before = whole.vertices.first().copied();
+    let model = Model::from_mesh(name, whole)?;
+    let moved =
+        before.zip(model.mesh.vertices.first()).map_or(Vec3::ZERO, |(from, to)| Vec3::from(*to) - Vec3::from(from));
+    let mut zones = Vec::new();
+
+    for (part, wish) in object.parts.iter().filter_map(|part| Some((part, wish(part)?))) {
+        let mut mesh = TriangleMesh::new(Vec::new(), Vec::new());
+        append(&mut mesh, part, transform);
+
+        for vertex in &mut mesh.vertices {
+            *vertex = (Vec3::from(*vertex) + moved).into();
+        }
+
+        if !mesh.triangles.is_empty() {
+            zones.push((wish, mesh));
+        }
+    }
+
+    Ok(Found { model, paint, zones, placements: Vec::new() })
+}
+
+/// Where the corners of a part are.
+fn corners<'a>(part: &'a Part, transform: &Transform) -> impl Iterator<Item = Vec3> + 'a {
+    let place = combined(transform, &part.transform).0;
+
+    part.mesh.vertices.iter().map(move |&[x, y, z]| {
+        let at = place.map(|[a, b, c, d]| a * f64::from(x) + b * f64::from(y) + c * f64::from(z) + d);
+
+        Vec3::from(at.map(|value| value as f32))
+    })
+}
+
+/// Gives whether the part is mirrored. Its triangles still look outwards.
+fn append(whole: &mut TriangleMesh, part: &Part, transform: &Transform) -> bool {
+    let first = whole.vertices.len() as u32;
+    let is_mirrored = linear(&combined(transform, &part.transform)).determinant() < 0.0;
+    whole.vertices.extend(corners(part, transform).map(|corner| corner.to_array()));
+
+    whole.triangles.extend(part.mesh.triangles.iter().map(|triangle| {
+        let [a, b, c] = triangle.map(|corner| corner + first);
+
+        if is_mirrored { [a, c, b] } else { [a, b, c] }
+    }));
+
+    is_mirrored
+}
+
+fn linear(transform: &Transform) -> Mat3 {
+    let [x, y, z] = [0, 1, 2].map(|column| Vec3::from(transform.0.map(|row| row[column] as f32)));
+
+    Mat3::from_cols(x, y, z)
+}
+
+/// How a model is turned and scaled, if that is all.
+fn turned(transform: &Transform) -> Option<Placement> {
+    let change = linear(transform);
+    let scale = change.determinant().cbrt();
+
+    if scale <= 0.0 || !scale.is_finite() {
+        return None;
+    }
+
+    let rotation = change * (1.0 / scale);
+    let is_rotation = (rotation.transpose() * rotation).abs_diff_eq(Mat3::IDENTITY, PRECISION);
+
+    is_rotation.then(|| {
+        // So that what is not scaled stays exactly that.
+        let percent = scale * 100.0;
+        let scale = if (percent - percent.round()).abs() < 1e-3 { percent.round() } else { percent };
+
+        Placement { scale, ..Placement::default() }.with_rotation(rotation)
+    })
+}
+
+/// The form of a zone of this mesh, with its middle and its size.
+pub fn boxed(mesh: &TriangleMesh) -> (Arc<TriangleMesh>, Vec3, Vec3) {
+    let corners = || mesh.vertices.iter().map(|&vertex| Vec3::from(vertex));
+    let (low, high) = corners().fold((Vec3::MAX, Vec3::MIN), |(low, high), at| (low.min(at), high.max(at)));
+    let (middle, size) = ((low + high) / 2.0, high - low);
+    let half = (size / 2.0).max(Vec3::splat(f32::MIN_POSITIVE));
+    let vertices = corners().map(|corner| ((corner - middle) / half).to_array()).collect();
+
+    (TriangleMesh::new(vertices, mesh.triangles.clone()).into(), middle, size)
+}
+
+#[cfg(test)]
+mod tests {
+    use crabslicer_profiles::{LocalTime, Plan};
+
+    use crate::choice::tests::example;
+    use crate::job::slice;
+    use crate::plate::Plate;
+
+    use super::*;
+
+    const TIME: LocalTime = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
+    const WRITTEN: &[u8] = include_bytes!("../../../tests/data/project.3mf");
+
+    fn cube() -> Arc<TriangleMesh> {
+        let mut mesh = Model::read("a.obj", include_bytes!("../../../tests/data/20mm_cube.obj")).unwrap().mesh;
+
+        for vertex in &mut Arc::make_mut(&mut mesh).vertices {
+            vertex[2] -= 10.0;
+        }
+
+        mesh
+    }
+
+    fn part(kind: PartKind, at: [f64; 3]) -> Part {
+        let mut transform = Transform::IDENTITY;
+
+        for (row, value) in transform.0.iter_mut().zip(at) {
+            row[3] = value;
+        }
+
+        Part {
+            name: String::new(),
+            kind,
+            mesh: cube(),
+            transform,
+            supports: Paint::default(),
+            settings: Vec::new(),
+            has_seam: false,
+            has_colors: false,
+            has_fuzzy_skin: false,
+        }
+    }
+
+    fn object(parts: Vec<Part>) -> Object {
+        Object { id: 1, name: "Thing".into(), parts, copies: Vec::new(), brim_ears: Vec::new(), settings: Vec::new() }
+    }
+
+    fn copy(rows: [[f64; 4]; 3]) -> Copy {
+        Copy { transform: Transform(rows), is_printed: true }
+    }
+
+    /// The object as it is added, and what of it is not used.
+    fn added(object: &Object, copies: &[Copy]) -> (Vec<Found>, BTreeSet<String>) {
+        let (mut found, mut unused) = (Vec::new(), BTreeSet::new());
+        add("Thing", object, &copies.iter().collect::<Vec<_>>(), &mut found, &mut unused).unwrap();
+
+        (found, unused)
+    }
+
+    #[test]
+    fn copies_stand_where_they_do_in_the_file() {
+        let object = object(vec![part(PartKind::Model, [0.0, 0.0, 10.0]), part(PartKind::Model, [30.0, 0.0, 10.0])]);
+
+        let copies = [
+            copy([[1.0, 0.0, 0.0, 50.0], [0.0, 1.0, 0.0, 60.0], [0.0, 0.0, 1.0, 0.0]]),
+            // Twice as large, and turned a quarter.
+            copy([[0.0, -2.0, 0.0, 100.0], [2.0, 0.0, 0.0, 100.0], [0.0, 0.0, 2.0, 0.0]]),
+            // Mirrored.
+            copy([[-1.0, 0.0, 0.0, 150.0], [0.0, 1.0, 0.0, 60.0], [0.0, 0.0, 1.0, 0.0]]),
+        ];
+
+        let (found, unused) = added(&object, &copies);
+        let mut plate = Plate::default();
+
+        assert!(unused.is_empty());
+        assert_eq!(found.iter().map(|found| found.placements.len()).collect::<Vec<_>>(), [1, 2]);
+        assert!(plate.add_found(found, Some([100.0; 2]), [200.0; 2]));
+
+        let stand: Vec<_> = plate.items().iter().map(|item| (item.at().to_array(), item.model.size)).collect();
+        let expected = [
+            ([35.0, -40.0], [50.0, 20.0, 20.0]),
+            ([-35.0, -40.0], [50.0, 20.0, 20.0]),
+            ([0.0, 30.0], [40.0, 100.0, 40.0]),
+        ];
+
+        for ((at, size), (expected_at, expected_size)) in stand.into_iter().zip(expected) {
+            assert!(Vec3::from(size).abs_diff_eq(expected_size.into(), 1e-3), "{size:?}");
+            assert!((0..2).all(|axis| (at[axis] - expected_at[axis]).abs() < 1e-3), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn mirrored_models_are_not_inside_out() {
+        let mirrored = copy([[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let mut painted = part(PartKind::Model, [0.0, 0.0, 10.0]);
+        painted.supports.set(0, crabslicer_mesh::Color::WANTED);
+        let (found, unused) = added(&object(vec![painted]), &[mirrored]);
+        let mesh = &found[0].model.mesh;
+
+        let volume: f32 = (0..mesh.triangles.len())
+            .map(|triangle| crate::place::corners(mesh, triangle))
+            .map(|[a, b, c]| a.dot(b.cross(c)) / 6.0)
+            .sum();
+
+        assert!((volume - 8000.0).abs() < 1.0, "{volume}");
+        assert!(found[0].paint.is_empty() && unused.len() == 1);
+    }
+
+    #[test]
+    fn support_shapes_go_with_their_model() {
+        let object =
+            object(vec![part(PartKind::Model, [5.0, 0.0, 10.0]), part(PartKind::SupportBlocked, [15.0, 0.0, 10.0])]);
+        let (found, _) = added(&object, &[copy([[0.0, -1.0, 0.0, 90.0], [1.0, 0.0, 0.0, 90.0], [0.0, 0.0, 1.0, 0.0]])]);
+        let mut plate = Plate::default();
+        plate.add_found(found, Some([100.0; 2]), [200.0; 2]);
+        let zones: Vec<_> = plate.items()[0].zones().collect();
+
+        assert_eq!((zones.len(), zones[0].1), (1, Wish::Blocked));
+
+        // Turned with the model, so behind it now instead of to its right.
+        let (low, high) = zones[0]
+            .2
+            .mesh
+            .vertices
+            .iter()
+            .fold((Vec3::MAX, Vec3::MIN), |(low, high), &vertex| (low.min(vertex.into()), high.max(vertex.into())));
+
+        assert!(low.abs_diff_eq(Vec3::new(-10.0, 0.0, 0.0), 1e-3), "{low}");
+        assert!(high.abs_diff_eq(Vec3::new(10.0, 20.0, 20.0), 1e-3), "{high}");
+    }
+
+    /// Parts that reach into each other are one body, and not a hole.
+    #[test]
+    fn overlapping_parts_are_one() {
+        let sliced = |parts: Vec<Part>| {
+            let copies = [copy([[1.0, 0.0, 0.0, 100.0], [0.0, 1.0, 0.0, 100.0], [0.0, 0.0, 1.0, 0.0]])];
+            let (found, _) = added(&object(parts), &copies);
+            let mut plate = Plate::default();
+            plate.add_found(found, None, [200.0; 2]);
+
+            slice(&plate.objects(), &example().plan.unwrap(), TIME, &|_| false).unwrap().lines.len()
+        };
+
+        let at = |x| part(PartKind::Model, [x, 0.0, 10.0]);
+
+        assert_eq!(sliced(vec![at(0.0), at(0.0)]), sliced(vec![at(0.0)]));
+    }
+
+    #[test]
+    fn opens_what_orcaslicer_wrote() {
+        let opening = Opening::read("project", WRITTEN).unwrap();
+        let settings = opening.settings.unwrap();
+        let plan = Plan::from_settings(settings).unwrap();
+
+        assert!(opening.has_places);
+        assert_eq!(opening.models.iter().map(|found| found.placements.len()).sum::<usize>(), 2);
+        assert!(opening.unused.contains("Brim ears"));
+        assert!(plan.gcode.temperatures.nozzle > 0);
+    }
+
+    #[test]
+    fn says_what_is_wrong() {
+        assert!(Opening::read("a", b"hello").is_err());
+        assert!(Opening::read("a", &WRITTEN[..WRITTEN.len() / 2]).is_err());
+    }
+}

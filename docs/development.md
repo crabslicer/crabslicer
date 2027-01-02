@@ -104,6 +104,17 @@ cargo run --release -p crabslicer-conformance --features system-math -- times re
 The script fetches OrcaSlicer 2.5.5 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
 the libraries are; only macOS has been tried so far.
 
+`./reference/build-project.sh` builds one more program, which needs `brew install openssl@3` too. It makes up 3MF projects
+and reads them, both with OrcaSlicer's own code:
+
+```sh
+mkdir -p target/projects
+for n in $(seq 200); do ./reference/build/project write $n target/projects/$n.3mf; done
+cargo run --release -p crabslicer-conformance -- projects reference/build/project target/projects/*.3mf
+```
+
+- **`projects`** compares every number that is read from them: the meshes, where each part of each copy is, what is painted,
+  brim ears, plates and settings.
 - **`compare`** slices each model 544 ways: upright, turned, cut exactly along flat faces, with triangles missing or
   flipped, torn into loose triangles, overlapping themselves, grown and shrunk, with tops, bottoms and bridges found for
   different walls and settings. Then, each with classic and with Arachne walls: 24 kinds of walls, 38 kinds of solid

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Reads and writes 3MF files with OrcaSlicer's own code, for the port to be compared with. Never shipped.
+//
+//   project read <file.3mf>              what is in it, as text
+//   project write <number> <file.3mf>    a project made up from the number
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <random>
+
+#include <boost/filesystem.hpp>
+#include <boost/log/core.hpp>
+
+#include "libslic3r/Format/bbs_3mf.hpp"
+#include "libslic3r/Model.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleMesh.hpp"
+#include "libslic3r/TriangleSelector.hpp"
+
+using namespace Slic3r;
+
+static uint64_t hash(const void *data, size_t size)
+{
+    uint64_t hash = 0xcbf29ce484222325;
+
+    for (size_t i = 0; i < size; ++i)
+        hash = (hash ^ ((const unsigned char *) data)[i]) * 0x100000001b3;
+
+    return hash;
+}
+
+static void print_bits(double value)
+{
+    value += 0.0; // No zero has a sign.
+    uint64_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    std::printf(" %016llx", (unsigned long long) bits);
+}
+
+static int read(const char *path, const std::string &temporary)
+{
+    Model model;
+    model.set_backup_path(temporary);
+
+    DynamicPrintConfig config;
+    ConfigSubstitutionContext substitutions(ForwardCompatibilitySubstitutionRule::EnableSilent);
+    PlateDataPtrs plates;
+    std::vector<Preset *> presets;
+    bool is_bbl = false, is_orca = false;
+    Semver version;
+
+    if (!load_bbs_3mf(path, &config, &substitutions, &model, &plates, &presets, &is_bbl, &is_orca, &version, nullptr,
+            LoadStrategy::LoadModel | LoadStrategy::LoadConfig) || model.objects.empty()) {
+        std::puts("error");
+
+        return 0;
+    }
+
+    for (const ModelObject *object : model.objects) {
+        for (const ModelInstance *instance : object->instances) {
+            std::printf("copy %d", int(instance->printable));
+
+            for (const ModelVolume *volume : object->volumes) {
+                const Transform3d    place = instance->get_matrix() * volume->get_matrix();
+                indexed_triangle_set mesh  = volume->mesh().its;
+                std::printf(" | %d %zu %zu %016llx", int(volume->type()), mesh.vertices.size(), mesh.indices.size(),
+                    (unsigned long long) hash(mesh.indices.data(), mesh.indices.size() * 12));
+
+                for (stl_vertex &vertex : mesh.vertices)
+                    vertex += stl_vertex(0.f, 0.f, 0.f);
+
+                std::printf(" %016llx", (unsigned long long) hash(mesh.vertices.data(), mesh.vertices.size() * 12));
+
+                for (int row = 0; row < 3; ++row)
+                    for (int column = 0; column < 4; ++column)
+                        print_bits(place(row, column));
+
+                for (size_t i = 0; i < mesh.indices.size(); ++i)
+                    if (std::string text = volume->supported_facets.get_triangle_as_string(int(i)); !text.empty())
+                        std::printf(" %zu:%s", i, text.c_str());
+            }
+
+            for (const BrimPoint &ear : object->brim_points)
+                std::printf(" ear %.6g %.6g %.6g %.6g", ear.pos.x(), ear.pos.y(), ear.pos.z(), ear.head_front_radius);
+
+            std::puts("");
+        }
+    }
+
+    for (const PlateData *plate : plates) {
+        std::printf("plate %s", plate->plate_name.c_str());
+
+        for (const auto &[object, copy] : plate->obj_inst_map)
+            std::printf(" %d/%d", object, copy.first);
+
+        std::puts("");
+    }
+
+    for (const std::string &key : config.keys())
+        std::printf("setting %s = %s\n", key.c_str(), escape_string_cstyle(config.opt_serialize(key)).c_str());
+
+    return 0;
+}
+
+static int write(unsigned number, const char *path, const std::string &temporary)
+{
+    std::mt19937 random(number);
+    auto below = [&random](int count) { return int(random() % count); };
+    auto between = [&random](double low, double high) { return low + (high - low) * (random() / 4294967296.0); };
+
+    Model model;
+    model.set_backup_path(temporary);
+    PlateData *plate = new PlateData();
+    plate->plate_index = 0;
+    plate->plate_name  = below(2) ? "First & <best>" : "";
+
+    for (int objects = 1 + below(4); objects > 0; --objects) {
+        ModelObject *object = model.add_object();
+        object->name = "Object \"" + std::to_string(objects) + "\" & more";
+
+        for (int parts = 1 + below(4); parts > 0; --parts) {
+            TriangleMesh mesh;
+
+            switch (below(3)) {
+            case 0: mesh = make_cube(between(1, 40), between(1, 40), between(1, 40)); break;
+            case 1: mesh = make_cylinder(between(1, 20), between(1, 40), 0.3); break;
+            default: mesh = make_sphere(between(1, 20), 0.4);
+            }
+
+            mesh.translate(float(between(-50, 50)), float(between(-50, 50)), float(between(-50, 50)));
+            ModelVolume *volume = object->add_volume(std::move(mesh));
+            volume->name = "Part " + std::to_string(parts);
+
+            // The first is always a model.
+            if (object->volumes.size() > 1)
+                volume->set_type(ModelVolumeType(below(5)));
+
+            if (below(2)) {
+                volume->set_rotation({between(-3, 3), between(-3, 3), between(-3, 3)});
+                volume->set_scaling_factor({between(0.3, 2), between(0.3, 2), between(0.3, 2)});
+            }
+
+            if (below(4) == 0)
+                volume->set_mirror({-1, 1, 1});
+
+            if (volume->is_model_part() && below(2)) {
+                TriangleSelector selector(volume->mesh());
+
+                for (int spots = 1 + below(4); spots > 0; --spots) {
+                    int   facet  = below(int(volume->mesh().its.indices.size()));
+                    Vec3f center = volume->mesh().its.vertices[volume->mesh().its.indices[facet](0)];
+                    Transform3d still = Transform3d::Identity();
+                    TriangleSelector::ClippingPlane plane;
+                    auto cursor = TriangleSelector::SinglePointCursor::cursor_factory(center, center + Vec3f(0, 0, 50),
+                        float(between(0.5, 8)), TriangleSelector::CursorType::SPHERE, still, plane);
+                    selector.select_patch(facet, std::move(cursor), EnforcerBlockerType(1 + below(2)), still, true);
+                }
+
+                volume->supported_facets.set(selector);
+            }
+        }
+
+        for (int copies = 1 + below(3); copies > 0; --copies) {
+            ModelInstance *instance = object->add_instance();
+            instance->set_offset({between(0, 250), between(0, 250), between(0, 40)});
+            instance->printable = below(5) != 0;
+
+            if (below(2)) {
+                instance->set_rotation({between(-3, 3), between(-3, 3), between(-3, 3)});
+                instance->set_scaling_factor({between(0.3, 2), between(0.3, 2), between(0.3, 2)});
+            }
+
+            if (below(4) == 0)
+                instance->set_mirror({1, -1, 1});
+
+            plate->objects_and_instances.emplace_back(int(model.objects.size()) - 1, int(object->instances.size()) - 1);
+        }
+
+        for (int ears = below(4); ears > 0; --ears)
+            object->brim_points.emplace_back(float(between(-20, 20)), float(between(-20, 20)), 0.f, float(between(1, 9)));
+    }
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict("layer_height", std::to_string(0.1 + 0.01 * below(15)));
+    config.set_deserialize_strict("enable_support", below(2) ? "1" : "0");
+    config.set_deserialize_strict("machine_start_gcode", "G28 ; \"home\"\\nM117 a;b\\tc");
+
+    StoreParams params;
+    params.path            = path;
+    params.model           = &model;
+    params.config          = &config;
+    params.plate_data_list = {plate};
+    params.strategy        = SaveStrategy::Zip64 | SaveStrategy::Silence;
+
+    // Everything in one file, as it once was, or each object in its own.
+    if (below(2))
+        params.strategy = params.strategy | SaveStrategy::SplitModel;
+
+    return store_bbs_3mf(params) ? 0 : 1;
+}
+
+int main(int count, char **arguments)
+{
+    boost::log::core::get()->set_logging_enabled(false);
+    const auto temporary = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("crab-%%%%%%%%");
+    boost::filesystem::create_directories(temporary);
+    set_temporary_dir(temporary.string());
+    int result = 2;
+
+    try {
+        if (count == 3 && !std::strcmp(arguments[1], "read"))
+            result = read(arguments[2], (temporary / "model").string());
+        else if (count == 4 && !std::strcmp(arguments[1], "write"))
+            result = write(unsigned(std::atoi(arguments[2])), arguments[3], (temporary / "model").string());
+    } catch (const std::exception &problem) {
+        std::puts("error");
+        std::cerr << problem.what() << "\n";
+        result = 0;
+    }
+
+    std::fflush(stdout);
+    boost::system::error_code ignored;
+    boost::filesystem::remove_all(temporary, ignored);
+    std::_Exit(result);
+}

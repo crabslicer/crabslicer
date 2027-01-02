@@ -302,7 +302,7 @@ impl Settings {
     }
 
     /// How many values a list has, or 0 without it.
-    pub(crate) fn count(&self, key: &str) -> usize {
+    pub fn count(&self, key: &str) -> usize {
         self.get(key).map_or(0, |value| value.0.len())
     }
 

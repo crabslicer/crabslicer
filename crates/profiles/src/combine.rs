@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::ProfileError;
 use crate::definitions::{Definition, definition, definitions};
 use crate::library::{Brand, Preset};
 use crate::placeholders::{Placeholders, Variable};
@@ -104,19 +105,6 @@ impl Settings {
         settings.apply(&filament.settings);
         settings.resize("filament_map", 1);
 
-        // These say something else of a process than of a filament.
-        for key in [
-            "compatible_prints",
-            "compatible_prints_condition",
-            "compatible_printers",
-            "compatible_printers_condition",
-            "inherits",
-        ] {
-            settings.0.remove(key);
-        }
-
-        settings.keep_to_one_filament();
-
         let text = |text: &str| Item::Text(text.to_owned());
         settings.replace("print_settings_id", vec![text(&process.name)]);
         settings.replace("printer_settings_id", vec![text(&printer.name)]);
@@ -127,11 +115,37 @@ impl Settings {
         let bed = crate::text::leading_integer(printer.settings.text("default_bed_type")).filter(|bed| *bed > 0);
         settings.replace("curr_bed_type", vec![Item::Choice(bed.unwrap_or(HOT_PLATE))]);
 
-        settings.settle();
-        settings.choose_variants();
-        settings.override_printer();
+        settings.settle_all();
 
         settings
+    }
+
+    /// The same of a project, `Metadata/project_settings.config` in its file, with its first filament. Gives the
+    /// settings too that cannot be understood, and are as usual instead.
+    pub fn of_project(json: &[u8]) -> Result<(Self, Vec<String>), ProfileError> {
+        let (mut settings, unknown) = Self::read_project(json)?;
+        settings.resize("filament_map", 1);
+        settings.settle_all();
+
+        Ok((settings, unknown))
+    }
+
+    fn settle_all(&mut self) {
+        // These say something else of a process than of a filament.
+        for key in [
+            "compatible_prints",
+            "compatible_prints_condition",
+            "compatible_printers",
+            "compatible_printers_condition",
+            "inherits",
+        ] {
+            self.0.remove(key);
+        }
+
+        self.keep_to_one_filament();
+        self.settle();
+        self.choose_variants();
+        self.override_printer();
     }
 
     pub(crate) fn replace(&mut self, key: &str, items: Vec<Item>) {

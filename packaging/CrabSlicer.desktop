@@ -7,5 +7,5 @@ Exec=crabslicer %F
 Icon=CrabSlicer
 Terminal=false
 Categories=Graphics;3DGraphics;Engineering;
-MimeType=model/stl;model/obj;
+MimeType=model/stl;model/obj;model/3mf;
 StartupWMClass=CrabSlicer

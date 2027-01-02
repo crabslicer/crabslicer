@@ -45,7 +45,7 @@ impl Placement {
         self.with_rotation(Mat3::from_quat(Quat::from_rotation_arc(normal.normalize(), Vec3::NEG_Z)) * self.rotation())
     }
 
-    fn with_rotation(self, rotation: Mat3) -> Self {
+    pub fn with_rotation(self, rotation: Mat3) -> Self {
         let (z, y, x) = rotation.to_euler(EulerRot::ZYX);
 
         // A quarter turn stays exactly that, and zero has no sign.

@@ -157,7 +157,7 @@ fn fetch(context: &Context, address: String, done: impl FnOnce(Result<Vec<u8>, S
     });
 }
 
-const ENDINGS: [&str; 4] = ["stl", "obj", "STL", "OBJ"];
+const ENDINGS: [&str; 6] = ["stl", "obj", "3mf", "STL", "OBJ", "3MF"];
 
 /// Asks for a file, which is sent when it has been read. Nothing is sent when none is chosen.
 #[cfg(not(target_arch = "wasm32"))]

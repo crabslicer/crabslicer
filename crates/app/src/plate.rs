@@ -11,6 +11,7 @@ use crabslicer_view::glam::{Vec2, Vec3};
 
 use crate::job::{Model, Object};
 use crate::place::{self, Placement};
+use crate::project::Found;
 use crate::zone::{Form, Frame, Kept, Zone};
 
 /// Between models, and around them on the bed, in millimetres.
@@ -281,10 +282,68 @@ impl Plate {
 
     /// Adds a model where there is room on a bed of this size, and selects it. Gives its number.
     pub fn add(&mut self, model: Model, bed: [f32; 2]) -> u64 {
+        let item = self.item(model);
+        let id = item.id;
+        self.insert(vec![item], bed);
+
+        id
+    }
+
+    /// Adds what is in a 3MF file, and selects it. With `middle`, which is that of the bed it was arranged on, all stay
+    /// where they are in the file if that is on a bed of this size. Gives whether they did.
+    pub fn add_found(&mut self, found: Vec<Found>, middle: Option<[f32; 2]>, bed: [f32; 2]) -> bool {
+        let mut new = Vec::new();
+
+        for Found { model, paint, zones, placements } in found {
+            let mut first = self.item(model);
+            first.strokes = if paint.is_empty() { 0 } else { self.next_number() };
+            first.paint = paint.into();
+            first.zones =
+                zones.iter().map(|(wish, mesh)| Kept::free(self.next_number(), *wish, mesh)).collect::<Vec<_>>().into();
+
+            for placement in placements {
+                let [x, y] = middle.unwrap_or_default();
+                let at = [placement.at[0] - x, placement.at[1] - y];
+                let mut item =
+                    Item { id: self.next_number(), placement: Placement { at, ..placement }, ..first.clone() };
+
+                // Copies that are as large and turned the same way share what is drawn.
+                let is_same =
+                    |other: &&Item| other.file == item.file && Placement { at, ..other.placement } == item.placement;
+
+                if let Some(other) = new.iter().rev().find(is_same) {
+                    item = Item { id: item.id, placement: item.placement, ..other.clone() };
+                } else {
+                    item.model = item.original.placed(&placement);
+                    item.outline = outline(&item.model.mesh);
+                    item.shape = self.next_number();
+                    self.renew_marks_of(&mut item);
+                    self.renew_zones_of(&mut item);
+                }
+
+                new.push(item);
+            }
+        }
+
+        let stays = middle.is_some() && new.iter().all(|item| item.area().is_on(bed.into()));
+
+        if stays {
+            self.selected = new.iter().map(|item| item.id).collect();
+            self.items.append(&mut new);
+            self.tidy_selection();
+        } else {
+            self.insert(new, bed);
+        }
+
+        stays
+    }
+
+    /// As it is in its file, in the middle of the bed.
+    fn item(&mut self, model: Model) -> Item {
         let [id, file, shape] = [(); 3].map(|()| self.next_number());
         let (original, outline) = (model.clone(), outline(&model.mesh));
 
-        let item = Item {
+        Item {
             id,
             file,
             original,
@@ -298,11 +357,7 @@ impl Plate {
             neighbors: Arc::default(),
             zones: Arc::default(),
             solids: Vec::new(),
-        };
-
-        self.insert(vec![item], bed);
-
-        id
+        }
     }
 
     /// Makes so many copies of each model that is selected, and selects them.
@@ -491,23 +546,32 @@ impl Plate {
 
     /// The shapes around a model are not where they were.
     fn renew_zones(&mut self, id: u64) {
-        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else { return };
+        self.renew(id, Self::renew_zones_of);
+    }
+
+    fn renew_zones_of(&mut self, item: &mut Item) {
         // From the middle of the bed, as the model itself.
         let placement = Placement { at: [0.0; 2], ..item.placement };
         let frame = Frame::new(&placement, &item.original.mesh, &item.model.mesh);
+        let solid = |kept: &Kept| Solid { shape: self.next_number(), mesh: kept.mesh(&frame).into() };
 
-        let solids = item.zones.iter().zip(self.last_number + 1..);
-        item.solids = solids.map(|(kept, shape)| Solid { shape, mesh: kept.mesh(&frame).into() }).collect();
-        self.last_number += item.solids.len() as u64;
+        item.solids = item.zones.iter().map(solid).collect();
     }
 
     /// The shapes of what is painted are not what they were.
     fn renew_marks(&mut self, id: u64) {
-        let numbers = PAINTS.map(|color| (self.next_number(), color));
+        self.renew(id, Self::renew_marks_of);
+    }
 
-        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
-            item.marks = numbers.map(|(number, color)| item.paint.has(color).then_some(number));
-        }
+    fn renew_marks_of(&mut self, item: &mut Item) {
+        item.marks = PAINTS.map(|color| item.paint.has(color).then(|| self.next_number()));
+    }
+
+    fn renew(&mut self, id: u64, change: fn(&mut Self, &mut Item)) {
+        let Some(index) = self.items.iter().position(|item| item.id == id) else { return };
+        let mut item = self.items[index].clone();
+        change(self, &mut item);
+        self.items[index] = item;
     }
 
     /// Ends a step, if anything has changed since the last one.

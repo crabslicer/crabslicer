@@ -14,6 +14,7 @@ crabslicer-gcode = { path = "crates/gcode", default-features = false }
 crabslicer-geometry = { path = "crates/geometry" }
 crabslicer-mesh = { path = "crates/mesh" }
 crabslicer-profiles = { path = "crates/profiles" }
+crabslicer-project = { path = "crates/project" }
 crabslicer-simulation = { path = "crates/simulation" }
 crabslicer-slicing = { path = "crates/slicing", default-features = false }
 crabslicer-supports = { path = "crates/supports", default-features = false }

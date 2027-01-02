@@ -7,6 +7,7 @@
 //!     crabslicer-conformance versions <old reference program> <new reference program> <model>...
 //!     crabslicer-conformance clip <reference program> <rounds> [<kind>...]
 //!     crabslicer-conformance profiles <reference program> <folder of profiles>
+//!     crabslicer-conformance projects <reference program> <3MF file>...
 //!     crabslicer-conformance whole <reference program> <folder of profiles> <model>
 //!     crabslicer-conformance times <reference program> <folder of profiles> <model> <rounds>
 //!
@@ -19,6 +20,7 @@ mod clip;
 mod gcode;
 mod infill;
 mod profiles;
+mod project;
 mod supports;
 mod times;
 mod versions;
@@ -63,6 +65,9 @@ fn main() -> ExitCode {
         ["profiles", reference, folder] => {
             profiles::compare_all(Path::new(reference), Path::new(folder))
         }
+        ["projects", reference, ref files @ ..] if !files.is_empty() => {
+            project::compare(Path::new(reference), files)
+        }
         ["whole", reference, folder, model] => {
             whole::compare(Path::new(reference), Path::new(folder), Path::new(model))
         }
@@ -72,7 +77,7 @@ fn main() -> ExitCode {
         ["clip", reference, rounds, ref kinds @ ..] => clip::compare(Path::new(reference), rounds, kinds),
         _ => Err("usage: crabslicer-conformance compare <reference program> <model>... | print <model>... | \
                   versions <old reference program> <new reference program> <model>... | \
-                  clip <reference program> <rounds> [<kind>...] | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
+                  clip <reference program> <rounds> [<kind>...] | projects <reference program> <3MF file>... | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
                   times <reference program> <folder> <model> <rounds>"
             .into()),
     };

@@ -45,6 +45,9 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
   do so too.
 - **Holes in hollow branches.** OrcaSlicer remembers them by their address, which changes when there are more of them.
   The port remembers their number, and `build.sh` gives the reference enough room that no address changes.
+- **Broken 3MF files.** Paint with a letter that means nothing is left out, where OrcaSlicer reads the letter as a zero.
+  A setting that cannot be understood is as usual, where OrcaSlicer leaves out all that come after it. Objects that are no
+  models, such as supports of other programs, are left out, where OrcaSlicer refuses the file.
 - **What a profile asks for that is not there yet.** Such a setting is changed to the nearest that is
   (`crates/profiles/src/supported.rs`), and `Plan::changes` says so in plain words. OrcaSlicer gets the changed settings
   too when prints are compared.
@@ -63,6 +66,7 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 | Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
 | Print time | `GCodeProcessor` | Done, but for what is listed below |
 | Supports | `SupportMaterial`, `SupportCommon`, `SupportParameters`, `TriangleSelector`, `TreeSupport3D`, `TreeModelVolumes`, `TreeSupportCommon`, `TreeSupport`, part of `MutablePolygon` and of Anti-Grain Geometry; for the lines `Fill/FillConcentric` and parts of `FillBase` and `FillRectilinear` | Normal supports, grid and snug, trees that are organic, slim, strong or hybrid, and rafts below any of them or alone, from the model down to the bed, with dense layers next to the model, also where supports were painted, blocked or asked for with a shape, the lines of them all and their G-code, but for what is listed below |
+| 3MF files | `bbs_3mf`, parts of `Model` and `TriangleMesh` | Models, parts, copies, plates, painted supports, brim ears and settings are read. Nothing is written |
 | Multi-material | | |
 
 Left out of the surfaces so far:
@@ -196,6 +200,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_tree_support.cpp` | `crates/supports/tests/supports/rafts.rs`, `trees.rs`, `branches.rs` | |
 | `fff_print/test_print.cpp`, the one on blocked supports above a raft | `crates/supports/src/trees/volumes.rs` | The rest of that file |
 | `libslic3r/test_triangle_selector.cpp` | `crates/mesh/tests/paint.rs` | |
+| `libslic3r/test_3mf.cpp` | `crates/project/tests/threemf.rs` | Those that write files, and those of textures, CAD recipes and assemblies |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Checking names in branches that are not taken, which only OrcaSlicer's own tools do |
 | `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs`, `planning.rs` | Those of a second filament, several nozzles and Bambu Lab's arcs |
 | `fff_print/test_gcodeprocessor.cpp` of 2.5.5 | `crates/simulation/tests/planning.rs` | All but those of Klipper's saved states and of temperatures |

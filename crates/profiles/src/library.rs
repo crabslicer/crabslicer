@@ -169,6 +169,39 @@ impl Brand {
     }
 }
 
+impl Settings {
+    /// Reads the settings of a project, `Metadata/project_settings.config` in its file. What it does not say is as usual.
+    /// Gives the settings too that cannot be understood, and are as usual instead.
+    pub fn read_project(json: &[u8]) -> Result<(Self, Vec<String>), ProfileError> {
+        let place = "the settings of the project";
+        let json: Json = serde_json::from_slice(json).map_err(|error| ProfileError::new(place, error.to_string()))?;
+        let entries = json.as_object().ok_or_else(|| ProfileError::new(place, "they are not a list of settings"))?;
+        let mut file = File::default();
+        let mut unknown = Vec::new();
+
+        for (key, value) in entries {
+            if file.read_setting(key, value).is_err() {
+                unknown.push(key.clone());
+            }
+        }
+
+        if file.settle_thumbnails().is_err() {
+            file.settings.0.remove("thumbnails");
+            unknown.push("thumbnails".to_owned());
+        }
+
+        let mut settings = Self::default();
+
+        for definition in definitions() {
+            settings.put(definition, definition.usual.clone());
+        }
+
+        settings.apply(&file.settings);
+
+        Ok((settings, unknown))
+    }
+}
+
 /// A preset as its file has it.
 #[derive(Default)]
 struct File {
@@ -203,27 +236,30 @@ impl File {
                 }
                 "version" | "is_custom_defined" | "url" | "type" | "setting_id" | "from" | "description"
                 | "renamed_from" => (),
-                _ => {
-                    let text = match value {
-                        Json::String(text) => text.clone(),
-                        Json::Array(items) => {
-                            let Some((definition, _)) = renamed(key, "") else { continue };
-
-                            joined(items, definition).ok_or_else(|| wrong(key, "is not a list of text"))?
-                        }
-                        // Nothing else is a setting.
-                        _ => continue,
-                    };
-
-                    file.settings.set(key, &text).map_err(|error| wrong(key, &error.problem))?;
-                    file.add_what_else_it_meant(key, &text)?;
-                }
+                _ => file.read_setting(key, value).map_err(|error| wrong(key, &error.problem))?,
             }
         }
 
         file.settle_thumbnails().map_err(|error| wrong("thumbnails", &error))?;
 
         Ok(file)
+    }
+
+    fn read_setting(&mut self, key: &str, value: &Json) -> Result<(), ProfileError> {
+        let text = match value {
+            Json::String(text) => text.clone(),
+            Json::Array(items) => {
+                let Some((definition, _)) = renamed(key, "") else { return Ok(()) };
+
+                joined(items, definition).ok_or_else(|| ProfileError::new(key, "is not a list of text"))?
+            }
+            // Nothing else is a setting.
+            _ => return Ok(()),
+        };
+
+        self.settings.set(key, &text)?;
+
+        self.add_what_else_it_meant(key, &text)
     }
 
     /// G-code for others to include does not always say that it is no more than that, or what it is called. Then its

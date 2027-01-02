@@ -1,0 +1,12 @@
+[package]
+name = "crabslicer-project"
+description = "Reads 3MF files: the models, where they stand, what is painted on them, and the settings of a project"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+crabslicer-mesh.workspace = true
+flate2 = "1.1"
+quick-xml = "0.42"

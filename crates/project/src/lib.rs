@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ported from OrcaSlicer 2.5.5: bbs_3mf.cpp (_load_model_from_file, _generate_volumes_new, _apply_transform),
+// Model.cpp (ModelVolume::center_geometry_after_creation), TriangleMesh.cpp (its_volume).
+
+//! Reads 3MF files, which are what OrcaSlicer saves projects as, and many other programs their models. Works on bytes,
+//! so it needs no file system.
+
+mod model;
+mod settings;
+mod xml;
+mod zip;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use crabslicer_mesh::{Paint, Transform, TriangleMesh};
+
+use crate::model::{Id, Package};
+use crate::settings::ModelSettings;
+use crate::zip::Archive;
+
+pub use crate::settings::Texts;
+
+/// In all objects together, each counted once.
+const MOST_TRIANGLES: usize = 50_000_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectError(String);
+
+impl fmt::Display for ProjectError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProjectError {}
+
+type Result<T> = std::result::Result<T, ProjectError>;
+
+fn error<T>(message: impl Into<String>) -> Result<T> {
+    Err(ProjectError(message.into()))
+}
+
+pub struct Project {
+    pub objects: Vec<Object>,
+
+    /// Of the printer, the process and the filaments, as JSON. Only OrcaSlicer and its relatives write them.
+    pub settings: Option<Vec<u8>>,
+
+    /// Empty if the file says nothing of plates.
+    pub plates: Vec<Plate>,
+
+    /// Written by OrcaSlicer or Bambu Studio, so that the places are those of their bed.
+    pub is_project: bool,
+}
+
+/// What is moved and printed as one.
+pub struct Object {
+    /// Its number in the file, which plates know it by.
+    pub id: i32,
+
+    /// Empty if the file has none.
+    pub name: String,
+    pub parts: Vec<Part>,
+    pub copies: Vec<Copy>,
+    pub brim_ears: Vec<BrimEar>,
+
+    /// Its own, where it differs from the project.
+    pub settings: Texts,
+}
+
+pub struct Part {
+    pub name: String,
+    pub kind: PartKind,
+
+    /// With the middle at the origin.
+    pub mesh: Arc<TriangleMesh>,
+
+    /// From its mesh to the object.
+    pub transform: Transform,
+    pub supports: Paint,
+    pub settings: Texts,
+
+    /// These are painted on it too, but not read.
+    pub has_seam: bool,
+    pub has_colors: bool,
+    pub has_fuzzy_skin: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartKind {
+    Model,
+
+    /// Is cut out of the others.
+    Negative,
+
+    /// Has other settings inside.
+    Modifier,
+    SupportWanted,
+    SupportBlocked,
+
+    /// Says where seams should be.
+    Seam,
+}
+
+pub struct Copy {
+    /// From the object to the bed, whose corner is the origin.
+    pub transform: Transform,
+    pub is_printed: bool,
+}
+
+/// A bed of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plate {
+    pub name: String,
+
+    /// The number of an object, and which of its copies.
+    pub copies: Vec<(i32, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BrimEar {
+    /// In the object.
+    pub at: [f32; 3],
+    pub radius: f32,
+}
+
+impl Project {
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        let archive = Archive::new(bytes)?;
+        let package = Package::read(&archive)?;
+        let triangles: usize = package.shapes.values().map(|shape| shape.mesh.triangles.len()).sum();
+
+        if triangles > MOST_TRIANGLES {
+            return error("it has too many triangles");
+        }
+
+        let settings = match ModelSettings::read(&archive) {
+            Ok(settings) => settings,
+            // Others may call a file the same and mean something else.
+            Err(_) if !package.is_project => ModelSettings::default(),
+            Err(problem) => return Err(problem),
+        };
+
+        let mut objects: Vec<Object> = Vec::new();
+        let mut index_of: HashMap<&Id, usize> = HashMap::new();
+        let mut meshes: Meshes = HashMap::new();
+        let mut ears = settings::brim_ears(&archive)?;
+
+        for item in &package.items {
+            let transform = if is_usable(&item.transform) { item.transform } else { Transform::IDENTITY };
+            let copy = Copy { transform, is_printed: item.is_printed };
+
+            if let Some(&index) = index_of.get(&item.id) {
+                objects[index].copies.push(copy);
+                continue;
+            }
+
+            if !package.shapes.contains_key(&item.id) {
+                return error(format!("object {} is missing", item.id.1));
+            }
+
+            index_of.insert(&item.id, objects.len());
+            let mut object = make_object(&package, &item.id, &settings, &mut meshes)?;
+            object.copies.push(copy);
+            object.brim_ears = ears.remove(&(objects.len() + 1)).unwrap_or_default();
+            objects.push(object);
+        }
+
+        objects.retain(|object| !object.parts.is_empty());
+
+        if objects.is_empty() {
+            return error("it has no models");
+        }
+
+        Ok(Self {
+            objects,
+            settings: settings::project_settings(&archive)?,
+            plates: settings.plates.into_values().collect(),
+            is_project: package.is_project,
+        })
+    }
+}
+
+/// Each mesh with its middle at the origin, and where that was.
+type Meshes = HashMap<Id, (Arc<TriangleMesh>, [f64; 3])>;
+
+fn make_object(package: &Package, id: &Id, settings: &ModelSettings, meshes: &mut Meshes) -> Result<Object> {
+    let own = settings.objects.get(&id.1);
+    let parts_settings = own.map_or(&[][..], |own| &own.parts);
+    let mut parts = Vec::new();
+
+    for (index, (id, within)) in package.parts_of(id)?.into_iter().enumerate() {
+        let shape = &package.shapes[&id];
+        let is_of_shape = |part: &&settings::PartSettings| part.id == id.1;
+        // The same mesh can be there several times, with other settings each.
+        let settings = parts_settings.get(index).filter(is_of_shape);
+        let settings = settings.or_else(|| parts_settings.iter().find(is_of_shape));
+
+        let (mesh, middle) = match meshes.get(&id) {
+            Some(known) => known.clone(),
+            None => {
+                let (mesh, middle) = centered(shape.mesh.clone())?;
+
+                meshes.entry(id.clone()).or_insert((mesh.into(), middle)).clone()
+            }
+        };
+
+        let mut shift = Transform::IDENTITY;
+
+        for axis in 0..3 {
+            shift.0[axis][3] = middle[axis];
+        }
+
+        let mut part = Part {
+            name: String::new(),
+            kind: settings.map_or(PartKind::Model, |settings| settings.kind),
+            mesh,
+            transform: combined(&within, &shift),
+            supports: Paint::default(),
+            settings: Vec::new(),
+            has_seam: shape.has_seam,
+            has_colors: shape.has_colors,
+            has_fuzzy_skin: shape.has_fuzzy_skin,
+        };
+
+        for (triangle, text) in &shape.supports {
+            // One that makes no sense is left as it was.
+            let _ = part.supports.set_text(*triangle, text);
+        }
+
+        for (key, value) in settings.into_iter().flat_map(|settings| &settings.texts) {
+            match key.as_str() {
+                "name" => part.name = value.clone(),
+                "volume_type" | "part_type" => part.kind = PartKind::read(value),
+                "precise_seam_type" if part.kind == PartKind::Modifier => part.kind = PartKind::Seam,
+                "matrix" | "mesh_shared" | "precise_seam_type" => (),
+                _ if key.starts_with("source_") || key.starts_with("precise_seam_config:") => (),
+                _ => part.settings.push((key.clone(), value.clone())),
+            }
+        }
+
+        parts.push(part);
+    }
+
+    let mut object = Object {
+        id: id.1,
+        name: package.shapes[id].name.clone(),
+        parts,
+        copies: Vec::new(),
+        brim_ears: Vec::new(),
+        settings: Vec::new(),
+    };
+
+    for (key, value) in own.into_iter().flat_map(|own| &own.texts) {
+        match key.as_str() {
+            "name" => object.name = value.clone(),
+            "module" => (),
+            _ => object.settings.push((key.clone(), value.clone())),
+        }
+    }
+
+    Ok(object)
+}
+
+/// Moves a mesh so that its middle is at the origin, and turns one that is inside out. Gives where the middle was.
+fn centered(mut mesh: TriangleMesh) -> Result<(TriangleMesh, [f64; 3])> {
+    if mesh.triangles.iter().flatten().any(|&corner| corner as usize >= mesh.vertices.len()) {
+        return error("a triangle has a corner that is not there");
+    }
+
+    if volume(&mesh) < 0.0 {
+        for triangle in &mut mesh.triangles {
+            triangle.swap(1, 2);
+        }
+    }
+
+    let mut low = [f32::MAX; 3];
+    let mut high = [f32::MIN; 3];
+
+    for vertex in &mesh.vertices {
+        for axis in 0..3 {
+            low[axis] = low[axis].min(vertex[axis]);
+            high[axis] = high[axis].max(vertex[axis]);
+        }
+    }
+
+    let middle = [0, 1, 2].map(|axis| (f64::from(low[axis]) + f64::from(high[axis])) * 0.5);
+
+    for vertex in &mut mesh.vertices {
+        for axis in 0..3 {
+            vertex[axis] += -(middle[axis] as f32);
+        }
+    }
+
+    Ok((mesh, middle))
+}
+
+/// Negative for a mesh that is inside out.
+fn volume(mesh: &TriangleMesh) -> f32 {
+    let from = mesh.vertices[0];
+    let minus = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let mut volume = 0.0;
+
+    for triangle in &mesh.triangles {
+        let [a, b, c] = triangle.map(|corner| mesh.vertices[corner as usize]);
+        let (u, v) = (minus(b, a), minus(c, a));
+        let across = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let squared = across[0] * across[0] + across[1] * across[1] + across[2] * across[2];
+        let length = squared.sqrt();
+        let normal = if squared > 0.0 { across.map(|value| value / length) } else { across };
+        let area = (0.5 * f64::from(length)) as f32;
+        let to = minus(a, from);
+        let height = normal[0] * to[0] + normal[1] * to[1] + normal[2] * to[2];
+
+        volume += (area * height) / 3.0;
+    }
+
+    volume
+}
+
+/// Whether it keeps a body a body.
+fn is_usable(transform: &Transform) -> bool {
+    let rows = transform.0;
+    let largest = rows.iter().flat_map(|row| &row[..3]).fold(0.0_f64, |largest, value| largest.max(value.abs()));
+    let [a, b, c] = rows.map(|row| [0, 1, 2].map(|axis| row[axis] / largest));
+
+    let size =
+        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+
+    rows.iter().flatten().all(|value| value.is_finite()) && size.abs() > 1e-14
+}
+
+/// First `second`, then `first`.
+pub fn combined(first: &Transform, second: &Transform) -> Transform {
+    let (a, b) = (first.0, second.0);
+    let mut both = [[0.0; 4]; 3];
+
+    for row in 0..3 {
+        for column in 0..4 {
+            let [x, y, z] = [0, 1, 2].map(|index| a[row][index] * b[index][column]);
+
+            // OrcaSlicer adds up the last row in another order, as two of them are done at once.
+            both[row][column] = if row == 2 { x + (y + z) } else { x + y + z };
+        }
+
+        both[row][3] += a[row][3];
+    }
+
+    Transform(both)
+}

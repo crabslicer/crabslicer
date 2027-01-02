@@ -46,7 +46,7 @@ come out well. But it is one large C++ desktop application, and that knowledge i
 
 ## Quickstart
 
-[Open the app](https://crabslicer.org/app/), drop in an STL or OBJ file, choose your printer, slice, scroll
+[Open the app](https://crabslicer.org/app/), drop in an STL, OBJ or 3MF file, choose your printer, slice, scroll
 through the layers or play the print move by move, and save the G-code.
 
 [Download it](https://crabslicer.org/desktop/) for macOS, Windows or Linux to slice with all of your processor, and to
@@ -110,6 +110,7 @@ own tests are ported too, stage by stage.
 | **[`crabslicer-gcode`](crates/gcode)** | Orders the lines, adds seams, travel, speeds and cooling, and writes G-code. |
 | **[`crabslicer-simulation`](crates/simulation)** | Follows G-code as a printer would, and tells how long each move takes. |
 | **[`crabslicer-profiles`](crates/profiles)** | Reads OrcaSlicer's profiles, fills in their start and end G-code, and plans a print. |
+| **[`crabslicer-project`](crates/project)** | Reads 3MF files: OrcaSlicer's projects, and models of other programs. |
 | **[`crabslicer-view`](crates/view)** | Draws the bed, the model and the sliced lines with wgpu. |
 | **[`crabslicer-app`](crates/app)** | The app, for the desktop and the browser. |
 | **[`crabslicer-conformance`](crates/conformance)** and **[`reference/`](reference)** | Compares the port with the original. |
@@ -138,7 +139,8 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Supports, [straight or as trees of any kind](docs/porting.md#stages), and rafts
 - [x] Supports where you paint them or put a shape, and none where you block them ([#28](https://github.com/crabslicer/crabslicer/issues/28))
 - [ ] Seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
-- [ ] OrcaSlicer's project files ([#9](https://github.com/crabslicer/crabslicer/issues/9)), and profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
+- [x] OrcaSlicer's project files and other 3MF files, [but for what is listed here](docs/app.md#projects) ([#9](https://github.com/crabslicer/crabslicer/issues/9))
+- [ ] Profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
 - [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))
 - [ ] Multi-material ([#11](https://github.com/crabslicer/crabslicer/issues/11))
 - [ ] MCP server ([#13](https://github.com/crabslicer/crabslicer/issues/13)) and slicing service ([#14](https://github.com/crabslicer/crabslicer/issues/14)), [as planned here](docs/service.md), on one crate for the whole job ([#12](https://github.com/crabslicer/crabslicer/issues/12))

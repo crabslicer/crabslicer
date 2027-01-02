@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use crabslicer_mesh::Color;
-use crabslicer_profiles::{Brand, Settings};
+use crabslicer_profiles::{Brand, Plan, Settings};
 use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
@@ -17,16 +17,17 @@ use eframe::egui::{
 use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
 
-use crate::choice::{self, Choice, Choices, Profiles};
+use crate::choice::{self, Choice, Choices, Profiles, in_words};
 use crate::explain::explain;
 use crate::files::{self, Arrived, Opened};
-use crate::job::Model;
+use crate::job::{Model, middle_of_bed};
 use crate::licences::Licences;
 use crate::place::{self, Placement};
 use crate::plate::{Hit, Item, Placed, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::printers_tab::Printers;
+use crate::project::Opening;
 use crate::reader::{Asked, Reader};
 use crate::rings::{Rings, Screen, Turning};
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +38,9 @@ use crate::theme::{self, Icon, Look};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::update::Updates;
 use crate::zone::{Form, Zone};
+
+/// How wide or deep a bed may be, in millimetres.
+const MOST_BED: f64 = 10_000.0;
 
 /// Between panels, and around them.
 const GAP: f32 = 8.0;
@@ -381,6 +385,12 @@ pub struct App {
     /// The model that the page starts with, which makes room for the first one of your own.
     starter: Option<u64>,
     choice: Choice,
+
+    /// What was chosen before the settings of a project came in its place.
+    before_project: Option<Choice>,
+
+    /// What is in the last 3MF file and not used.
+    unused: Vec<String>,
     changes: Changes,
 
     /// How many copies to make at once.
@@ -545,6 +555,8 @@ impl App {
             plate: Plate::default(),
             starter: None,
             choice,
+            before_project: None,
+            unused: Vec::new(),
             changes: Changes::new(),
             copies: 1,
             profiles,
@@ -592,12 +604,17 @@ impl App {
     }
 
     fn open(&mut self, file: Opened, is_sample: bool) {
-        let model = file.and_then(|(name, bytes)| {
-            Model::read(&name, &bytes).map_err(|error| format!("{name} could not be opened: {error}"))
+        let opening = file.and_then(|(name, bytes)| {
+            let opening = match name.rsplit_once('.') {
+                Some((stem, ending)) if ending.eq_ignore_ascii_case("3mf") => Opening::read(stem, &bytes).map(Ok),
+                _ => Model::read(&name, &bytes).map(Err),
+            };
+
+            opening.map_err(|error| format!("{name} could not be opened: {error}"))
         });
 
-        let model = match model {
-            Ok(model) => model,
+        let opening = match opening {
+            Ok(opening) => opening,
             Err(error) => {
                 self.error = Some(error);
 
@@ -618,11 +635,20 @@ impl App {
         }
 
         let is_first = self.plate.is_empty();
-        let id = self.plate.add(model, self.bed.size);
+        self.error = None;
+
+        let id = match opening {
+            Ok(project) => {
+                self.open_project(project, is_first);
+
+                None
+            }
+            Err(model) => Some(self.plate.add(model, self.bed.size)),
+        };
+
         self.running = None;
         self.grabbed = None;
         self.finished = None;
-        self.error = None;
         self.mode = Mode::Prepare;
 
         if is_first {
@@ -633,9 +659,75 @@ impl App {
         }
 
         if std::mem::take(&mut self.awaits_starter) && is_sample && is_first {
-            self.starter = Some(id);
+            self.starter = id;
             self.plate.forget_steps();
         }
+    }
+
+    /// Its settings and places are only used on an empty bed. Otherwise its models are added to those that are there.
+    fn open_project(&mut self, project: Opening, is_first: bool) {
+        let Opening { models, settings, has_places, mut unused } = project;
+        let has_settings = settings.is_some();
+        let mut middle = None;
+
+        if let (Some(settings), true) = (settings, is_first) {
+            let (low, high) = settings.bed();
+            middle = Some([0, 1].map(|axis| (high[axis] + low[axis]) as f32 / 2.0));
+
+            if let Err(error) = self.use_project(settings) {
+                unused.insert(format!("Its settings: {error}"));
+            }
+        } else if has_settings {
+            unused.insert("Its settings, as there were models on the plate".into());
+        }
+
+        let middle = middle.filter(|_| has_places);
+        let stays = self.plate.add_found(models, middle, self.bed.size);
+
+        if has_places && !stays {
+            unused.insert("Where the models stand".into());
+        }
+
+        self.unused = unused.into_iter().collect();
+    }
+
+    /// Goes on with the settings of a project, until something else is chosen.
+    fn use_project(&mut self, settings: Settings) -> Result<(), String> {
+        let (low, high) = settings.bed();
+
+        if !(0..2).all(|axis| (1.0..MOST_BED).contains(&(high[axis] - low[axis]))) {
+            return Err("they have no bed to print on".into());
+        }
+
+        let plan = Plan::from_settings(settings).map_err(in_words)?;
+
+        let name = |key| {
+            let name = plan.settings.texts(key).next().filter(|name| !name.is_empty());
+
+            name.unwrap_or("From the project").to_owned()
+        };
+
+        let chosen = Choice {
+            printer: name("printer_settings_id"),
+            process: name("print_settings_id"),
+            filament: name("filament_settings_id"),
+        };
+
+        self.set_bed(&plan);
+        self.changes.clear();
+        self.choices.chosen = chosen.clone();
+        self.choices.plan = Ok(plan);
+        let before = std::mem::replace(&mut self.choice, chosen);
+        self.before_project.get_or_insert(before);
+
+        Ok(())
+    }
+
+    fn set_bed(&mut self, plan: &Plan) {
+        let (low, high) = plan.settings.bed();
+        let size = [0, 1].map(|axis| (high[axis] - low[axis]) as f32);
+        self.bed = Bed { middle: middle_of_bed(plan), size };
+        self.view.set_bed(&self.graphics.device, size);
     }
 
     fn place(&mut self, id: u64, placement: Placement) {
@@ -704,6 +796,7 @@ impl App {
         self.grabbed = None;
 
         if self.plate.is_empty() {
+            self.unused.clear();
             self.running = None;
             self.finished = None;
             self.tool = None;
@@ -802,7 +895,22 @@ impl App {
             }
             _ => {
                 self.profiles.open(name, &bytes)?;
-                self.choose(&self.choice.clone());
+
+                let Some(before) = &self.before_project else {
+                    self.choose(&self.choice.clone());
+
+                    return Ok(None);
+                };
+
+                // The project stays as it is, but there may be something else to choose now.
+                let choices = self.profiles.choose(before)?;
+                self.before_project = Some(choices.chosen);
+
+                self.choices = Choices {
+                    chosen: self.choice.clone(),
+                    plan: std::mem::replace(&mut self.choices.plan, Err(String::new())),
+                    ..choices
+                };
 
                 Ok(None)
             }
@@ -825,13 +933,11 @@ impl App {
                     self.changes.clear();
                 }
 
+                self.before_project = None;
+
                 match &choices.plan {
                     Ok(plan) => {
-                        let (low, high) = plan.settings.bed();
-                        let size = [0, 1].map(|axis| (high[axis] - low[axis]) as f32);
-                        let middle = [0, 1].map(|axis| (high[axis] + low[axis]) as f32 / 2.0);
-                        self.bed = Bed { middle, size };
-                        self.view.set_bed(&self.graphics.device, size);
+                        self.set_bed(plan);
                         self.error = None;
                     }
                     Err(error) => self.error = Some(format!("Could not use these profiles: {error}")),
@@ -1950,6 +2056,11 @@ impl App {
 
         if let Some(index) = show_list(ui, look, &mut self.list, "Brand", brand, &brands) {
             self.brand = self.brands[index].0.clone();
+
+            if let Some(before) = self.before_project.take() {
+                self.choice = before;
+            }
+
             self.load(ui.ctx(), self.brand.clone());
         }
 
@@ -1967,7 +2078,35 @@ impl App {
         }
 
         if wanted != self.choices.chosen {
+            // What only the project has cannot be chosen again.
+            if let Some(before) = &self.before_project {
+                for (names, wanted, before) in [
+                    (&self.choices.printers, &mut wanted.printer, &before.printer),
+                    (&self.choices.processes, &mut wanted.process, &before.process),
+                    (&self.choices.filaments, &mut wanted.filament, &before.filament),
+                ] {
+                    if !names.contains(wanted) {
+                        wanted.clone_from(before);
+                    }
+                }
+            }
+
             self.choose(&wanted);
+        }
+
+        if self.before_project.is_some() {
+            let text = "These settings are the project's own, until you choose another here.";
+            ui.label(RichText::new(text).color(look.dim));
+        }
+
+        if !self.unused.is_empty() {
+            let title = format!("In the file, but not used ({})", self.unused.len());
+
+            egui::CollapsingHeader::new(title).default_open(true).show(ui, |ui| {
+                for what in &self.unused {
+                    ui.label(RichText::new(what).color(look.dim));
+                }
+            });
         }
     }
 
@@ -3139,7 +3278,7 @@ impl eframe::App for App {
 
         // Not before the profiles of the last time are open.
         if self.arriving.is_none() {
-            let Choice { printer, process, filament } = &self.choice;
+            let Choice { printer, process, filament } = self.before_project.as_ref().unwrap_or(&self.choice);
             storage.set_string(REMEMBERED, [&self.brand, printer, process, filament].map(|name| &name[..]).join("\n"));
         }
     }

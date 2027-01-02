@@ -44,15 +44,18 @@ impl Model {
     pub fn read(name: &str, bytes: &[u8]) -> Result<Self, String> {
         let is_obj = name.to_ascii_lowercase().ends_with(".obj");
 
-        let mut mesh = if is_obj { read_obj(&String::from_utf8_lossy(bytes)) } else { read_stl(bytes) }
+        let mesh = if is_obj { read_obj(&String::from_utf8_lossy(bytes)) } else { read_stl(bytes) }
             .map_err(|error| error.to_string())?;
 
+        Self::from_mesh(name.rsplit_once('.').map_or(name, |(stem, _)| stem), mesh)
+    }
+
+    pub fn from_mesh(name: &str, mut mesh: TriangleMesh) -> Result<Self, String> {
         if mesh.triangles.is_empty() {
             return Err("the file has no triangles".into());
         }
 
         let size = stand(&mut mesh);
-        let name = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
 
         Ok(Self { name: name.into(), mesh: mesh.into(), size })
     }

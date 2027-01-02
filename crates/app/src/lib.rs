@@ -21,6 +21,7 @@ mod print_view;
 mod printers;
 #[cfg(not(target_arch = "wasm32"))]
 mod printers_tab;
+mod project;
 mod reader;
 mod rings;
 #[cfg(not(target_arch = "wasm32"))]
