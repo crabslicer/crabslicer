@@ -172,6 +172,17 @@ awk '/^static (std::vector<unsigned char> rasterize_polygons|Polygons contours_s
     "$SOURCE/src/libslic3r/Support/SupportMaterial.cpp" | sed "s/std::sort(/$SORT(/g" | copy build/support_grid.inc
 grep -q 'smooth_outward(closing(' build/support_grid.inc
 
+# What is painted on a model, and the shapes that say where supports go, for support_areas.cpp.
+{
+    awk '/^(indexed_triangle_set|void|bool|std::string) FacetsAnnotation::(get_facets|get_facets_strict|has_facets|set_triangle_from_string)\(const ModelVolume& mv, EnforcerBlockerType|^void FacetsAnnotation::set_triangle_from_string\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+        "$SOURCE/src/libslic3r/Model.cpp"
+    awk '/^static std::vector<ExPolygons> slice_volume\(/ && !seen { seen = inside = 1 } /^std::vector<Polygons> PrintObject::slice_support_volumes\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+        "$SOURCE/src/libslic3r/PrintObjectSlice.cpp"
+} | copy build/asked_supports.inc
+grep -q 'selector.get_facets_strict(type)' build/asked_supports.inc
+grep -q 'bitstream.insert\|bitstream.push_back' build/asked_supports.inc
+grep -q 'merge_layers\[i\] = true' build/asked_supports.inc
+
 # What an automatic brim wants to know of the material and the speeds.
 awk '/^void Model::set(PrintSpeedTable|ExtruderParams)\(|^double Model::(findMaxSpeed|getThermalLength)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
     "$SOURCE/src/libslic3r/Model.cpp" | copy build/model_brim.inc
@@ -221,7 +232,7 @@ for file in "${FILES[@]}"; do
     case "$file" in
     */Tree*) newer+=(build/Support/Tree*.hpp) ;;
     */*) ;;
-    *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc build/support_grid.inc build/Support/Tree*) ;;
+    *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc build/support_grid.inc build/asked_supports.inc build/Support/Tree*) ;;
     esac
     if [ ! -e "$object" ] || [ -n "$(find "${newer[@]}" -newer "$object")" ]; then
         while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.1; done

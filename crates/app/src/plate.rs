@@ -3,8 +3,9 @@
 //! The models on the bed: which there are, where they stand, and which are selected. Each step can be undone.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
 
-use crabslicer_mesh::TriangleMesh;
+use crabslicer_mesh::{Brush, Color, Paint, TriangleMesh, face_neighbors};
 use crabslicer_view::glam::{Vec2, Vec3};
 
 use crate::job::{Model, Object};
@@ -17,6 +18,9 @@ const GAP: f32 = 5.0;
 const PRECISION: f32 = 0.01;
 
 const MOST_STEPS: usize = 100;
+
+/// What can be painted: where supports should be, and where not.
+const PAINTS: [Color; 2] = [Color::WANTED, Color::BLOCKED];
 
 #[derive(Clone)]
 pub struct Item {
@@ -37,18 +41,54 @@ pub struct Item {
     /// Around the model as seen from above, counter-clockwise.
     outline: Vec<Vec2>,
     pub placement: Placement,
+
+    /// Where it should have supports, and where not.
+    paint: Arc<Paint>,
+
+    /// The same only if `paint` is. Zero if nothing is painted.
+    strokes: u64,
+
+    /// Shapes of what is painted, for each of [`PAINTS`] that there is any of.
+    marks: [Option<u64>; 2],
+
+    /// The triangles beside each, which are the same for all copies and sizes.
+    neighbors: Arc<OnceLock<Vec<[Option<usize>; 3]>>>,
 }
 
 impl PartialEq for Item {
     /// The rest follows from these.
     fn eq(&self, other: &Self) -> bool {
-        (self.id, self.placement) == (other.id, other.placement)
+        (self.id, self.placement, self.strokes) == (other.id, other.placement, other.strokes)
     }
 }
 
 impl Item {
     pub fn at(&self) -> Vec2 {
         self.placement.at.into()
+    }
+
+    pub fn is_painted(&self) -> bool {
+        self.strokes != 0
+    }
+
+    /// The shapes of what is painted, each with the color of [`PAINTS`].
+    pub fn marks(&self) -> impl Iterator<Item = (u64, Color)> {
+        self.marks.into_iter().zip(PAINTS).filter_map(|(shape, color)| Some((shape?, color)))
+    }
+
+    /// The corners of all triangles of a mark, which is just above the model so that it can be seen.
+    pub fn mark_corners(&self, color: Color) -> Vec<[f32; 3]> {
+        /// In millimetres.
+        const ABOVE: f32 = 0.03;
+
+        let lifted = self.paint.pieces(&self.model.mesh, color).into_iter().flat_map(|corners| {
+            let [a, b, c] = corners.map(Vec3::from);
+            let up = (b - a).cross(c - a).normalize_or_zero() * ABOVE;
+
+            [a, b, c].map(|corner| (corner + up).to_array())
+        });
+
+        lifted.collect()
     }
 
     fn area(&self) -> Area {
@@ -133,6 +173,9 @@ pub struct Hit {
     pub place: Vec3,
 }
 
+/// The file of a model, what is painted on it, and where it stands.
+pub type Placed = (u64, u64, Placement);
+
 #[derive(Default)]
 pub struct Plate {
     items: Vec<Item>,
@@ -208,7 +251,22 @@ impl Plate {
     pub fn add(&mut self, model: Model, bed: [f32; 2]) -> u64 {
         let [id, file, shape] = [(); 3].map(|()| self.next_number());
         let (original, outline) = (model.clone(), outline(&model.mesh));
-        self.insert(vec![Item { id, file, original, model, shape, outline, placement: Placement::default() }], bed);
+
+        let item = Item {
+            id,
+            file,
+            original,
+            model,
+            shape,
+            outline,
+            placement: Placement::default(),
+            paint: Arc::default(),
+            strokes: 0,
+            marks: [None; 2],
+            neighbors: Arc::default(),
+        };
+
+        self.insert(vec![item], bed);
 
         id
     }
@@ -286,6 +344,42 @@ impl Plate {
             item.outline = outline(&item.model.mesh);
             item.shape = shape;
             self.last_number = shape;
+            self.renew_marks(id);
+        }
+    }
+
+    /// Paints around a place on a model, which is in this triangle. `radius` is in millimetres.
+    pub fn paint(&mut self, hit: &Hit, radius: f32, color: Color) {
+        let strokes = self.last_number + 1;
+        let Some(item) = self.items.iter_mut().find(|item| item.id == hit.id) else { return };
+        let mesh = &item.model.mesh;
+        let neighbors = item.neighbors.get_or_init(|| face_neighbors(mesh));
+        let brush = Brush { middle: (hit.place - item.at().extend(0.0)).to_array(), radius };
+
+        if Arc::make_mut(&mut item.paint).brush(mesh, neighbors, hit.triangle, &brush, color) {
+            item.strokes = if item.paint.is_empty() { 0 } else { strokes };
+            self.last_number = strokes;
+            self.renew_marks(hit.id);
+        }
+    }
+
+    /// Takes all paint off the models that are selected.
+    pub fn clear_paint(&mut self) {
+        let selected = &self.selected;
+
+        for item in self.items.iter_mut().filter(|item| selected.contains(&item.id)) {
+            item.paint = Arc::default();
+            item.strokes = 0;
+            item.marks = [None; 2];
+        }
+    }
+
+    /// The shapes of what is painted are not what they were.
+    fn renew_marks(&mut self, id: u64) {
+        let numbers = PAINTS.map(|color| (self.next_number(), color));
+
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.marks = numbers.map(|(number, color)| item.paint.has(color).then_some(number));
         }
     }
 
@@ -382,23 +476,26 @@ impl Plate {
     }
 
     /// The same for the same models in the same places.
-    pub fn contents(&self) -> Vec<(u64, Placement)> {
-        self.items.iter().map(|item| (item.file, item.placement)).collect()
+    pub fn contents(&self) -> Vec<Placed> {
+        self.items.iter().map(|item| (item.file, item.strokes, item.placement)).collect()
     }
 
-    /// What is to be printed. Copies with the same size and rotation are one object.
+    /// What is to be printed. Copies with the same size, rotation and paint are one object.
     pub fn objects(&self) -> Vec<Object> {
         let mut objects: Vec<(&Item, Object)> = Vec::new();
 
         for item in &self.items {
             let at = item.placement.at;
 
-            let is_same =
-                |other: &Item| other.file == item.file && Placement { at, ..other.placement } == item.placement;
+            let is_same = |other: &Item| {
+                (other.file, other.strokes) == (item.file, item.strokes)
+                    && Placement { at, ..other.placement } == item.placement
+            };
 
             match objects.iter_mut().find(|(other, _)| is_same(other)) {
                 Some((_, object)) => object.places.push(at),
-                None => objects.push((item, Object { model: item.model.clone(), places: vec![at] })),
+                None => objects
+                    .push((item, Object { model: item.model.clone(), paint: item.paint.clone(), places: vec![at] })),
             }
         }
 
@@ -732,5 +829,74 @@ mod tests {
 
         assert!(hit.id == plate.items()[1].id && hit.place.abs_diff_eq(Vec3::new(40.0, 1.0, 5.0), 1e-3));
         assert!(from(0.0, Vec3::NEG_Z).is_none());
+    }
+
+    /// On the top of a model.
+    fn paint_top(plate: &mut Plate, index: usize, color: Color) {
+        let above = plate.items()[index].at().extend(100.0);
+        let hit = plate.pick(above, Vec3::NEG_Z).unwrap();
+
+        plate.paint(&hit, 3.0, color);
+    }
+
+    #[test]
+    fn paint_goes_with_a_model_and_can_be_undone() {
+        let mut plate = Plate::default();
+        plate.add(cube(), BED);
+        plate.settle();
+
+        let plain = plate.contents();
+
+        paint_top(&mut plate, 0, Color::WANTED);
+        plate.settle();
+
+        let painted = plate.contents();
+        let item = &plate.items()[0];
+        let marks: Vec<(u64, Color)> = item.marks().collect();
+
+        assert!(painted != plain && item.is_painted());
+        assert!(matches!(marks[..], [(_, Color::WANTED)]));
+
+        // Just above the top, and no wider than the brush and a bit.
+        let corners = item.mark_corners(Color::WANTED);
+
+        assert!(corners.len() > 30);
+        assert!(corners.iter().all(|&[x, y, z]| x.hypot(y) < 4.0 && (z - 20.03).abs() < 1e-3));
+
+        // It is as large as the model, and is drawn anew.
+        let id = item.id;
+        plate.place(id, Placement { scale: 200.0, ..Placement::default() });
+
+        let item = &plate.items()[0];
+        let widest = item.mark_corners(Color::WANTED).iter().map(|[x, y, _]| x.hypot(*y)).fold(0.0, f32::max);
+
+        assert!(widest > 6.0 && widest < 8.0);
+        assert!(item.marks().next() != marks.first().copied());
+
+        // A copy has it too, and both are one object until one of them is painted again.
+        plate.copy_selected(1, BED);
+
+        assert_eq!(plate.objects().len(), 1);
+
+        paint_top(&mut plate, 1, Color::BLOCKED);
+
+        assert_eq!(plate.objects().len(), 2);
+        assert_eq!([0, 1].map(|index| plate.items()[index].marks().count()), [1, 2]);
+
+        plate.settle();
+        plate.undo();
+        plate.undo();
+
+        assert_eq!(plate.contents(), plain);
+
+        plate.redo();
+
+        assert!(plate.contents()[0].1 == painted[0].1);
+
+        // Without any paint it is the model that it was.
+        plate.select_all();
+        plate.clear_paint();
+
+        assert!(plate.items().iter().all(|item| !item.is_painted() && item.marks().next().is_none()));
     }
 }

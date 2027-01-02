@@ -4,13 +4,18 @@
 
 //! Finds the parts of a model that need something below them.
 
-use crabslicer_clipper::{ClipError, Corner, FillRule, Operation, clip_to_regions, offset, offset_to_regions};
+use crabslicer_clipper::{
+    ClipError, Corner, FillRule, Operation, clip_to_regions, offset, offset_polygons, offset_to_regions,
+};
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, math};
 use crabslicer_toolpaths::ToolpathError;
 
 use crate::bridges::without_bridges;
 use crate::params::Degrees;
-use crate::{Model, SupportParams, Threshold, do_overlap, for_each, grow, intersect, overlaps, polygons, subtract};
+use crate::requests::of_layer;
+use crate::{
+    Model, SupportParams, Threshold, do_overlap, for_each, grow, intersect, overlaps, polygons, subtract, unite,
+};
 
 /// What is larger than this in both directions holds itself, in millimetres.
 pub(crate) const WELL_HELD: f64 = 6.0;
@@ -29,19 +34,16 @@ pub(crate) const LONGEST_REACH: f64 = 3.0;
 pub(crate) struct Overhangs {
     /// Those that turned out to be small are left as empty regions.
     pub regions: Vec<Region>,
-    pub tails: Vec<Tail>,
+
+    /// Small parts of the layer that stand on nothing, or only on another tail.
+    pub tails: Vec<Region>,
+
+    /// From where each tail begins to the top of this layer, in millimetres. As in OrcaSlicer, this is from before
+    /// parts of the tails were blocked, so it may have more or fewer entries than there are tails.
+    pub tail_heights: Vec<f32>,
 
     /// Regions that reach far out.
     far: Vec<Region>,
-}
-
-/// A small part of a layer that stands on nothing, or only on another tail.
-#[derive(Clone, Debug)]
-pub(crate) struct Tail {
-    pub region: Region,
-
-    /// From where the tail begins to the top of this layer, in millimetres.
-    pub height: f32,
 }
 
 /// Of each layer, in the order of the layers. All of the first one needs a raft if there is one, and nothing otherwise.
@@ -86,10 +88,10 @@ pub(crate) fn find_overhangs(
 fn above_raft(model: &Model, params: &SupportParams) -> Overhangs {
     let largest = params.scale.scaled(WELL_HELD);
     let is_small = |region: &Region| size_of(std::slice::from_ref(region)).iter().any(|&size| size as f64 <= largest);
-    let tail = |region: &Region| Tail { region: region.clone(), height: model.height(0) as f32 };
-    let tails = model.layers[0].iter().filter(|region| is_small(region)).map(tail).collect();
+    let tails: Vec<Region> = model.layers[0].iter().filter(|region| is_small(region)).cloned().collect();
+    let tail_heights = vec![model.height(0) as f32; tails.len()];
 
-    Overhangs { regions: model.layers[0].clone(), tails, far: Vec::new() }
+    Overhangs { regions: model.layers[0].clone(), tails, tail_heights, far: Vec::new() }
 }
 
 fn overhangs_of(
@@ -134,12 +136,19 @@ fn overhangs_of(
         }
     }
 
+    let tail_heights = vec![model.height(layer) as f32; tails.len()];
+
+    if let Some(blocked) = blocked_in(model, layer, params)?.filter(|_| !overhangs.is_empty()) {
+        overhangs = subtract(&overhangs, &blocked)?;
+        tails = subtract_polygons(&tails, &blocked)?;
+    }
+
     if !overhangs.is_empty() && params.leaves_out_bridges {
         overhangs = without_bridges(&overhangs, model, layer, params)?;
     }
 
     let is_narrow = |overhangs: &[Polygon]| -> Result<bool, ClipError> {
-        let least = crabslicer_clipper::offset_polygons(overhangs, share(width, -0.1), Corner::default())?;
+        let least = offset_polygons(overhangs, share(width, -0.1), Corner::default())?;
 
         Ok(least.is_empty())
     };
@@ -151,13 +160,31 @@ fn overhangs_of(
     }
 
     let regions = crabslicer_clipper::unite(&overhangs, FillRule::NonZero)?;
-    let height = model.height(layer) as f32;
 
     // Nothing but what is small asks for these.
     let far =
         if params.leaves_out_small { far_ones(&regions, model, layer, width.max(reach), params)? } else { vec![] };
 
-    Ok(Overhangs { regions, tails: tails.into_iter().map(|region| Tail { region, height }).collect(), far })
+    Ok(Overhangs { regions, tails, tail_heights, far })
+}
+
+/// Where nothing of a layer should be held, and a little around that. `None` if that is nowhere.
+///
+/// What is painted gives no more than what lies between two layers, which would leave narrow strips.
+fn blocked_in(model: &Model, layer: usize, params: &SupportParams) -> Result<Option<Vec<Polygon>>, ClipError> {
+    /// In millimetres.
+    const MARGIN: f64 = 0.1;
+
+    match of_layer(&model.requests.blocked, layer) {
+        Some(blocked) if !blocked.is_empty() => {
+            Ok(Some(offset_polygons(&unite(blocked)?, params.scaled(MARGIN), Corner::default())?))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn subtract_polygons(regions: &[Region], others: &[Polygon]) -> Result<Vec<Region>, ClipError> {
+    clip_to_regions(Operation::Difference, regions.iter().flat_map(Region::polygons), others, FillRule::NonZero)
 }
 
 /// How far a layer may reach beyond the one below, in units. Zero if not at all.
@@ -279,12 +306,20 @@ fn extend_tails(
     found: &mut [Overhangs],
 ) -> Result<(), ToolpathError> {
     let (lower, upper) = found.split_at_mut(layer);
-    let (below, own) = (&lower[layer - 1].tails, &mut upper[0]);
+    let (below, own) = (&lower[layer - 1], &mut upper[0]);
+    let blocked = blocked_in(model, layer, params)?;
 
     for region in &model.layers[layer] {
-        if let Some(height) = extended_tail(region, below, model.height(layer), params)? {
-            own.regions.extend(subtract_regions(std::slice::from_ref(region), &model.layers[layer - 1])?);
-            own.tails.push(Tail { region: region.clone(), height });
+        if let Some(height) = extended_tail(region, &below.tails, &below.tail_heights, model.height(layer), params)? {
+            let mut overhangs = subtract_regions(std::slice::from_ref(region), &model.layers[layer - 1])?;
+
+            if let Some(blocked) = &blocked {
+                overhangs = subtract_polygons(&overhangs, blocked)?;
+            }
+
+            own.regions.extend(overhangs);
+            own.tails.push(region.clone());
+            own.tail_heights.push(height);
         }
     }
 
@@ -294,7 +329,8 @@ fn extend_tails(
 /// How high the tail is that an island of a layer, itself `height` high, is part of. `None` if it is part of none.
 pub(crate) fn extended_tail(
     region: &Region,
-    below: &[Tail],
+    below: &[Region],
+    heights: &[f32],
     height: f64,
     params: &SupportParams,
 ) -> Result<Option<f32>, ToolpathError> {
@@ -304,8 +340,7 @@ pub(crate) fn extended_tail(
 
     let scaled = |length: f64| params.scale.scaled(length);
     let island = std::slice::from_ref(region);
-    let tails: Vec<Region> = below.iter().map(|tail| tail.region.clone()).collect();
-    let held = intersect_regions(island, &tails)?;
+    let held = intersect_regions(island, below)?;
 
     if held.is_empty() || size_of(&held).iter().all(|&size| size as f64 > scaled(WELL_HELD)) {
         return Ok(None);
@@ -313,9 +348,9 @@ pub(crate) fn extended_tail(
 
     let mut height = height as f32;
 
-    for tail in below {
-        if overlaps(&tail.region, region)? {
-            height += tail.height;
+    for (tail, tail_height) in below.iter().zip(heights) {
+        if overlaps(tail, region)? {
+            height += tail_height;
             break;
         }
     }
@@ -324,9 +359,9 @@ pub(crate) fn extended_tail(
         return Ok(None);
     }
 
-    let beyond = subtract_regions(island, &tails)?;
+    let beyond = subtract_regions(island, below)?;
     let [width, depth] = size_of(&beyond);
-    let [tails_width, tails_depth] = size_of(&tails);
+    let [tails_width, tails_depth] = size_of(below);
     let most = scaled(TAIL_GROWTH) as i64;
     let widest = (-5.0 * scaled(params.line_width)) as f32;
 
@@ -431,7 +466,7 @@ fn leave_out_small(
 
 fn has_tail(cluster: &Cluster, found: &[Overhangs]) -> Result<bool, ClipError> {
     for tail in found[cluster.first..=cluster.last].iter().flat_map(|overhangs| &overhangs.tails) {
-        if do_overlap(std::slice::from_ref(&tail.region), &cluster.shadow)? {
+        if do_overlap(std::slice::from_ref(tail), &cluster.shadow)? {
             return Ok(true);
         }
     }

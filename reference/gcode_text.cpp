@@ -51,7 +51,6 @@ std::vector<unsigned int> Print::extruders(bool) const { return { 0 }; }
 Points Print::first_layer_wipe_tower_corners(bool) const { return {}; }
 std::vector<size_t> Print::layers_sorted_for_object(float, float, std::vector<LayerPtrs> &, std::vector<BoundingBox> &,
                                                     VecOfPoints &) { not_here(); }
-indexed_triangle_set FacetsAnnotation::get_facets(const ModelVolume &, EnforcerBlockerType) const { not_here(); }
 void AvoidCrossingPerimeters::init_layer(const Layer &) { not_here(); }
 Polyline AvoidCrossingPerimeters::travel_to(const GCode &, const Point &, bool *) { not_here(); }
 bool RetractWhenCrossingPerimeters::travel_inside_internal_regions(const Layer &, const Polyline &) { not_here(); }
@@ -67,11 +66,6 @@ bool WipeTower2::use_gap_wall(const PrintConfig &) { not_here(); }
 bool WipeTower2::wait_for_temp_enabled(const PrintConfig &) { not_here(); }
 const char *flush_planner_queue_command(GCodeFlavor) { not_here(); }
 std::vector<ExPolygons> PrintObject::slice_single_volume_regions(const ModelVolume *) const { not_here(); }
-TriangleSelector::TriangleSelector(const TriangleMesh &mesh, float) : m_mesh(mesh) { not_here(); }
-void TriangleSelector::deserialize(const TriangleSplittingData &, bool, EnforcerBlockerType, EnforcerBlockerType,
-                                   EnforcerBlockerType) { not_here(); }
-indexed_triangle_set TriangleSelector::get_facets(EnforcerBlockerType) const { not_here(); }
-indexed_triangle_set TriangleSelector::get_facets_strict(EnforcerBlockerType, std::vector<int> *) const { not_here(); }
 bool TimelapsePosPicker::get_is_clear_to_x0(const PosPickCtx &) { not_here(); }
 ExclusionVolumeTravelAvoidance::Result ExclusionVolumeTravelAvoidance::route(const Polyline &, double, double, int) { not_here(); }
 bool ExclusionVolumeTravelAvoidance::empty() const { return true; }

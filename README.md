@@ -86,7 +86,7 @@ Where a profile asks for one of them, both slicers get the nearest setting that 
 
 | What is ported, against OrcaSlicer 2.5.5 | Compared | Identical |
 |---|---|---|
-| **Layers**, from 73 models sliced 517 ways, 268 of them all the way to G-code, with supports and rafts | 5,939,832 | 5,939,832 |
+| **Layers**, from 73 models sliced 544 ways, 268 of them all the way to G-code, with supports and rafts | 6,304,577 | 6,304,577 |
 | **Random polygons**, united, cut, offset, split into surfaces and given walls | 1,999,383 | 1,999,383 |
 | **Profiles**: every printer, quality and filament, with all of its settings | 12,795 | 12,795 |
 | **Whole prints**, of one model with each of 1,170 printers and of 22 more with every fifth, a third with supports and a fifth with a raft | 6,357 | 6,357 |
@@ -136,6 +136,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Lines in the gaps of classic walls and of solid areas ([#3](https://github.com/crabslicer/crabslicer/issues/3))
 - [ ] The other infill patterns ([#5](https://github.com/crabslicer/crabslicer/issues/5))
 - [x] Supports, [straight or as trees of any kind](docs/porting.md#stages), and rafts
+- [x] Supports where you paint them, and none where you block them ([#28](https://github.com/crabslicer/crabslicer/issues/28))
 - [ ] Seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
 - [ ] OrcaSlicer's project files ([#9](https://github.com/crabslicer/crabslicer/issues/9)), and profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
 - [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))

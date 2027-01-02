@@ -42,6 +42,7 @@ static void print(const char *kind, const Polygon &polygon)
 }
 
 JobText job_text;
+JobModel job_model;
 
 int main(int argc, char **argv)
 {
@@ -102,6 +103,8 @@ int main(int argc, char **argv)
     for (int row = 0; row < 3; ++ row)
         for (int column = 0; column < 4; ++ column)
             params.trafo.matrix()(row, column) = matrix[4 * row + column];
+
+    job_model = { mesh, params.trafo, heights };
 
     if (header[4] == 0) {
         for (const Polygons &layer : slice_mesh(mesh, heights, params)) {

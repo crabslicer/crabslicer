@@ -24,6 +24,16 @@ struct JobText
 
 extern JobText job_text;
 
+// The model as it was before it was cut, how it was placed for that, and where it was cut.
+struct JobModel
+{
+    indexed_triangle_set mesh;
+    Slic3r::Transform3d  place;
+    std::vector<float>   heights;
+};
+
+extern JobModel job_model;
+
 // Those of the settings that this part of the configuration has.
 template<class Config> void apply_job_settings(Config &config)
 {

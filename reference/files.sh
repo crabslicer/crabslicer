@@ -12,7 +12,7 @@ PLAIN=(libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox Cl
     Preset PresetBundle AppConfig Geometry/Voronoi Geometry/VoronoiUtils Arachne/SkeletalTrapezoidationGraph Arachne/WallToolPaths \
     Arachne/BeadingStrategy/{BeadingStrategy,BeadingStrategyFactory,DistributedBeadingStrategy,LimitedBeadingStrategy} \
     Arachne/BeadingStrategy/{OuterWallInset,Redistribute,Widening}BeadingStrategy Arachne/utils/{ExtrusionLine,PolylineStitcher,SquareGrid} \
-    MinimumSpanningTree)
+    MinimumSpanningTree TriangleSelector)
 
 # With the changes that build.sh makes, which PerimeterGenerator.cpp gets too, and single functions of others.
 CHANGED=(TriangleMesh TriangleMeshSlicer PrintObject LayerRegion Algorithm/RegionExpansion Fill/Fill Fill/FillBase \

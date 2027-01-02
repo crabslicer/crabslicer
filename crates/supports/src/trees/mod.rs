@@ -161,12 +161,22 @@ pub(crate) fn find_tree_areas(
     tree: &TreeParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<SupportAreas, ToolpathError> {
+    /// The radius in millimetres of what stands for a place on a wall.
+    const SPOT: f64 = 0.5;
+
     let settings = Settings::new(params, tree, model)?;
     let mut overhangs = vec![Vec::new(); settings.layers_below_model()];
 
     if params.has_supports() {
         for layer in find_tree_overhangs(model, params, tree, is_cancelled)? {
             overhangs.push(layer.with_wide_tails(params)?);
+        }
+
+        // What should be held on upright walls.
+        let spot = round_circle(params.scale.scaled(SPOT));
+
+        for (overhangs, points) in overhangs[settings.layers_below_model()..].iter_mut().zip(&model.requests.on_walls) {
+            overhangs.extend(points.iter().map(|point| moved(&spot, point.place)));
         }
     }
 
@@ -452,6 +462,15 @@ fn circle(radius: f64, corners: usize) -> Polygon {
     };
 
     Polygon::new((0..corners).map(corner).collect())
+}
+
+/// With as many corners as it takes to stay within 25 nm of a true circle.
+fn round_circle(radius: f64) -> Polygon {
+    const TOLERANCE: f64 = 25.0;
+
+    let corners = (2.0 * std::f64::consts::PI / (2.0 * math::acos(1.0 - TOLERANCE / radius))).ceil() as usize;
+
+    circle(radius, corners)
 }
 
 fn moved(polygon: &Polygon, to: Point) -> Polygon {

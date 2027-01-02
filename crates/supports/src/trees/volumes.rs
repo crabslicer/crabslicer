@@ -12,6 +12,7 @@ use crabslicer_toolpaths::ToolpathError;
 
 use super::settings::{Settings, divide_up};
 use super::{MITER, grow_united, simplified, unite_both};
+use crate::requests::of_layer;
 use crate::{EPSILON, Model, for_each, intersect, polygons, subtract, unite};
 
 pub(crate) type Areas = Arc<Vec<Polygon>>;
@@ -69,6 +70,9 @@ pub(crate) struct Volumes<'a> {
     is_cancelled: &'a (dyn Fn() -> bool + Sync),
     outlines: Vec<Vec<Polygon>>,
 
+    /// What branches stay out of, as if it were part of the model. Empty if there is nothing of that kind.
+    kept_clear: Vec<Vec<Polygon>>,
+
     /// Steps in which branches move, a little less than they may.
     fast: i64,
     slow: i64,
@@ -107,10 +111,15 @@ impl<'a> Volumes<'a> {
             None => Ok(Vec::new()),
         })?;
 
+        let clear = &model.requests.kept_clear;
+        let on_raft = if clear.is_empty() { 0 } else { below };
+        let clear = std::iter::repeat_n(Ok(Vec::new()), on_raft).chain(clear.iter().map(|areas| unite(areas)));
+
         let mut volumes = Self {
             settings,
             is_cancelled,
             outlines,
+            kept_clear: clear.collect::<Result<_, _>>()?,
             fast: (settings.fast - 2).max(0),
             slow: (settings.slow - 2).max(0),
             more_gap: settings.side_gap - settings.least_side_gap,
@@ -372,6 +381,10 @@ impl<'a> Volumes<'a> {
                 all.extend(grow_united(outlines, (radius + gap) as f32, MITER)?);
             }
 
+            if let Some(clear) = self.kept_clear.get(layer) {
+                all.extend(grow_united(clear, radius as f32, MITER)?);
+            }
+
             Ok(simplified(&unite(&all)?, self.settings.resolution as f64)?)
         })?;
 
@@ -402,10 +415,11 @@ impl<'a> Volumes<'a> {
                 return Ok(Vec::new());
             }
 
-            let below =
-                offset_polygons(&self.outlines[layer - bottom_gap - 1], least_side_gap as f32, Corner::default())?;
+            let lower = layer - bottom_gap - 1;
+            let below = offset_polygons(&self.outlines[lower], least_side_gap as f32, Corner::default())?;
+            let taken = [grown(layer), of_layer(&self.kept_clear, lower).unwrap_or_default()].concat();
 
-            Ok(simplified(&subtract(&below, &unite(grown(layer))?)?, self.settings.resolution as f64)?)
+            Ok(simplified(&subtract(&below, &unite(&taken)?)?, self.settings.resolution as f64)?)
         })?;
 
         self.placeable.insert(0, first, places);
@@ -547,4 +561,66 @@ fn found(
     find()?;
 
     cache.get(radius, layer).ok_or(ToolpathError::OutOfRange)
+}
+
+#[cfg(test)]
+mod tests {
+    use crabslicer_geometry::{Point, Region};
+    use crabslicer_slicing::LayerHeights;
+
+    use super::*;
+    use crate::{RaftParams, Requests, SupportParams, TreeParams};
+
+    const MM: i64 = 1_000_000;
+
+    fn square(middle: i64, side: i64) -> Polygon {
+        let (low, high) = (middle - side / 2, middle + side / 2);
+
+        Polygon::new([(low, low), (high, low), (high, high), (low, high)].map(|(x, y)| Point::new(x, y)).to_vec())
+    }
+
+    #[test]
+    fn branches_stay_out_of_a_shape_at_its_own_height_above_a_raft() {
+        // A model of 20 mm, and beside it a shape from 8 to 12 mm.
+        let (count, blocked) = (100, 40..60);
+        let heights = LayerHeights::even(0.2, 0.2, count);
+        let layers = vec![vec![Region { outline: square(0, 20 * MM), holes: Vec::new() }]; count];
+        let middle = 20 * MM;
+
+        let mut kept_clear = vec![Vec::new(); count];
+        kept_clear[blocked.clone()].fill(vec![square(middle, 6 * MM)]);
+        let requests = Requests { blocked: kept_clear.clone(), kept_clear, ..Requests::default() };
+
+        let raft = RaftParams { layers: 3, first_layer_height: 0.2, gap: 0.1, expansion: 1.5, is_alone: false };
+        let tree = TreeParams::default();
+        let params = SupportParams { raft: Some(raft), tree: Some(tree), ..SupportParams::usual(0.4, 0.2).unwrap() };
+
+        let model = Model {
+            heights: &heights,
+            layers: &layers,
+            surfaces: &[],
+            walls: &[],
+            areas: &[],
+            fills: &[],
+            bed: &[],
+            size: [100 * MM; 2],
+            requests: &requests,
+        };
+
+        let settings = Settings::new(&params, &tree, &model).unwrap();
+        let below = settings.layers_below_model();
+        let volumes = Volumes::new(&model, &settings, below + count - 1, &|| false).unwrap();
+
+        let is_blocked = |layer: usize| {
+            let areas = volumes.collision(0, layer, false).unwrap();
+
+            areas.iter().any(|area| area.contains(Point::new(middle, middle)))
+        };
+
+        assert!(below >= 3);
+
+        for layer in 0..below + count {
+            assert_eq!(is_blocked(layer), layer >= below && blocked.contains(&(layer - below)), "layer {layer}");
+        }
+    }
 }

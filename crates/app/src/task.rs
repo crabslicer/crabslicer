@@ -113,7 +113,7 @@ mod web {
     use std::rc::Rc;
 
     use bytemuck::Zeroable;
-    use crabslicer_mesh::TriangleMesh;
+    use crabslicer_mesh::{Paint, TriangleMesh};
     use crabslicer_profiles::Settings;
     use crabslicer_view::Lines;
     use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
@@ -196,9 +196,11 @@ mod web {
         }
     }
 
-    /// The vertices, the triangles, the size, the name and the places.
+    /// The vertices, the triangles, the size, the name, the places, and what is painted: the number of each triangle and
+    /// its text.
     fn to_parts(object: &Object) -> Array {
-        let Object { model, places } = object;
+        let Object { model, paint, places } = object;
+        let paint: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
 
         Array::of(&[
             Float32Array::from(model.mesh.vertices.as_flattened()).into(),
@@ -206,6 +208,7 @@ mod web {
             Float32Array::from(&model.size[..]).into(),
             model.name.as_str().into(),
             Float32Array::from(places.as_flattened()).into(),
+            paint.join("\n").into(),
         ])
     }
 
@@ -217,7 +220,18 @@ mod web {
         let name = parts.get(3).as_string().unwrap_or_default();
         let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]] };
 
-        Object { model, places: floats(4).as_chunks().0.to_vec() }
+        let mut paint = Paint::default();
+
+        for line in parts.get(5).as_string().unwrap_or_default().lines() {
+            // It was written by this same program.
+            if let Some((triangle, text)) = line.split_once(' ')
+                && let Ok(triangle) = triangle.parse()
+            {
+                let _ = paint.set_text(triangle, text);
+            }
+        }
+
+        Object { model, paint: paint.into(), places: floats(4).as_chunks().0.to_vec() }
     }
 
     /// Runs in the worker. Sends how many percent are done. Gives what went wrong in words, or what `read` takes.

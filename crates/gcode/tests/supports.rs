@@ -7,7 +7,7 @@ use crabslicer_gcode::{CustomGcode, Gcode, GcodeParams, Object, Solid, make_gcod
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
 use crabslicer_supports::{
-    Model, PrintedSupport, RaftParams, SupportLine, SupportParams, SupportPart, SupportPiece, draw_supports,
+    Model, PrintedSupport, RaftParams, Requests, SupportLine, SupportParams, SupportPart, SupportPiece, draw_supports,
     find_support_areas,
 };
 use crabslicer_toolpaths::{Flow, InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
@@ -80,6 +80,7 @@ fn print_on_raft(
         fills: &infill,
         bed: &[],
         size: [100_000_000; 2],
+        requests: &Requests::default(),
     };
 
     let supports = draw(&model);

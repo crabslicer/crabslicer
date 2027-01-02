@@ -4,8 +4,10 @@
 //! Triangle meshes that share their vertices, read from STL and OBJ files or made in memory.
 
 mod files;
+mod paint;
 
 pub use files::{ReadError, read_obj, read_stl};
+pub use paint::{Brush, Color, Paint, PaintError, face_neighbors};
 
 /// A mesh in millimetres. Triangles index into `vertices`, counter-clockwise seen from outside.
 #[derive(Clone, Debug, Default, PartialEq)]

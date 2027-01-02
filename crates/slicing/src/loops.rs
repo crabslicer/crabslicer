@@ -50,6 +50,14 @@ pub(crate) fn make_loops(mut segments: Vec<Segment>, is_flat: &[bool], scale: Sc
     loops
 }
 
+/// Joins cuts in the order they are in, and leaves out what does not close.
+pub(crate) fn make_closed_loops(segments: &[Segment]) -> Vec<Polygon> {
+    let mut loops = Vec::new();
+    chain_segments(segments, &[], &mut loops);
+
+    loops
+}
+
 /// Follows the cuts from triangle to triangle. Closed ones go to `loops`; the rest are returned.
 fn chain_segments(segments: &[Segment], is_flat: &[bool], loops: &mut Vec<Polygon>) -> Vec<OpenPath> {
     let sorted_by = |key: fn(&Segment) -> Option<i32>| {
@@ -63,7 +71,8 @@ fn chain_segments(segments: &[Segment], is_flat: &[bool], loops: &mut Vec<Polygo
 
     let by_start_edge = sorted_by(|segment| segment.a_ref.edge);
     let by_start_vertex = sorted_by(|segment| segment.a_ref.vertex);
-    let starts_on_flat = |segment: &Segment| segment.a_ref.edge.is_some_and(|edge| is_flat[edge as usize]);
+    let starts_on_flat =
+        |segment: &Segment| segment.a_ref.edge.is_some_and(|edge| is_flat.get(edge as usize) == Some(&true));
     let mut used = vec![false; segments.len()];
     let mut open = Vec::new();
 

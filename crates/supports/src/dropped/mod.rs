@@ -266,6 +266,9 @@ struct Node {
     /// From the place above it.
     way: Point,
 
+    /// Where it goes at first if it begins on a wall. Zero if it doesn't.
+    outward: Point,
+
     /// How many layers it is below the tip. Below zero, it is in the gap between that and the model.
     below_tip: i32,
 
@@ -299,6 +302,15 @@ struct Node {
     is_done: bool,
 }
 
+impl Node {
+    /// A tip on a wall gets its radius once its branch goes on.
+    fn set_radius(&mut self, settings: &Settings) {
+        if self.radius == 0.0 && self.is_valid && !self.is_area {
+            self.radius = settings.radius_below(self.depth);
+        }
+    }
+}
+
 /// All nodes, and which are in each layer. One may be there twice.
 #[derive(Clone, Debug, Default)]
 struct Forest {
@@ -330,6 +342,7 @@ impl Forest {
         let node = Node {
             place,
             way: minus(place, above.place),
+            outward: above.outward,
             below_tip: above.below_tip + 1,
             depth,
             roofs: above.roofs - i32::from(above.below_tip >= 0),

@@ -11,6 +11,7 @@ use crabslicer_toolpaths::ToolpathError;
 
 use crate::overhangs::Overhangs;
 use crate::params::Sizes;
+use crate::requests::of_layer;
 use crate::{
     CLOSE, EPSILON, Model, ShapeStyle, SupportLayer, SupportParams, SupportShapes, bridges, grow, intersect, polygons,
     subtract, unite,
@@ -31,6 +32,9 @@ pub(crate) struct TopContact {
 
     /// What the layers below must hold.
     pub projection: Vec<Polygon>,
+
+    /// What of the model it holds only because that was asked for.
+    pub wanted: Vec<Polygon>,
 }
 
 impl TopContact {
@@ -39,9 +43,11 @@ impl TopContact {
 
         self.layer.areas = both(&self.layer.areas, other.layer.areas)?;
 
-        for (own, other) in
-            [(&mut self.projection, other.projection), (&mut self.layer.overhangs, other.layer.overhangs)]
-        {
+        for (own, other) in [
+            (&mut self.projection, other.projection),
+            (&mut self.layer.overhangs, other.layer.overhangs),
+            (&mut self.wanted, other.wanted),
+        ] {
             if own.is_empty() {
                 *own = other;
             } else if !other.is_empty() {
@@ -67,7 +73,11 @@ pub(crate) fn top_contacts(
             return Err(ToolpathError::Cancelled);
         }
 
-        let overhangs = polygons(&overhangs[layer].regions);
+        let covered = covered.map(|covered| &covered[layer][..]);
+        let mut overhangs = polygons(&overhangs[layer].regions);
+        let found = overhangs.len();
+
+        overhangs.extend(wanted_in(model, layer, params, covered)?);
 
         // Layers with nothing but small overhangs, which are empty now, do have a place.
         if overhangs.is_empty() {
@@ -79,11 +89,10 @@ pub(crate) fn top_contacts(
         };
 
         let bridge = place_below_bridge(model, layer, params, sizes, usual.top);
-        let covered = covered.map(|covered| &covered[layer][..]);
 
         let contact = match layer {
             0 => fill_raft(params, overhangs)?,
-            _ => fill(model, layer, params, sizes, covered, overhangs)?,
+            _ => fill(model, layer, params, sizes, covered, overhangs, found)?,
         };
 
         let places = [Some(usual), bridge].into_iter().flatten();
@@ -92,7 +101,7 @@ pub(crate) fn top_contacts(
             .map(|place| {
                 let SupportLayer { areas, overhangs, .. } = contact.layer.clone();
 
-                TopContact { layer: SupportLayer { areas, overhangs, ..place }, projection: contact.projection.clone() }
+                TopContact { layer: SupportLayer { areas, overhangs, ..place }, ..contact.clone() }
             })
             .collect())
     })?;
@@ -222,10 +231,37 @@ fn fill_raft(params: &SupportParams, overhangs: Vec<Polygon>) -> Result<TopConta
     let projection = shapes.stretched(ON_THE_WAY_DOWN, true)?;
     let areas = shapes.stretched(growth_to_print(params), true)?;
 
-    Ok(TopContact { layer: SupportLayer { areas, overhangs, ..SupportLayer::default() }, projection })
+    Ok(TopContact {
+        layer: SupportLayer { areas, overhangs, ..SupportLayer::default() },
+        projection,
+        wanted: Vec::new(),
+    })
 }
 
-/// The areas below a layer of the model.
+/// What of a layer was asked for, and has nothing below it.
+fn wanted_in(
+    model: &Model,
+    layer: usize,
+    params: &SupportParams,
+    covered: Option<&[Polygon]>,
+) -> Result<Vec<Polygon>, ClipError> {
+    let Some(wanted) = of_layer(&model.requests.wanted, layer).filter(|wanted| layer > 0 && !wanted.is_empty()) else {
+        return Ok(Vec::new());
+    };
+
+    // A tiny bit more than what is below, to stay clear of it.
+    let margin = 0.05f32 * params.outer_wall.scaled_width(params.scale) as f32;
+    let below = grow(&polygons(&model.layers[layer - 1]), margin)?;
+    let hanging = subtract(&intersect(&polygons(&model.layers[layer]), wanted)?, &below)?;
+
+    match covered {
+        Some(covered) if !covered.is_empty() => subtract(&hanging, covered),
+        _ => Ok(hanging),
+    }
+}
+
+/// The areas below a layer of the model. Of `overhangs`, those after the first `found` are there because they were asked
+/// for.
 fn fill(
     model: &Model,
     layer: usize,
@@ -233,18 +269,25 @@ fn fill(
     sizes: &Sizes,
     covered: Option<&[Polygon]>,
     overhangs: Vec<Polygon>,
+    found: usize,
 ) -> Result<TopContact, ClipError> {
     let width = params.outer_wall.scaled_width(params.scale) as f32;
     let below = polygons(&model.layers[layer - 1]);
     let own: Vec<Polygon> = model.surfaces[layer].iter().flat_map(|own| own.region.polygons()).cloned().collect();
-    let hanging = intersect(&overhangs, &own)?;
+    let wanted = overhangs[found..].to_vec();
+    let hanging = intersect(&overhangs[..found], &own)?;
 
     let left_out = match covered.filter(|covered| !covered.is_empty()) {
         Some(covered) => unite(&[&below, covered].concat())?,
         None => below.clone(),
     };
 
-    let contact = if hanging.is_empty() { Vec::new() } else { subtract(&hanging, &left_out)? };
+    let mut contact = Vec::new();
+
+    for own in [&hanging, &wanted].into_iter().filter(|own| !own.is_empty()) {
+        contact.extend(subtract(own, &left_out)?);
+    }
+
     let shapes = SupportShapes::new(&contact, &left_out, params.shapes(), params.scale)?;
     let projection = shapes.stretched(ON_THE_WAY_DOWN, true)?;
     let growth = growth_to_print(params);
@@ -266,7 +309,7 @@ fn fill(
         }
     };
 
-    Ok(TopContact { layer: SupportLayer { areas, overhangs, ..SupportLayer::default() }, projection })
+    Ok(TopContact { layer: SupportLayer { areas, overhangs, ..SupportLayer::default() }, projection, wanted })
 }
 
 /// Makes one layer of those that are too near to each other, where the lowest of them is.

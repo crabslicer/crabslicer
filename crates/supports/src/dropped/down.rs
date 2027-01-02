@@ -90,6 +90,10 @@ impl Dropping<'_> {
         for group in groups {
             self.merge(&group, forest)?;
 
+            for &number in &group.nodes {
+                forest.nodes[number].set_radius(self.settings);
+            }
+
             let nodes = &forest.nodes;
             let fates = for_each(group.nodes.len(), |index| self.fate(&group, index, nodes))?;
 
@@ -202,6 +206,12 @@ impl Dropping<'_> {
             }
 
             let near: Vec<usize> = group.neighbours[index].iter().map(|&other| group.nodes[other]).collect();
+
+            if !near.is_empty() {
+                forest.nodes[number].set_radius(self.settings);
+            }
+
+            let node = &forest.nodes[number];
             let step = self.settings.step(node.height);
             let is_close = |other: &Node| self.settings.length_squared(minus(other.place, node.place)) < step * step;
 
@@ -313,11 +323,14 @@ impl Dropping<'_> {
         let to_others = self.way_to_others(group, index, nodes)?;
         let to_outside = self.way_out(node)?;
         let has_way_out = settings.length_squared(to_outside) > 0.0;
-        let way = if node.is_tail && node.depth < 3.0 {
-            Point::default()
-        } else {
-            settings.with_length(if has_way_out { to_outside } else { to_others }, settings.step(node.height))
+
+        let way = match node {
+            node if node.is_tail && node.depth < 3.0 => node.outward,
+            _ if has_way_out => to_outside,
+            _ => to_others,
         };
+
+        let way = settings.with_length(way, settings.step(node.height));
 
         let place = plus(node.place, way);
         let out = minus(below.closest_on_side(place), node.place);

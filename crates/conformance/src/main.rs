@@ -13,6 +13,7 @@
 //! With `ONLY=infill` in the environment, only the cases with that in their names are compared. With
 //! `DUMP=folder`, both sides of the first layer that differs are written there.
 
+mod asked;
 mod cases;
 mod clip;
 mod gcode;
@@ -161,7 +162,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             Ok(named_gcode(make_gcode(&objects, &print.infill, gcode, &CustomGcode::default(), &|| false)?))
         }
         Stage::Supports(settings) => {
-            let Supported { print, params, place } = &**settings;
+            let Supported { print, params, place, asked } = &**settings;
             let heights = even_heights(&print.infill, Some(params), layers.len());
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
@@ -177,6 +178,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
                 fills: &fills,
                 bed: &place.bed,
                 size: place.size,
+                requests: &asked.requests(&case.mesh, &case.heights, &case.params.slice)?,
             };
 
             let supports = find_support_areas(&model, params, &|| false)?;
@@ -501,8 +503,8 @@ fn encode(case: &Case) -> Vec<u8> {
             }
         }
         Stage::Supports(settings) => {
-            let Supported { params, place, .. } = &**settings;
-            let lines = [support_lines(params), bed_line(&place.bed), size_line(place.size)].concat();
+            let Supported { params, place, asked, .. } = &**settings;
+            let lines = [support_lines(params), bed_line(&place.bed), size_line(place.size), asked.lines()].concat();
             bytes.extend(lines.into_bytes());
         }
         _ => {}

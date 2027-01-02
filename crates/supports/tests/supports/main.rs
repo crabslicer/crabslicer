@@ -6,11 +6,12 @@ mod areas;
 mod branches;
 mod lines;
 mod rafts;
+mod requests;
 mod trees;
 
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
-use crabslicer_supports::{Model, SupportParams};
+use crabslicer_supports::{Model, Requests, SupportParams};
 use crabslicer_toolpaths::{InfillParams, LayerWalls, WallParams, find_fill_areas, make_infill, make_walls};
 
 const MM: f64 = 1e6;
@@ -64,6 +65,7 @@ fn with_model<T>(
         fills: &fills,
         bed: &[],
         size: [100_000_000; 2],
+        requests: &Requests::default(),
     })
 }
 

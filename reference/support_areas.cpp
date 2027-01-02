@@ -13,12 +13,10 @@
 
 using namespace Slic3r;
 
-// Defined where the reference does not go: a model without parts that say where supports go, painted or not.
-std::vector<Polygons> PrintObject::slice_support_volumes(const ModelVolumeType) const { return {}; }
-indexed_triangle_set FacetsAnnotation::get_facets_strict(const ModelVolume &, EnforcerBlockerType) const
-{
-    throw std::logic_error("the reference has no painted supports");
+namespace Slic3r {
+#include "asked_supports.inc"
 }
+
 std::vector<int> ModelVolume::get_extruders() const { return { 1 }; }
 
 static unsigned long long bits(double value)
@@ -152,6 +150,55 @@ static void generate(PrintObject &object, const char *heading)
                                dense, base_dense);
 }
 
+static ModelVolume *volume_of(ModelObject &model, ModelVolumeType type, indexed_triangle_set mesh)
+{
+    ModelVolume &volume = *static_cast<ModelVolume*>(calloc(1, sizeof(ModelVolume)));
+    volume.object = &model;
+    volume.m_type = type;
+    volume.m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh));
+    new (&volume.m_transformation) Geometry::Transformation(job_model.place);
+    model.volumes.push_back(&volume);
+
+    return &volume;
+}
+
+// What is painted comes as the number of a triangle and the text that a project file has for it. A shape is the word
+// "wanted" or "blocked", how many corners and triangles it has, and then those.
+static ModelObject *asked_supports(PrintObject &object)
+{
+    ModelObject &model = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+    ModelVolume &part  = *volume_of(model, ModelVolumeType::MODEL_PART, job_model.mesh);
+
+    for (const std::string &text : job_text.texts["paint"]) {
+        size_t space = text.find(' ');
+        part.supported_facets.set_triangle_from_string(std::stoi(text.substr(0, space)), text.substr(space + 1));
+    }
+
+    for (const std::string &text : job_text.texts["shape"]) {
+        std::istringstream   from(text);
+        std::string          wish;
+        size_t               corners, triangles;
+        indexed_triangle_set mesh;
+        from >> wish >> corners >> triangles;
+        mesh.vertices.resize(corners);
+        mesh.indices.resize(triangles);
+
+        for (stl_vertex &corner : mesh.vertices)
+            from >> corner.x() >> corner.y() >> corner.z();
+
+        for (stl_triangle_vertex_indices &triangle : mesh.indices)
+            from >> triangle[0] >> triangle[1] >> triangle[2];
+
+        if (!from)
+            throw std::logic_error("a shape is cut short");
+
+        volume_of(model, wish == "wanted" ? ModelVolumeType::SUPPORT_ENFORCER : ModelVolumeType::SUPPORT_BLOCKER,
+                  std::move(mesh));
+    }
+
+    return &model;
+}
+
 void make_supports(PrintObject &object, const char *heading, size_t index)
 {
     // How large the model is matters to some trees, and to nothing else that the reference does.
@@ -161,9 +208,9 @@ void make_supports(PrintObject &object, const char *heading, size_t index)
     for (Layer *layer : object.m_layers)
         layer->get_region(0)->raw_slices = layer->lslices;
 
-    // One that has nothing painted on it.
+    // One with nothing but what was asked for.
     ModelObject *model = object.m_model_object;
-    object.m_model_object = static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+    object.m_model_object = asked_supports(object);
     generate(object, heading);
     object.m_model_object = model;
     object.m_size = size;
@@ -179,6 +226,10 @@ void print_support_areas(const std::vector<ExPolygons> &layers, const std::vecto
         for (const ExPolygon &island : layer->lslices)
             layer->lslices_bboxes.emplace_back(get_extents(island));
     }
+
+    // The layers have even heights, however the model was cut. What was asked for is for where it was cut.
+    for (size_t i = 0; i < object.m_layers.size(); ++ i)
+        object.m_layers[i]->slice_z = job_model.heights[i];
 
     make_supports(object, heading);
 

@@ -9,13 +9,13 @@ use std::f32::consts::FRAC_PI_4;
 use std::f64::consts::PI;
 
 use crabslicer_clipper::{FillRule, clip_to_regions, offset, unite as unite_to_regions};
-use crabslicer_geometry::{Point, Polygon, is_within, math, path_length};
+use crabslicer_geometry::{Point, Polygon, is_within, path_length};
 use crabslicer_toolpaths::{SupportFilling, SupportPattern, ToolpathError, shorten};
 
 use super::volumes::Pace;
 use super::{
-    Areas, Branch, Growth, MITER, Roof, Roofs, Settings, State, Volumes, area, circle, closed_path, grow_around,
-    grow_united, moved, unite_both,
+    Areas, Branch, Growth, MITER, Roof, Roofs, Settings, State, Volumes, area, closed_path, grow_around, grow_united,
+    moved, round_circle, unite_both,
 };
 use crate::params::Densities;
 use crate::{RaftParams, SupportParams, for_each, intersect, subtract, subtract_safely};
@@ -106,12 +106,8 @@ pub(super) fn find_tips(
     /// A tip begins with this radius, in millimetres, however wide it is.
     const START: f64 = 0.01;
 
-    /// How far its outline may be off, in units.
-    const TOLERANCE: f64 = 25.0;
-
     let start = settings.scaled(START);
-    let corners = (2.0 * PI / (2.0 * math::acos(1.0 - TOLERANCE / start as f64))).ceil() as usize;
-    let start = circle(start as f64, corners);
+    let start = round_circle(start as f64);
     let mut layers: Vec<Vec<Branch>> = vec![Vec::new(); count];
     let mut taken: Vec<HashSet<Point>> = vec![HashSet::new(); count];
     let same = ((settings.tip_radius + 1) / 10).max(1);
@@ -523,13 +519,9 @@ impl Placer<'_> {
         /// The radius of the circle that others are made from, in millimetres.
         const BASE: f64 = 0.01;
 
-        /// How far its outline may be off, in units.
-        const TOLERANCE: f64 = 25.0;
-
         let base = self.settings.scaled(BASE);
-        let corners = (2.0 * PI / (2.0 * math::acos(1.0 - TOLERANCE / base as f64))).ceil() as usize;
         let factor = (self.settings.tip_radius / base) as f64;
-        let mut round = circle(base as f64, corners);
+        let mut round = round_circle(base as f64);
 
         for point in &mut round.points {
             *point = Point::new((point.x as f64 * factor) as i64, (point.y as f64 * factor) as i64);

@@ -14,6 +14,7 @@ use crabslicer_toolpaths::ToolpathError;
 use super::obstacles::{Areas, Obstacles};
 use super::{Crowd, Forest, LEAST_RADIUS, Node, Settings, plus};
 use crate::overhangs::{intersect_regions, subtract_regions};
+use crate::requests::of_layer;
 use crate::trees::TreeOverhangs;
 use crate::{TreeKind, for_each};
 
@@ -56,6 +57,15 @@ pub(super) fn find_contacts(
 
         for tail in &overhangs.held {
             contacts.hold_part(tail, true)?;
+        }
+
+        // As in OrcaSlicer, where a branch that begins on a wall has no width yet.
+        let tip = Tip { overhang: &Arc::default(), radius: 0.0, has_roof: true, is_tail: true };
+
+        for point in of_layer(&model.requests.on_walls, below + 1).unwrap_or_default() {
+            if let Some(node) = contacts.add(point.place, &tip) {
+                node.outward = point.outward;
+            }
         }
 
         Ok((contacts.nodes, contacts.twice))
@@ -226,10 +236,15 @@ impl Contacts<'_> {
         Ok(())
     }
 
-    fn add(&mut self, place: Point, tip: &Tip) {
-        if self.taken.insert(self.square(place)) {
-            self.nodes.push(self.node(place, tip));
+    /// `None` if there is one already where it would be.
+    fn add(&mut self, place: Point, tip: &Tip) -> Option<&mut Node> {
+        if !self.taken.insert(self.square(place)) {
+            return None;
         }
+
+        self.nodes.push(self.node(place, tip));
+
+        self.nodes.last_mut()
     }
 
     fn square(&self, place: Point) -> Point {
@@ -243,6 +258,7 @@ impl Contacts<'_> {
         Node {
             place,
             way: Point::default(),
+            outward: Point::default(),
             below_tip: if self.settings.top_gap == 0.0 { 0 } else { -1 },
             depth: 0.0,
             roofs,

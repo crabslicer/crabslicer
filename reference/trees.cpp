@@ -140,6 +140,19 @@ void make_organic_supports(PrintObject &object, const char *heading)
             append(overhangs[raft_count + i], polygons);
         }
 
+    // Places on walls.
+    std::vector<float> heights = zs_from_layers(object.layers());
+
+    for (const auto &[place, direction] : tree.m_vertical_enforcer_points) {
+        size_t layer = std::lower_bound(heights.begin(), heights.end(), place.z()) - heights.begin();
+
+        if (layer > 0 && layer < heights.size()) {
+            Polygon circle = make_circle(scale_(0.5), SUPPORT_TREE_CIRCLE_RESOLUTION);
+            circle.translate(to_2d(place).cast<coord_t>());
+            overhangs[raft_count + layer].emplace_back(std::move(circle));
+        }
+    }
+
     note("overhangs", overhangs);
     const size_t highest = precalculate(print, overhangs, config, ids, volumes, go_on);
     const size_t count   = std::max(highest, raft_count);

@@ -4,17 +4,19 @@
 //! Finds the parts of a model that trees hold up.
 
 use crabslicer_clipper::{
-    Corner, Operation, cut_paths, offset_polygons, offset_to_regions, offset_twice, trim_to_bounds,
+    ClipError, Corner, FillRule, Operation, clip_to_regions, cut_paths, offset_polygons, offset_polygons_to_regions,
+    offset_to_regions, offset_twice, trim_to_bounds,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, math};
 use crabslicer_toolpaths::ToolpathError;
 
 use crate::bridges::without_short_bridges;
 use crate::overhangs::{
-    LONGEST_REACH, Tail, WELL_HELD, extended_tail, farthest_from, intersect_regions, size_of, subtract_regions,
+    LONGEST_REACH, WELL_HELD, extended_tail, farthest_from, intersect_regions, size_of, subtract_regions,
 };
 use crate::params::Degrees;
-use crate::{CLOSE, Model, SupportParams, Threshold, TreeParams, do_overlap, for_each, polygons};
+use crate::requests::of_layer;
+use crate::{CLOSE, Model, SupportParams, Threshold, TreeParams, do_overlap, for_each, polygons, unite};
 
 /// With more overhangs in a layer, OrcaSlicer no longer looks at how each of them is held.
 const MOST_IN_A_LAYER: usize = 100;
@@ -23,7 +25,10 @@ const MOST_IN_A_LAYER: usize = 100;
 #[derive(Default)]
 struct Found {
     overhangs: Vec<Region>,
-    tails: Vec<Tail>,
+    tails: Vec<Region>,
+
+    /// From where each tail begins to the top of this layer, in millimetres. Zero where that is right here.
+    tail_heights: Vec<f32>,
 
     /// Overhangs that reach far out.
     far: Vec<Region>,
@@ -38,7 +43,7 @@ pub(crate) struct TreeOverhangs {
     pub held: Vec<Region>,
 
     /// All tails, whether they get one or not.
-    pub tails: Vec<Tail>,
+    pub tails: Vec<Region>,
 }
 
 /// Of each layer, lowest first.
@@ -87,7 +92,10 @@ pub(crate) fn find_tree_overhangs(
         let (held, overhangs) = &hanging[layer];
 
         if layer == 0 {
-            return Ok(Found { tails: tails_on_bed(&printed[0], model, params), ..Found::default() });
+            let tails = tails_on_bed(&printed[0], params);
+            let tail_heights = vec![model.height(0) as f32; tails.len()];
+
+            return Ok(Found { tails, tail_heights, ..Found::default() });
         }
 
         if !is_looked_at(layer) || overhangs.len() > MOST_IN_A_LAYER {
@@ -109,7 +117,7 @@ pub(crate) fn find_tree_overhangs(
             }
         }
 
-        Ok(Found { overhangs: overhangs.clone(), tails, far })
+        Ok(Found { overhangs: overhangs.clone(), tail_heights: vec![0.0; tails.len()], tails, far })
     })?;
 
     if params.finds_overhangs && crowded == count {
@@ -117,10 +125,14 @@ pub(crate) fn find_tree_overhangs(
             check()?;
 
             let (lower, upper) = found.split_at_mut(layer);
+            let (below, own) = (&lower[layer - 1], &mut upper[0]);
 
             for region in &printed[layer] {
-                if let Some(height) = extended_tail(region, &lower[layer - 1].tails, model.height(layer), params)? {
-                    upper[0].tails.push(Tail { region: region.clone(), height });
+                let (tails, heights) = (&below.tails, &below.tail_heights);
+
+                if let Some(height) = extended_tail(region, tails, heights, model.height(layer), params)? {
+                    own.tails.push(region.clone());
+                    own.tail_heights.push(height);
                 }
             }
         }
@@ -143,19 +155,66 @@ pub(crate) fn find_tree_overhangs(
         check()?;
 
         let is_only_far = tree.is_only_far && params.finds_overhangs;
-        let regions = if is_only_far { &found[layer].far } else { &kept[layer] };
+        let mut regions = if is_only_far { found[layer].far.clone() } else { kept[layer].clone() };
+        let blocked = blocked_in(model, layer, params)?;
 
-        let regions = if tree.longest_bridge > 0.0 && !regions.is_empty() && layer > 0 {
-            without_short_bridges(regions, model, layer, params, tree.longest_bridge)?
-        } else {
-            regions.clone()
-        };
+        if let Some(blocked) = &blocked {
+            regions = subtract_regions(&regions, blocked)?;
+        }
+
+        if tree.longest_bridge > 0.0 && !regions.is_empty() && layer > 0 {
+            regions = without_short_bridges(&regions, model, layer, params, tree.longest_bridge)?;
+        }
 
         let tails = found[layer].tails.clone();
-        let held = held_tails(&tails, layer, &printed, params)?;
+        let mut held = held_tails(&found[layer], layer, &printed, params)?;
+
+        if let Some(blocked) = &blocked {
+            held = subtract_regions(&held, blocked)?;
+        }
+
+        regions.extend(wanted_in(model, layer, &printed, params)?);
 
         Ok(TreeOverhangs { regions, held, tails })
     })
+}
+
+/// Where nothing of a layer should be held, and a little around that. `None` if nobody asked for that anywhere.
+fn blocked_in(model: &Model, layer: usize, params: &SupportParams) -> Result<Option<Vec<Region>>, ClipError> {
+    /// In millimetres.
+    const MARGIN: f64 = 0.2;
+
+    let Some(blocked) = of_layer(&model.requests.blocked, layer) else {
+        return Ok(None);
+    };
+
+    Ok(Some(offset_polygons_to_regions(&unite(blocked)?, params.scaled(MARGIN), Corner::default())?))
+}
+
+/// What of a layer was asked for, and has nothing below it. It is made a little wider, for walls that are steep.
+fn wanted_in(
+    model: &Model,
+    layer: usize,
+    printed: &[Vec<Region>],
+    params: &SupportParams,
+) -> Result<Vec<Region>, ClipError> {
+    /// In millimetres.
+    const MARGIN: f64 = 0.8;
+
+    let Some(wanted) = of_layer(&model.requests.wanted, layer).filter(|_| layer > 0) else {
+        return Ok(Vec::new());
+    };
+
+    let below = &printed[layer - 1];
+    let hanging = subtract_regions(&printed[layer], below)?;
+    let hanging = hanging.iter().flat_map(Region::polygons);
+    let wanted = clip_to_regions(Operation::Intersection, hanging, wanted, FillRule::NonZero)?;
+
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    subtract_regions(&offset_to_regions(&wanted, params.scaled(MARGIN), Corner::default())?, below)
 }
 
 impl TreeOverhangs {
@@ -195,18 +254,16 @@ fn reach_over(model: &Model, layer: usize, params: &SupportParams) -> f64 {
 }
 
 /// What is small on the bed.
-fn tails_on_bed(printed: &[Region], model: &Model, params: &SupportParams) -> Vec<Tail> {
+fn tails_on_bed(printed: &[Region], params: &SupportParams) -> Vec<Region> {
     let is_small = |region: &&Region| {
         size_of(std::slice::from_ref(*region)).iter().any(|&size| size as f64 <= params.scale.scaled(WELL_HELD))
     };
 
-    let height = model.height(0) as f32;
-
-    printed.iter().filter(is_small).map(|region| Tail { region: region.clone(), height }).collect()
+    printed.iter().filter(is_small).cloned().collect()
 }
 
 /// What of a layer has nothing below it.
-fn find_tails(printed: &[Region], below: &[Region], width: f64) -> Result<Vec<Tail>, ToolpathError> {
+fn find_tails(printed: &[Region], below: &[Region], width: f64) -> Result<Vec<Region>, ToolpathError> {
     let share = (0.1 * width) as f32;
     let mut tails = Vec::new();
 
@@ -215,7 +272,7 @@ fn find_tails(printed: &[Region], below: &[Region], width: f64) -> Result<Vec<Ta
         let grown = offset_to_regions(own, share, Corner::default())?;
 
         if !touches(&grown, below)? && !offset_to_regions(own, (-0.1 * width) as f32, Corner::default())?.is_empty() {
-            tails.push(Tail { region: region.clone(), height: 0.0 });
+            tails.push(region.clone());
         }
     }
 
@@ -253,7 +310,7 @@ fn touches(regions: &[Region], below: &[Region]) -> Result<bool, ToolpathError> 
 
 /// What of the tails of a layer gets a support. All of it on the bed, and above that some of it every now and then.
 fn held_tails(
-    tails: &[Tail],
+    found: &Found,
     layer: usize,
     printed: &[Vec<Region>],
     params: &SupportParams,
@@ -262,30 +319,29 @@ fn held_tails(
     const MARGIN: f64 = 0.0125;
 
     if layer == 0 {
-        return Ok(tails.iter().map(|tail| tail.region.clone()).collect());
+        return Ok(found.tails.clone());
     }
 
-    if tails.is_empty() {
+    if found.tails.is_empty() {
         return Ok(Vec::new());
     }
 
     let below = polygons(&offset_to_regions(&printed[layer - 1], params.scaled(MARGIN), Corner::default())?);
     let mut held = Vec::new();
 
-    for tail in tails.iter().filter(|tail| (tail.height * 10.0) as i32 % 5 == 0) {
-        let Some(bounds) = Bounds::of_polygons([&tail.region.outline]) else {
+    for (tail, height) in found.tails.iter().zip(&found.tail_heights) {
+        if (height * 10.0) as i32 % 5 != 0 {
+            continue;
+        }
+
+        let Some(bounds) = Bounds::of_polygons([&tail.outline]) else {
             continue;
         };
 
         let near = trim_to_bounds(&below, bounds.grown(CLOSE as i64));
         let others = near.iter();
 
-        held.extend(crabslicer_clipper::clip_to_regions(
-            Operation::Difference,
-            tail.region.polygons(),
-            others,
-            crabslicer_clipper::FillRule::NonZero,
-        )?);
+        held.extend(clip_to_regions(Operation::Difference, tail.polygons(), others, FillRule::NonZero)?);
     }
 
     Ok(held)
@@ -398,7 +454,7 @@ impl Cluster {
 
         for layer in &found[self.layers[0]..=self.layers[1]] {
             for tail in &layer.tails {
-                if do_overlap(std::slice::from_ref(&tail.region), &self.shadow)? {
+                if do_overlap(std::slice::from_ref(tail), &self.shadow)? {
                     return Ok(false);
                 }
             }

@@ -70,6 +70,9 @@ timed there.
   it, which turns in steps of 5°, or 1° with Shift, or type the angles.
 - **Lay flat** shows the side under the pointer, and puts it on the bed with a click. A side that another part sticks out
   past cannot be chosen.
+- **Paint** marks on a model where it should have supports, in blue, and where not, in red. The brush is round, and does
+  not reach through thin walls. The view can be turned to see a model from below. Supports have to be on. With the type
+  Normal (manual) or Tree (manual), there are none but those that are painted.
 - **Undo** and **Redo** go through the last 100 changes to the models. Settings are not among them.
 
 The arrow in a box over the 3D view folds it down to its title, in Prepare and in Preview.
@@ -183,6 +186,8 @@ worker uses one processor core; the desktop uses them all.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".
 - Profiles of your own cannot be opened.
+- Shapes that say where supports should be, as OrcaSlicer's enforcers and blockers do, cannot be put in. The engine has
+  them.
 - In a browser, screen readers find nothing in the app: egui draws it as one picture.
 - On a phone the page is the desktop's, made smaller.
 - Linux and Windows have not been tried.

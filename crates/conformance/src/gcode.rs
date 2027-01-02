@@ -11,8 +11,8 @@ use crabslicer_gcode::{
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, find_surfaces};
 use crabslicer_supports::{
-    BrimRoom, InterfacePattern, Model, PrintedSupport, RaftParams, ShapeStyle, SupportParams, Threshold, TreeKind,
-    TreeParams, draw_supports, find_support_areas,
+    BrimRoom, InterfacePattern, Model, PrintedSupport, RaftParams, Requests, ShapeStyle, SupportParams, Threshold,
+    TreeKind, TreeParams, draw_supports, find_support_areas,
 };
 use crabslicer_toolpaths::{
     Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
@@ -64,6 +64,7 @@ impl<'a> MadePart<'a> {
             fills: &infill,
             bed,
             size: *size,
+            requests: &Requests::default(),
         };
 
         let supports = match supports {

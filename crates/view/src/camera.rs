@@ -16,7 +16,7 @@ pub struct Camera {
     /// How far it has gone around the target, counter-clockwise from the front.
     pub turn: f32,
 
-    /// How high it stands: zero is beside the target, a right angle above it.
+    /// How high it stands: zero is beside the target, a right angle above it. Below zero it looks up from under the bed.
     pub tilt: f32,
 }
 
@@ -29,7 +29,7 @@ impl Camera {
     /// Follows a pointer that moved by this many pixels.
     pub fn orbit(&mut self, moved: Vec2) {
         self.turn -= moved.x * 0.007;
-        self.tilt = (self.tilt + moved.y * 0.006).clamp(0.0, FRAC_PI_2);
+        self.tilt = (self.tilt + moved.y * 0.006).clamp(-FRAC_PI_2, FRAC_PI_2);
     }
 
     /// Moves what is under the pointer along with it. `height` is that of the picture, in the same pixels.
@@ -47,9 +47,11 @@ impl Camera {
         self.target + self.rotation().transpose() * Vec3::new(0.0, 0.0, self.distance)
     }
 
-    /// From above the camera's left shoulder.
+    /// From above the camera's left shoulder, or from below it when it looks up. Else what looks down would be dark.
     pub(crate) fn light(&self) -> Vec3 {
-        (self.rotation().transpose() * Vec3::new(-0.35, 0.45, 0.8)).normalize()
+        let up = 0.45 * (self.tilt / 0.35).clamp(-1.0, 1.0);
+
+        (self.rotation().transpose() * Vec3::new(-0.35, up, 0.8)).normalize()
     }
 
     /// `shift` is where the target is drawn, from the middle: 1 is the right or upper edge.
@@ -123,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn never_goes_below_the_bed_or_over_the_top() {
+    fn goes_below_the_bed_but_never_over_the_top() {
         let mut camera = Camera::home(Vec3::ZERO, 50.0);
         camera.orbit(Vec2::new(0.0, 1e6));
 
@@ -131,6 +133,12 @@ mod tests {
 
         camera.orbit(Vec2::new(0.0, -1e6));
 
-        assert_eq!(camera.tilt, 0.0);
+        assert_eq!(camera.tilt, -FRAC_PI_2);
+        assert!(camera.eye().z < -100.0);
+
+        // Up is still up just before that.
+        camera.orbit(Vec2::new(0.0, 50.0));
+
+        assert!(seen(camera, Vec3::Z * 10.0).y > seen(camera, Vec3::ZERO).y);
     }
 }

@@ -38,6 +38,9 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [26](#26-holes-in-branches-are-remembered-by-their-address) | Holes in branches are remembered by their address | Read | Fixed here |
 | [27](#27-branches-high-up-are-printed-as-if-on-the-bed) | Branches high up are printed as if on the bed | Read | Kept |
 | [28](#28-a-percentage-becomes-millimetres-in-slim-trees-too) | A percentage becomes millimetres in slim trees too | Read | Kept |
+| [30](#30-a-blocked-sharp-tail-has-the-height-of-another) | A blocked sharp tail has the height of another | Read | Kept |
+| [31](#31-contacts-at-painted-walls-get-no-radius) | Contacts at painted walls get no radius | Read | Kept |
+| [32](#32-a-number-of-corners-becomes-an-allowed-error) | A number of corners becomes an allowed error | Read | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -316,6 +319,39 @@ A branch that moves by more than half a line from one layer to the next gets a s
 one.
 
 - **Fix:** `get_abs_value()`, as a few lines above.
+
+### 30. A blocked sharp tail has the height of another
+
+`Support/SupportMaterial.cpp`, `detect_overhangs()` and `PrintObjectSupportMaterial::top_contact_layers()`'s search for
+tails
+
+Each layer has a list of sharp tails and a list of their heights, and the two belong together by number. Where supports
+are blocked, `layer.sharp_tails = diff_ex(layer.sharp_tails, blocker)` makes a new list of tails, but the heights stay. A
+tail that is blocked entirely gives its height to the next one, and one that is cut in two moves the rest the other way.
+With fewer tails than heights, the loop over the heights also reads past the end of the tails.
+
+- **Fix:** cut each tail on its own, and add or leave out its height with it.
+- **CrabSlicer** gives the heights to the same tails as OrcaSlicer does, but stops at the end of the shorter list.
+
+### 31. Contacts at painted walls get no radius
+
+`Support/TreeSupport.cpp`, `generate_contact_points()`
+
+Where a wall is painted, slim, strong and hybrid trees get a contact with
+`insert_point(vertical_enforcer_point, ExPolygon(), false)`. The third parameter is `radius`, and `force_add` comes after
+it. So `false` becomes a radius of 0, which elsewhere means that it has not been worked out yet.
+
+- **Fix:** pass `radius`, as the other calls do.
+
+### 32. A number of corners becomes an allowed error
+
+`Support/TreeSupport3D.cpp`, two calls of `make_circle()`
+
+`SUPPORT_TREE_CIRCLE_RESOLUTION` is 25, "the number of vertices in each circle". But `make_circle(radius, error)` takes how
+far the circle may be off, so it becomes 25 nanometres. A circle with a radius of 1 mm gets 445 corners instead of 25. A
+third place, for the tips, calls `make_circle_num_segments()` and is right.
+
+- **Fix:** `make_circle_num_segments(...)` in all three.
 
 ## Harmless
 

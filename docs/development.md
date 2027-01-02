@@ -104,13 +104,14 @@ cargo run --release -p crabslicer-conformance --features system-math -- times re
 The script fetches OrcaSlicer 2.5.5 and compiles only the parts it needs. On another system, set `DEPS_PREFIX` to where
 the libraries are; only macOS has been tried so far.
 
-- **`compare`** slices each model 517 ways: upright, turned, cut exactly along flat faces, with triangles missing or
+- **`compare`** slices each model 544 ways: upright, turned, cut exactly along flat faces, with triangles missing or
   flipped, torn into loose triangles, overlapping themselves, grown and shrunk, with tops, bottoms and bridges found for
   different walls and settings. Then, each with classic and with Arachne walls: 24 kinds of walls, 38 kinds of solid
   layers and infill, and all the way to G-code with 38 sets of settings, for the model alone and for six copies of three
-  objects. Last, supports with 81 sets of settings, 39 of them trees and 32 with a raft, each layer's areas and lines,
-  and G-code with supports with 29 sets, 12 of them trees and 7 with a raft. Cases that OrcaSlicer gives up on, since the
-  model is too far from the origin, are counted and left out.
+  objects. Then supports with 81 sets of settings, 39 of them trees and 32 with a raft, each layer's areas and lines,
+  and G-code with supports with 29 sets, 12 of them trees and 7 with a raft. Last, 27 more kinds of supports where random
+  parts of the model are painted or blocked and shapes ask for the same, 16 of them trees and 3 with a raft. Cases that
+  OrcaSlicer gives up on, since the model is too far from the origin, are counted and left out.
 - **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, and finds the surfaces and
   walls of random layers and the shapes of supports, 5,000 a round.
 - **`profiles`** reads every profile, and fills in the G-code of each printer.

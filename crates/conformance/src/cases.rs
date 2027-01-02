@@ -16,9 +16,10 @@ use crabslicer_toolpaths::{
     WallSequence,
 };
 
+use crate::asked::{Asked, Asks};
 use crate::gcode::{printed, printed_with_supports};
 use crate::infill::Print;
-use crate::supports::{Place, Supported, bed_around, size_around, supported_prints};
+use crate::supports::{Place, Supported, asked_prints, bed_around, size_around, supported_prints};
 
 pub struct Case {
     pub name: &'static str,
@@ -222,14 +223,18 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
         cases.push(wall_case(name, mesh.clone(), params, walls, heights));
     }
 
-    for (index, (name, print, supports)) in supported_prints().into_iter().enumerate() {
+    let found = supported_prints().into_iter().map(|case| (case, Asks::default()));
+
+    for (index, ((name, print, supports), asks)) in found.chain(asked_prints()).enumerate() {
         let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
         let bed = bed_around(mesh, &params, if index % 3 == 0 { 0 } else { 30 });
         let stage = Stage::Supports(Box::new(Supported {
             print,
             params: supports,
             place: Place { bed, size: size_around(mesh, &params) },
+            asked: Asked::new(mesh, asks),
         }));
+
         cases.push(Case { name, mesh: mesh.clone(), stage, params, heights: heights.clone() });
     }
 

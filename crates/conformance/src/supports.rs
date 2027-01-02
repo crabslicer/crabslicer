@@ -14,6 +14,7 @@ use crabslicer_supports::{
 use crabslicer_toolpaths::{BridgeLines, Flow, InfillParams, Length, LineWidths, WallParams};
 
 use crate::Layers;
+use crate::asked::{Asked, Asks};
 use crate::infill::Print;
 
 const EXPECT: &str = "these widths are usable";
@@ -24,6 +25,7 @@ pub struct Supported {
     pub print: Print,
     pub params: SupportParams,
     pub place: Place,
+    pub asked: Asked,
 }
 
 /// Where there is room, and how large the model is around the origin.
@@ -369,6 +371,60 @@ fn prints_with_branches(
 
 /// A name, and what is printed in which way.
 type SupportCase = (&'static str, Print, SupportParams);
+
+/// Supports where they are asked for, with and without those that are found.
+pub fn asked_prints() -> Vec<(SupportCase, Asks)> {
+    let painted = Asks { paints: true, ..Asks::default() };
+    let shapes = Asks { has_shapes: true, ..Asks::default() };
+    let both = Asks { paints: true, has_shapes: true, only_blocks: false };
+    let blocked = Asks { only_blocks: true, ..both };
+
+    let all = supported_prints();
+
+    let case = |name: &'static str, from: &str, asks: Asks, is_manual: bool, change: &dyn Fn(&mut SupportParams)| {
+        let &(_, print, mut params) = all.iter().find(|(name, ..)| *name == from).expect("there is such a case");
+        params.finds_overhangs = !is_manual;
+        params.enforced_layers = 0;
+        change(&mut params);
+
+        ((name, print, params), asks)
+    };
+
+    let same = |_: &mut SupportParams| ();
+    let in_one_step = |params: &mut SupportParams| params.top_gap = 0.0;
+
+    let on_bed = |params: &mut SupportParams| params.is_on_bed_only = true;
+
+    vec![
+        case("asked, painted", "supports", painted, false, &same),
+        case("asked, painted, manual", "supports, uneven", painted, true, &same),
+        case("asked, painted, manual on bed", "supports, on bed", painted, true, &same),
+        case("asked, painted, small ones too", "supports, small ones too", painted, false, &same),
+        case("asked, shapes", "supports, snug", shapes, false, &same),
+        case("asked, shapes, manual", "supports, layers of the model", shapes, true, &same),
+        case("asked, both on bed", "supports, snug on bed", both, false, &same),
+        case("asked, both, touching", "supports, touching", both, true, &same),
+        case("asked, blocked", "supports, uneven", blocked, false, &same),
+        case("asked, both, first layers", "supports, wider", both, false, &|params| params.enforced_layers = 20),
+        case("asked, both on a raft", "raft, supports", both, true, &same),
+        case("asked, trees, painted", "supports, trees, usual", painted, false, &same),
+        case("asked, trees, painted, manual", "supports, trees, all", painted, true, &same),
+        case("asked, trees, shapes", "supports, trees, all", shapes, false, &same),
+        case("asked, trees, both on bed", "supports, trees on bed", both, true, &same),
+        case("asked, trees, both, touching", "supports, trees that touch", both, false, &same),
+        case("asked, trees, blocked", "supports, filled trees", blocked, false, &same),
+        case("asked, trees, both on a raft", "raft, trees, uneven", both, false, &same),
+        case("asked, slim trees, painted", "supports, slim trees", painted, false, &same),
+        case("asked, slim trees, painted, manual", "supports, slim trees, uneven", painted, true, &same),
+        case("asked, slim trees, touching", "supports, slim trees, uneven", both, true, &in_one_step),
+        case("asked, strong trees, painted", "supports, strong trees, uneven", painted, true, &same),
+        case("asked, strong trees, shapes", "supports, strong trees", shapes, false, &same),
+        case("asked, strong trees, blocked", "supports, strong trees", blocked, false, &same),
+        case("asked, hybrid trees, both", "supports, hybrid trees", both, false, &same),
+        case("asked, hybrid trees on bed", "supports, hybrid trees, uneven", both, true, &on_bed),
+        case("asked, slim trees on a raft", "raft, slim trees", both, true, &same),
+    ]
+}
 
 /// Settings that between them reach every part of the search for what needs support, and of the way down.
 pub fn supported_prints() -> Vec<SupportCase> {

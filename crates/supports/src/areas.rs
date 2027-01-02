@@ -12,7 +12,7 @@ use crabslicer_toolpaths::ToolpathError;
 
 use crate::contacts::{ON_THE_WAY_DOWN, TopContact, bottom_contact, growth_to_print, top_contacts};
 use crate::dropped::find_branches;
-use crate::overhangs::{Tail, find_overhangs};
+use crate::overhangs::find_overhangs;
 use crate::params::Sizes;
 use crate::trees::find_tree_areas;
 use crate::{
@@ -121,6 +121,9 @@ fn go_down(
     let mut bottom = Vec::new();
     let mut projection: Vec<Polygon> = Vec::new();
 
+    // What was asked for goes down by itself too, unless it may not stand on the model.
+    let mut wanted: Vec<Polygon> = Vec::new();
+
     // How many contacts are below the layer.
     let mut left = contacts.len();
 
@@ -136,9 +139,13 @@ fn go_down(
             let overhangs = crabslicer_clipper::offset_polygons(&contact.layer.overhangs, CLOSE, Corner::default())?;
 
             projection.extend(unite(&[&contact.projection[..], &overhangs].concat())?);
+
+            if !params.is_on_bed_only {
+                wanted.extend_from_slice(&contact.wanted);
+            }
         }
 
-        if projection.is_empty() {
+        if projection.is_empty() && wanted.is_empty() {
             continue;
         }
 
@@ -155,18 +162,38 @@ fn go_down(
             None => offset(&model.layers[layer], CLOSE, Corner::default())?,
         };
 
-        let mut beside = subtract(&all, &left_out)?;
-        beside.iter_mut().for_each(remove_sticks);
-        beside.retain(|polygon| polygon.points.len() >= 3);
+        (areas[layer], projection) = one_lower(&all, &left_out, params)?;
 
-        let shapes = SupportShapes::new(&beside, &left_out, params.shapes(), params.scale)?;
-        areas[layer] = shapes.stretched(growth_to_print(params), true)?;
-        projection = shapes.stretched(ON_THE_WAY_DOWN, true)?;
+        if !wanted.is_empty() {
+            let more;
+            (more, wanted) = one_lower(&unite(&wanted)?, &left_out, params)?;
+
+            if areas[layer].is_empty() {
+                areas[layer] = more;
+            } else if !more.is_empty() {
+                areas[layer] = unite(&[&areas[layer][..], &more].concat())?;
+            }
+        }
     }
 
     bottom.reverse();
 
     Ok((bottom, areas))
+}
+
+/// What a support covers in a layer of the model, and what it must hold in the one below.
+fn one_lower(
+    projection: &[Polygon],
+    left_out: &[Polygon],
+    params: &SupportParams,
+) -> Result<(Vec<Polygon>, Vec<Polygon>), ClipError> {
+    let mut beside = subtract(projection, left_out)?;
+    beside.iter_mut().for_each(remove_sticks);
+    beside.retain(|polygon| polygon.points.len() >= 3);
+
+    let shapes = SupportShapes::new(&beside, left_out, params.shapes(), params.scale)?;
+
+    Ok((shapes.stretched(growth_to_print(params), true)?, shapes.stretched(ON_THE_WAY_DOWN, true)?))
 }
 
 /// Leaves out points where a contour turns back on itself.
@@ -440,7 +467,7 @@ pub(crate) struct Surroundings<'a> {
     pub gaps: Gaps,
 
     /// Of a layer of the model.
-    pub tails: &'a (dyn Fn(usize) -> &'a [Tail] + Sync),
+    pub tails: &'a (dyn Fn(usize) -> &'a [Region] + Sync),
 
     /// Also walls that are printed as bridges count.
     pub knows_walls: bool,
@@ -533,7 +560,7 @@ impl Surroundings<'_> {
             return Ok(false);
         }
 
-        let tails: Vec<Polygon> = tails.iter().flat_map(|tail| tail.region.polygons()).cloned().collect();
+        let tails: Vec<Polygon> = tails.iter().flat_map(Region::polygons).cloned().collect();
         let region: Vec<Polygon> = region.polygons().cloned().collect();
 
         Ok(!intersect(&region, &tails)?.is_empty())

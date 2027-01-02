@@ -7,11 +7,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crabslicer_gcode::{Own, PrintedLayer, Solid, make_gcode, plan_layers, starts_with_lines};
 use crabslicer_geometry::{Point, Region, Scale};
-use crabslicer_mesh::{Transform, TriangleMesh, read_obj, read_stl};
+use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
 use crabslicer_simulation::simulate;
-use crabslicer_slicing::{LayerHeights, find_surfaces, slice_regions};
-use crabslicer_supports::{Model as Supported, PrintedSupport, draw_supports, find_support_areas};
+use crabslicer_slicing::{LayerHeights, SliceParams, find_surfaces, slice_regions};
+use crabslicer_supports::{
+    Model as Supported, PrintedSupport, Request, Requests, Wish, draw_supports, find_support_areas,
+};
 use crabslicer_toolpaths::{FillKind, Infill, LayerWalls, WallKind, find_fill_areas, make_infill, make_walls};
 use crabslicer_view::glam::Vec3;
 use crabslicer_view::{LineKind, Lines};
@@ -107,6 +109,9 @@ pub struct Sliced {
 pub struct Object {
     pub model: Model,
 
+    /// Where it should have supports, and where not.
+    pub paint: Arc<Paint>,
+
     /// The middle of each copy, in millimetres from the middle of the bed.
     pub places: Vec<[f32; 2]>,
 }
@@ -114,7 +119,7 @@ pub struct Object {
 impl Object {
     /// In the middle of the bed.
     pub fn alone(model: Model) -> Self {
-        Self { model, places: vec![[0.0; 2]] }
+        Self { model, paint: Arc::default(), places: vec![[0.0; 2]] }
     }
 }
 
@@ -166,7 +171,7 @@ struct Made {
 
 impl Made {
     fn new(object: &Object, plan: &Plan, share: Share) -> Result<Self, String> {
-        let Object { model, places } = object;
+        let Object { model, paint, places } = object;
         let height = f64::from(model.size[2]);
 
         if height / plan.infill.layer_height > MAX_LAYERS {
@@ -204,9 +209,21 @@ impl Made {
                 let (layers, surfaces, walls) = (&layers[..], &surfaces[..], &walls[..]);
                 let bed = &plan.bed_around(&copies)[..];
                 let size = [model.size[0], model.size[1]].map(scaled);
-                let model =
-                    Supported { heights: &heights, layers, surfaces, walls, areas: &areas, fills: &infill, bed, size };
-                let areas = find_support_areas(&model, params, &step(filled, 0.95, SUPPORT_STEPS)).map_err(words)?;
+                let requests = &painted_requests(model, paint, &heights, plan.infill.scale, &step(filled, 0.86, 1))?;
+
+                let model = Supported {
+                    heights: &heights,
+                    layers,
+                    surfaces,
+                    walls,
+                    areas: &areas,
+                    fills: &infill,
+                    bed,
+                    size,
+                    requests,
+                };
+
+                let areas = find_support_areas(&model, params, &step(0.86, 0.95, SUPPORT_STEPS)).map_err(words)?;
 
                 draw_supports(&model, areas, params, &step(0.95, 1.0, 1)).map_err(words)?
             }
@@ -278,6 +295,26 @@ impl Made {
             }
         }
     }
+}
+
+/// What is painted on a model, for each layer.
+fn painted_requests(
+    model: &Model,
+    paint: &Paint,
+    heights: &LayerHeights,
+    scale: Scale,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Requests, String> {
+    if paint.is_empty() {
+        return Ok(Requests::default());
+    }
+
+    let [wanted, blocked] = [Color::WANTED, Color::BLOCKED].map(|color| paint.painted(&model.mesh, color));
+    let (wanted, blocked) = (wanted.map_err(words)?, blocked.map_err(words)?);
+    let all = [Request::Faces(Wish::Wanted, &wanted), Request::Faces(Wish::Blocked, &blocked)];
+    let params = SliceParams { scale, ..SliceParams::default() };
+
+    Requests::new(&all, &heights.middles(), &params, is_cancelled).map_err(words)
 }
 
 fn words(error: impl std::fmt::Display) -> String {
@@ -501,6 +538,31 @@ mod tests {
     }
 
     #[test]
+    fn supports_are_where_they_are_painted() {
+        let model = Model::read("Overhang.obj", include_bytes!("../../../tests/data/overhang.obj")).unwrap();
+
+        let print = |color: Option<Color>, kind: &str| {
+            let changes = Changes::from([("enable_support", "1".to_owned()), ("support_type", kind.to_owned())]);
+            let mut paint = Paint::default();
+
+            for triangle in 0..model.mesh.triangles.len() {
+                paint.set(triangle, color.unwrap_or(Color::NONE));
+            }
+
+            let object = Object { paint: paint.into(), ..Object::alone(model.clone()) };
+
+            slice(&[object], &change(&generic(), &changes).unwrap(), TIME, &|_| false).unwrap().gcode
+        };
+
+        for (auto, manual) in [("normal(auto)", "normal(manual)"), ("tree(auto)", "tree(manual)")] {
+            assert!(print(None, auto).contains(";TYPE:Support"));
+            assert!(!print(Some(Color::BLOCKED), auto).contains(";TYPE:Support"));
+            assert!(!print(None, manual).contains(";TYPE:Support"));
+            assert!(print(Some(Color::WANTED), manual).contains(";TYPE:Support"));
+        }
+    }
+
+    #[test]
     fn a_cube_can_be_printed_with_a_profile() {
         // 0.25 mm for the first layer, and 0.2 mm for the others.
         let sliced = slice_alone(&cube(), &example().plan.unwrap()).unwrap();
@@ -584,7 +646,7 @@ mod tests {
     #[test]
     fn a_model_is_printed_where_it_was_moved_to() {
         let plan = example().plan.unwrap();
-        let printed = |at| slice(&[Object { model: cube(), places: vec![at] }], &plan, TIME, &|_| false);
+        let printed = |at| slice(&[Object { places: vec![at], ..Object::alone(cube()) }], &plan, TIME, &|_| false);
 
         let middle = |sliced: &Sliced| {
             let lines = sliced.gcode.lines().skip_while(|line| *line != ";LAYER_CHANGE");

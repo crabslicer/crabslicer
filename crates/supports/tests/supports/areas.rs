@@ -6,7 +6,7 @@
 use crabslicer_geometry::Polygon;
 use crabslicer_slicing::LayerHeights;
 use crabslicer_supports::{
-    Model, ShapeStyle, SupportAreas, SupportLayer, SupportParams, Threshold, find_support_areas,
+    Model, Requests, ShapeStyle, SupportAreas, SupportLayer, SupportParams, Threshold, find_support_areas,
 };
 use crabslicer_toolpaths::{Length, ToolpathError};
 
@@ -214,6 +214,7 @@ fn what_makes_no_sense_is_an_error() {
         fills: &[],
         bed: &[],
         size: [0; 2],
+        requests: &Requests::default(),
     };
 
     assert_eq!(find_support_areas(&nothing, &usual(), &|| false), Err(ToolpathError::LayersDiffer));

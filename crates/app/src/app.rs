@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use crabslicer_mesh::Color;
 use crabslicer_profiles::{Brand, Settings};
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
@@ -21,7 +22,7 @@ use crate::files::{self, Arrived, Opened};
 use crate::job::Model;
 use crate::licences::Licences;
 use crate::place::{self, Placement};
-use crate::plate::{Hit, Plate};
+use crate::plate::{Hit, Placed, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::printers_tab::Printers;
@@ -105,6 +106,20 @@ const ROTATE: Icon = &[
 ];
 const LAY_FLAT: Icon =
     &[&[[3.0, 20.0], [21.0, 20.0]], &[[7.0, 16.0], [10.0, 5.0], [19.0, 8.0], [17.0, 16.0], [7.0, 16.0]]];
+const PAINT: Icon = &[
+    &[[20.0, 4.0], [11.0, 11.0], [13.0, 13.0], [20.0, 4.0]],
+    &[
+        [10.5, 11.5],
+        [7.5, 12.5],
+        [6.5, 15.0],
+        [6.0, 18.0],
+        [3.5, 19.5],
+        [8.0, 20.5],
+        [11.5, 19.0],
+        [13.0, 16.0],
+        [12.5, 13.5],
+    ],
+];
 const ARRANGE: Icon = &[
     &[[4.0, 4.0], [11.0, 4.0], [11.0, 11.0], [4.0, 11.0], [4.0, 4.0]],
     &[[14.0, 4.0], [20.0, 4.0], [20.0, 10.0], [14.0, 10.0], [14.0, 4.0]],
@@ -243,6 +258,19 @@ enum Tool {
     Move,
     Rotate,
     LayFlat,
+    Paint,
+}
+
+/// What the Paint tool does: in what color, and how wide in millimetres.
+struct Brush {
+    color: Color,
+    radius: f32,
+
+    /// Where the pointer was last, while it paints.
+    last: Option<Pos2>,
+
+    /// Where it would paint, and how wide that is on the screen.
+    spot: Option<(Pos2, f32)>,
 }
 
 /// In millimetres, as the printer counts.
@@ -272,7 +300,7 @@ pub struct OpenList {
 /// All that G-code depends on.
 #[derive(Clone, PartialEq)]
 struct Wanted {
-    plate: Vec<(u64, Placement)>,
+    plate: Vec<Placed>,
     choice: Choice,
     changes: Changes,
 }
@@ -357,6 +385,7 @@ pub struct App {
     tool: Option<Tool>,
     grabbed: Option<Grabbed>,
     turning: Option<Turning>,
+    brush: Brush,
     tab: Tab,
     search: String,
     list: Option<OpenList>,
@@ -513,6 +542,7 @@ impl App {
             tool: None,
             grabbed: None,
             turning: None,
+            brush: Brush { color: Color::WANTED, radius: 2.0, last: None, spot: None },
             tab: Tab::Strength,
             search: String::new(),
             list: None,
@@ -562,7 +592,7 @@ impl App {
 
         // Only if nothing was done with it.
         if let (Some(starter), [item], false) = (self.starter, self.plate.items(), is_sample)
-            && (item.id, item.placement) == (starter, Placement::default())
+            && (item.id, item.placement, item.is_painted()) == (starter, Placement::default(), false)
         {
             self.plate.delete(starter);
         }
@@ -1012,18 +1042,23 @@ impl App {
         let is_any_selected = is_preparing && self.plate.selected().next().is_some();
         let wrong = self.plate.outside(self.bed.size).into_iter().zip(self.plate.overlapping());
 
-        self.plate
-            .items()
-            .iter()
-            .zip(wrong)
-            .map(|(item, (is_outside, overlaps))| {
-                let color = if is_preparing && (is_outside || overlaps) { look.error } else { look.model };
-                let is_dim = is_any_selected && !self.plate.is_selected(item.id);
-                let color = if is_dim { color.lerp_to_gamma(look.bed, 0.45) } else { color };
+        let models = self.plate.items().iter().zip(wrong).map(|(item, (is_outside, overlaps))| {
+            let color = if is_preparing && (is_outside || overlaps) { look.error } else { look.model };
+            let is_dim = is_any_selected && !self.plate.is_selected(item.id);
+            let color = if is_dim { color.lerp_to_gamma(look.bed, 0.45) } else { color };
 
-                Standing { shape: item.shape, at: item.at(), color: theme::screen(color) }
+            Standing { shape: item.shape, at: item.at(), color: theme::screen(color) }
+        });
+
+        let marks = self.plate.items().iter().filter(|_| is_preparing).flat_map(|item| {
+            item.marks().map(|(shape, color)| {
+                let color = theme::PAINTS[usize::from(color == Color::BLOCKED)];
+
+                Standing { shape, at: item.at(), color: theme::screen(color) }
             })
-            .collect()
+        });
+
+        models.chain(marks).collect()
     }
 
     /// The 3D view, behind everything. The models are in the middle of `free`, where no panel is.
@@ -1046,8 +1081,8 @@ impl App {
         self.use_rings(ui, &response, rect, &picture);
         let face = self.use_tool(ui, &response, rect, &picture);
 
-        if self.grabbed.is_some() || self.turning.is_some() {
-            // The models move, and not the camera.
+        if self.grabbed.is_some() || self.turning.is_some() || self.brush.last.is_some() {
+            // The models move or are painted, and not the camera.
             zoom_camera(ui, &response, &mut self.camera);
         } else {
             move_camera(ui, &response, &mut self.camera, rect.height());
@@ -1063,7 +1098,24 @@ impl App {
             }
         }
 
-        self.view.keep_shapes(|shape| self.plate.items().iter().any(|item| item.shape == shape));
+        for item in self.plate.items() {
+            for (shape, color) in item.marks() {
+                if self.view.has_shape(shape) {
+                    continue;
+                }
+
+                let corners = item.mark_corners(color);
+                let triangles: Vec<[u32; 3]> =
+                    (0..corners.len() as u32 / 3).map(|index| [0, 1, 2].map(|corner| 3 * index + corner)).collect();
+
+                self.view.set_shape(&self.graphics.device, shape, &corners, &triangles);
+            }
+        }
+
+        self.view.keep_shapes(|shape| {
+            self.plate.items().iter().any(|item| item.shape == shape || item.marks().any(|(mark, _)| mark == shape))
+        });
+
         let before = self.view.texture().map(|texture| texture.size());
         self.view.draw(&self.graphics.device, &self.graphics.queue, &picture);
 
@@ -1094,6 +1146,10 @@ impl App {
         }
 
         self.draw_rings(ui, look, &response, rect, &picture);
+
+        if let Some((place, radius)) = self.brush.spot {
+            ui.painter().circle_stroke(place, radius, egui::Stroke::new(1.5, look.ink));
+        }
 
         if self.plate.is_empty() {
             let (text, font) = ("Open a model, or drop an STL or OBJ file here", FontId::proportional(17.0));
@@ -1185,6 +1241,66 @@ impl App {
         }
     }
 
+    /// Paints the model under the pointer.
+    fn use_brush(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture) {
+        /// Between two places where it paints, of its radius.
+        const STEP: f32 = 0.5;
+
+        /// In one picture, so that a fast pointer does not make the window wait.
+        const MOST_STEPS: f32 = 16.0;
+
+        let pick = |plate: &Plate, pointer| {
+            let (eye, direction) = picture.ray(from_middle(rect, pointer) / half_of(rect));
+
+            plate.pick(eye, direction).map(|hit| (hit, direction))
+        };
+
+        // How wide the brush is there, on the screen.
+        let width = |hit: &Hit, direction: Place, radius: f32| {
+            let beside = hit.place + direction.any_orthonormal_vector() * radius;
+            let way = picture.find(beside)? - picture.find(hit.place)?;
+
+            Some((way * half_of(rect)).length())
+        };
+
+        let (is_down, is_pressed, moves_camera) =
+            ui.input(|input| (input.pointer.primary_down(), input.pointer.primary_pressed(), input.modifiers.shift));
+
+        let Some(pointer) = response.interact_pointer_pos().or(response.hover_pos()) else {
+            self.brush.last = None;
+
+            return;
+        };
+
+        let found = pick(&self.plate, pointer);
+
+        // The camera turns when the pointer was pressed beside the models.
+        let begins = is_pressed && !moves_camera && response.contains_pointer() && found.is_some();
+        let from = self.brush.last.filter(|_| is_down).or(begins.then_some(pointer));
+        let radius = self.brush.radius;
+
+        let spot = found.as_ref().and_then(|(hit, direction)| width(hit, *direction, radius));
+        self.brush.spot = spot.filter(|_| from.is_some() || !response.dragged()).map(|width| (pointer, width));
+        self.brush.last = from.map(|_| pointer).filter(|_| is_down);
+
+        let Some(from) = from else { return };
+
+        if begins && let Some((hit, _)) = &found {
+            self.plate.select(Some(hit.id), false);
+        }
+
+        let way = pointer - from;
+        let steps = (way.length() / (STEP * spot.unwrap_or(f32::INFINITY)).max(1.0)).ceil().clamp(1.0, MOST_STEPS);
+
+        for step in 1..=steps as usize {
+            if let Some((hit, _)) = pick(&self.plate, from + way * (step as f32 / steps)) {
+                self.plate.paint(&hit, radius, self.brush.color);
+            }
+        }
+
+        ui.ctx().request_repaint();
+    }
+
     /// Selects models, moves them, or lays one flat. Gives the side under the pointer that a model can be laid on.
     fn use_tool(
         &mut self,
@@ -1193,11 +1309,23 @@ impl App {
         rect: Rect,
         picture: &Picture,
     ) -> Option<(u64, place::Face)> {
+        self.brush.spot = None;
+
         if self.mode != Mode::Prepare || self.plate.is_empty() {
             self.grabbed = None;
+            self.brush.last = None;
 
             return None;
         }
+
+        if self.tool == Some(Tool::Paint) {
+            self.grabbed = None;
+            self.use_brush(ui, response, rect, picture);
+
+            return None;
+        }
+
+        self.brush.last = None;
 
         let ray = |pointer: egui::Pos2| {
             let place = (pointer - rect.center()) / rect.size() * 2.0;
@@ -1430,6 +1558,11 @@ impl App {
         };
 
         theme::panel(ui, look, "tools", rect, vec2(10.0, 6.0), |ui| {
+            // So that all of them fit in a small window.
+            if rect.width() < 720.0 {
+                ui.spacing_mut().item_spacing.x = 5.0;
+            }
+
             ui.horizontal_top(|ui| match self.mode {
                 Mode::Prepare => {
                     group(ui, "Model", &mut |ui| {
@@ -1459,6 +1592,15 @@ impl App {
                             if theme::tool(ui, look, icon, name, is_chosen, !self.plate.is_empty()).clicked() {
                                 self.tool = (!is_chosen).then_some(tool);
                             }
+                        }
+                    });
+
+                    group(ui, "Supports", &mut |ui| {
+                        let is_chosen = self.tool == Some(Tool::Paint);
+                        let paint = theme::tool(ui, look, PAINT, "Paint", is_chosen, !self.plate.is_empty());
+
+                        if paint.on_hover_text("Paint where supports should be, and where not").clicked() {
+                            self.tool = (!is_chosen).then_some(Tool::Paint);
                         }
                     });
 
@@ -1774,7 +1916,16 @@ impl App {
         let only = self.plate.only_selected().map(|item| (item.id, item.model.clone(), item.placement));
         let selected = self.plate.selected().count();
 
+        let has_supports = self.has_supports();
+
         let rows = match (self.tool, &only) {
+            (Some(Tool::Paint), _) => {
+                if has_supports {
+                    3
+                } else {
+                    4
+                }
+            }
             (None, _) | (_, None) => 0,
             (Some(Tool::Move), _) => 3,
             (Some(Tool::Rotate), _) => 4,
@@ -1875,6 +2026,8 @@ impl App {
                     Some(Tool::LayFlat) => {
                         ui.label(RichText::new("Click the side to put on the bed").color(look.dim));
                     }
+                    // For more than one model too.
+                    Some(Tool::Paint) => {}
                 }
 
                 if placement != before {
@@ -1888,6 +2041,51 @@ impl App {
                 };
 
                 row(ui, &text, &mut |_| {});
+            }
+
+            if self.tool == Some(Tool::Paint) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                    for (name, color, hint) in [
+                        ("Support", Color::WANTED, "Supports should be here"),
+                        ("Block", Color::BLOCKED, "No supports should be here"),
+                        ("Erase", Color::NONE, "Take the paint off"),
+                    ] {
+                        let button = egui::Button::selectable(self.brush.color == color, name);
+
+                        if ui.add_sized([68.0, 28.0], button).on_hover_text(hint).clicked() {
+                            self.brush.color = color;
+                        }
+                    }
+                });
+
+                row(ui, "Brush", &mut |ui| {
+                    let mut width = 2.0 * self.brush.radius;
+                    number(ui, &mut width, " mm", 90.0);
+                    self.brush.radius = (width / 2.0).clamp(0.1, 50.0);
+                });
+
+                row(ui, "", &mut |ui| {
+                    let is_painted = self.plate.selected().any(|item| item.is_painted());
+                    let clear = egui::Button::new("Erase all");
+
+                    ui.add_enabled_ui(is_painted, |ui| {
+                        if ui.add_sized([90.0, 28.0], clear).clicked() {
+                            self.plate.clear_paint();
+                        }
+                    });
+                });
+
+                if !has_supports {
+                    row(ui, "Supports are off", &mut |ui| {
+                        if ui.add_sized([90.0, 28.0], egui::Button::new("Turn on")).clicked()
+                            && let Ok(plan) = &self.choices.plan
+                        {
+                            settings::switch("enable_support", true, &plan.settings, &mut self.changes);
+                        }
+                    });
+                }
             }
 
             ui.separator();
@@ -1912,6 +2110,11 @@ impl App {
                 });
             });
         });
+    }
+
+    /// Whether the settings say that there are any.
+    fn has_supports(&self) -> bool {
+        self.choices.plan.as_ref().is_ok_and(|plan| settings::is_on("enable_support", &plan.settings, &self.changes))
     }
 
     /// The models by name. Those with the same name are numbered.
@@ -2457,6 +2660,7 @@ impl App {
                     (command(Key::A), "Select all"),
                     ("Drag, with Move chosen".into(), "Move what is selected"),
                     ("Drag a ring, with Rotate chosen".into(), "Rotate in steps of 5°, or 1° with Shift"),
+                    ("Drag on a model, with Paint chosen".into(), "Paint where supports should be, or not"),
                     (command(Key::D), "Clone"),
                     ("Delete or Backspace".into(), "Delete"),
                     (command(Key::Z), "Undo"),
@@ -2690,6 +2894,11 @@ impl eframe::App for App {
 
 fn screen(rect: Rect, picture: &Picture) -> Screen<'_> {
     Screen { picture, size: Flat::new(rect.width(), rect.height()) }
+}
+
+/// Of half the view, which is 1 in a picture.
+fn half_of(rect: Rect) -> Flat {
+    Flat::new(rect.width(), rect.height()) / 2.0
 }
 
 /// To the right and up.

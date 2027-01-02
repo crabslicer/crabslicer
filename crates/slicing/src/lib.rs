@@ -10,6 +10,7 @@ mod flat;
 mod heights;
 mod loops;
 mod regions;
+mod slabs;
 mod surfaces;
 
 use std::fmt;
@@ -22,6 +23,7 @@ use facet::Segment;
 
 pub use heights::LayerHeights;
 pub use regions::{RegionParams, slice_regions};
+pub use slabs::{Projection, UprightFace, project_up};
 pub use surfaces::{
     ExpansionDirection, ExpansionLines, Surface, SurfaceKind, SurfaceParams, TopExpansion, find_surfaces,
 };
@@ -116,24 +118,12 @@ pub fn slice_mesh(
     params: &SliceParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Vec<Polygon>>, SliceError> {
-    let is_ascending = heights.windows(2).all(|pair| pair[0] <= pair[1]);
-
-    if !is_ascending || heights.iter().any(|height| !height.is_finite()) {
-        return Err(SliceError::HeightsNotAscending);
-    }
-
-    if mesh.triangles.iter().flatten().any(|&vertex| vertex as usize >= mesh.vertices.len()) {
-        return Err(SliceError::NoSuchVertex);
-    }
-
     // 1. Cut every triangle at the heights it reaches.
+    let vertices = facet::scale_vertices(mesh, params, heights.len());
+    check_mesh(mesh, heights, &vertices)?;
+
     let edge_ids = face_edge_ids(mesh);
     let is_flat = flat::flat_edges(mesh, &edge_ids, params);
-    let vertices = facet::scale_vertices(mesh, params, heights.len());
-
-    if !vertices.iter().all(|[x, y, z]| x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE && z.is_finite()) {
-        return Err(SliceError::OutOfRange);
-    }
 
     let mut layers: Vec<Vec<Segment>> = vec![Vec::new(); heights.len()];
 
@@ -153,6 +143,25 @@ pub fn slice_mesh(
 
         Ok(apply_mode(loops::make_loops(segments, &is_flat, params.scale), params.mode_of(layer)))
     })
+}
+
+/// Looks whether a mesh, whose vertices are given scaled too, can be cut at all.
+fn check_mesh(mesh: &TriangleMesh, heights: &[f32], vertices: &[[f32; 3]]) -> Result<(), SliceError> {
+    let is_ascending = heights.windows(2).all(|pair| pair[0] <= pair[1]);
+
+    if !is_ascending || heights.iter().any(|height| !height.is_finite()) {
+        return Err(SliceError::HeightsNotAscending);
+    }
+
+    if mesh.triangles.iter().flatten().any(|&vertex| vertex as usize >= mesh.vertices.len()) {
+        return Err(SliceError::NoSuchVertex);
+    }
+
+    if !vertices.iter().all(|[x, y, z]| x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE && z.is_finite()) {
+        return Err(SliceError::OutOfRange);
+    }
+
+    Ok(())
 }
 
 #[cfg(feature = "parallel")]

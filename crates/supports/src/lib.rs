@@ -14,6 +14,7 @@ mod lines;
 mod overhangs;
 mod params;
 mod raster;
+mod requests;
 mod shapes;
 mod smooth;
 mod thinning;
@@ -28,6 +29,7 @@ pub use areas::{SupportAreas, find_support_areas};
 pub use dropped::{BranchArea, BranchLayer, BranchPart};
 pub use lines::{PrintedSupport, SupportLine, SupportPart, SupportPiece, draw_supports};
 pub use params::{BrimRoom, InterfacePattern, RaftParams, SupportParams, Threshold, TreeKind, TreeParams};
+pub use requests::{Request, Requests, WallPoint, Wish};
 pub use shapes::{ShapeParams, ShapeStyle, SupportShapes};
 
 /// Heights closer than this many millimetres are the same.
@@ -51,6 +53,9 @@ pub struct Model<'a> {
 
     /// How wide and deep the model is around the origin, in units. Only trees that are not organic need it.
     pub size: [i64; 2],
+
+    /// Where supports were asked for, or not wanted.
+    pub requests: &'a Requests,
 }
 
 impl Model<'_> {
@@ -59,7 +64,7 @@ impl Model<'_> {
 
         let counts = [self.layers.len(), self.surfaces.len(), self.walls.len(), self.areas.len(), self.fills.len()];
 
-        if counts.iter().any(|&count| count != self.heights.count()) {
+        if counts.iter().any(|&count| count != self.heights.count()) || !self.requests.are_for(self.layers.len()) {
             return Err(ToolpathError::LayersDiffer);
         }
 

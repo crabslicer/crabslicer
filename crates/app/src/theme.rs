@@ -112,6 +112,9 @@ const LINES: [Color32; LineKind::ALL.len()] = [
 pub const AXES: [Color32; 3] =
     [Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0x3f, 0xa8, 0x5a), Color32::from_rgb(0x3d, 0x8b, 0xe8)];
 
+/// Of what is painted on a model: where supports should be, and where not.
+pub const PAINTS: [Color32; 2] = [Color32::from_rgb(0x3d, 0x8b, 0xe8), Color32::from_rgb(0xe5, 0x48, 0x4d)];
+
 /// From the lowest value to the highest.
 pub const SCALE: [Color32; 3] =
     [Color32::from_rgb(0x3a, 0x7a, 0xbe), Color32::from_rgb(0xd6, 0xc4, 0x78), Color32::from_rgb(0xe8, 0x56, 0x2c)];
@@ -310,7 +313,7 @@ pub fn tool(ui: &mut Ui, look: &Look, icon: Icon, name: &str, is_chosen: bool, i
     let font = TextStyle::Button.resolve(ui.style());
     let width = ui.painter().layout_no_wrap(name.into(), font.clone(), look.ink).size().x + 18.0;
     let sense = if is_enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(vec2(width.max(66.0), 54.0), sense);
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(56.0), 54.0), sense);
     let ink = if is_enabled { look.ink } else { look.dim.gamma_multiply(0.7) };
 
     response.widget_info(|| WidgetInfo::selected(Role::Button, is_enabled, is_chosen, name));

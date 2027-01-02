@@ -17,11 +17,11 @@ pub(crate) struct MeshRef {
 }
 
 impl MeshRef {
-    fn vertex(id: u32) -> Self {
+    pub fn vertex(id: u32) -> Self {
         Self { vertex: Some(id as i32), edge: None }
     }
 
-    fn edge(id: i32) -> Self {
+    pub fn edge(id: i32) -> Self {
         Self { vertex: None, edge: Some(id) }
     }
 
@@ -38,6 +38,12 @@ pub(crate) struct Segment {
     pub b: Point,
     pub a_ref: MeshRef,
     pub b_ref: MeshRef,
+}
+
+impl Segment {
+    pub fn reversed(self) -> Self {
+        Self { a: self.b, b: self.a, a_ref: self.b_ref, b_ref: self.a_ref }
+    }
 }
 
 /// The mesh's vertices, transformed, with X and Y in units and Z left in millimetres.
@@ -89,13 +95,7 @@ pub(crate) fn cut_at_heights(
     let first = heights.partition_point(|&height| height < min_z);
     let end = heights.partition_point(|&height| height <= max_z);
 
-    let lowest = if corners[1][2] == min_z {
-        1
-    } else if corners[2][2] == min_z {
-        2
-    } else {
-        0
-    };
+    let lowest = lowest_corner(&corners);
 
     for layer in first..end {
         if let Some(segment) = cut(heights[layer], &corners, triangle, edge_ids, lowest) {
@@ -104,11 +104,24 @@ pub(crate) fn cut_at_heights(
     }
 }
 
-fn to_point(corner: &[f32; 3]) -> Point {
+/// The first one from the second on, if there are several.
+pub(crate) fn lowest_corner(corners: &[[f32; 3]; 3]) -> usize {
+    let min_z = corners[0][2].min(corners[1][2]).min(corners[2][2]);
+
+    [1, 2].into_iter().find(|&corner| corners[corner][2] == min_z).unwrap_or(0)
+}
+
+pub(crate) fn to_point(corner: &[f32; 3]) -> Point {
     Point::new(corner[0] as i64, corner[1] as i64)
 }
 
-fn cut(height: f32, corners: &[[f32; 3]; 3], ids: &[u32; 3], edge_ids: &[i32; 3], lowest: usize) -> Option<Segment> {
+pub(crate) fn cut(
+    height: f32,
+    corners: &[[f32; 3]; 3],
+    ids: &[u32; 3],
+    edge_ids: &[i32; 3],
+    lowest: usize,
+) -> Option<Segment> {
     let mut ends: Vec2 = Vec2::default();
 
     // Starting from the lowest corner makes every cut run the same way round the solid.
