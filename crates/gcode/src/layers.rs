@@ -55,11 +55,6 @@ pub struct PrintedLayer {
     /// Nothing is where supports have a layer without lines, and no model is. OrcaSlicer leaves out such a layer, but
     /// counts it in how many there are.
     pub is_printed: bool,
-
-    /// Whether a model has a layer at this height, even if it is not in `of_solids`. Trees give a raft of one layer a
-    /// second one that is higher than the model's first layer, so that the supports are not in order, and a model can
-    /// have two entries for the same height. As in OrcaSlicer, the last one counts, which loses the model's layer.
-    pub is_at_model: bool,
 }
 
 impl PrintedLayer {
@@ -108,17 +103,15 @@ pub fn plan_layers(solids: &[Solid]) -> Vec<PrintedLayer> {
             range = [range[0].min(*low), range[1].max(*high)];
         }
 
-        let is_at_model = same.iter().any(|(_, _, own, _)| own.layer.is_some());
+        let has_lines = solids.iter().zip(&of_solids).any(|(solid, own)| {
+            let support = own.support.map(|support| &solid.supports[support]);
 
-        let has_lines = same.iter().any(|(_, index, own, _)| {
-            let support = own.support.map(|support| &solids[*index].supports[support]);
-
-            support.is_some_and(|support| support.parts.iter().any(|part| !part.lines.is_empty()))
+            own.layer.is_some()
+                || support.is_some_and(|support| support.parts.iter().any(|part| !part.lines.is_empty()))
         });
 
         let middle = 0.5 * (range[0] + range[1]);
-        let is_printed = is_at_model || has_lines;
-        let mut layer = PrintedLayer { top: lowest, middle, of_solids, is_printed, is_at_model };
+        let mut layer = PrintedLayer { top: lowest, middle, of_solids, is_printed: has_lines };
 
         if let Some(first) = layer.first() {
             layer.top = top_of(&solids[first], layer.of_solids[first]);
@@ -204,7 +197,7 @@ fn layers_with_skirt(layers: &[PrintedLayer], most_height: f64) -> Vec<usize> {
         marked.push(index);
 
         // There is none above the last layer of the models.
-        let Some(next) = (index + 1..layers.len()).find(|&next| layers[next].is_at_model) else {
+        let Some(next) = (index + 1..layers.len()).find(|&next| layers[next].has_model()) else {
             break;
         };
 
@@ -298,25 +291,6 @@ mod tests {
 
         assert_eq!(is_printed, [true, true, false, true, true, false]);
         assert_eq!(has_skirt, [true, true, false, true, true, false]);
-    }
-
-    /// A raft of one layer with trees: its second layer, at 0.65, comes before those of the trees.
-    #[test]
-    fn supports_out_of_order_hide_the_model_but_its_height_stays() {
-        let heights = LayerHeights::on_raft(0.24, 0.05, 0.72, 0.2);
-        let mut supports = [support(0.2, 0.2), support(0.65, 0.45), support(0.44, 0.24), support(0.68, 0.24)];
-
-        for support in &mut supports[1..] {
-            support.parts.clear();
-        }
-
-        let layers = plan_layers(&[solid(&heights, &supports)]);
-        let of_solid: Vec<Own> = layers.iter().map(|layer| layer.of_solids[0]).collect();
-        let is_printed: Vec<bool> = layers.iter().map(|layer| layer.is_printed).collect();
-
-        assert_eq!(of_solid[..3], [own(None, Some(0)), own(None, Some(2)), own(None, Some(1))]);
-        assert_eq!(of_solid[3..], [own(Some(1), Some(3)), own(Some(2), None)]);
-        assert_eq!(is_printed, [true, true, false, true, true]);
     }
 
     #[test]

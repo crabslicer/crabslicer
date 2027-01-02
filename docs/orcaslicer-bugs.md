@@ -31,7 +31,7 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [19](#19-branches-are-pushed-away-by-the-square) | Branches are pushed away by the square | Read | Kept |
 | [20](#20-areas-are-simplified-and-thrown-away) | Areas are simplified and thrown away | Read | Kept |
 | [21](#21-a-raft-turns-the-lines-that-bridges-hold-on-to) | A raft turns the lines that bridges hold on to | Read | Kept |
-| [22](#22-a-raft-of-one-layer-gets-a-second-one) | A raft of one layer gets a second one | Read | Kept |
+| [22](#22-a-raft-of-one-layer-gets-a-second-one) | A raft of one layer gets a second one | Read | Fixed here |
 | [23](#23-a-rafts-expansion-is-ignored-below-slim-trees) | A raft's expansion is ignored below slim trees | Read | Kept |
 | [24](#24-the-width-of-a-line-is-a-million-times-too-small) | The width of a line is a million times too small | Read | Kept |
 | [25](#25-holes-in-branches-stay-where-they-are) | Holes in branches stay where they are | Read | Kept |
@@ -53,7 +53,7 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [42](#42-supports-do-not-keep-away-from-every-bridge) | Supports do not keep away from every bridge | Read | Kept |
 | [43](#43-branches-at-painted-walls-start-into-mirrored-models) | Branches at painted walls start into mirrored models | Read | Fixed here |
 | [44](#44-copies-are-as-high-as-the-first-one) | Copies are as high as the first one | Read | Fixed here |
-| [45](#45-a-raft-of-one-layer-costs-the-models-first-layer) | A raft of one layer costs the model's first layer | Seen | Kept |
+| [45](#45-a-raft-of-one-layer-costs-the-models-first-layer) | A raft of one layer costs the model's first layer | Seen | Fixed here |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -271,6 +271,7 @@ one layer has no base layers but one dense one, so that two are made. The second
 
 - **When:** these trees, or only their settings, with `raft_layers = 1`.
 - **Fix:** start with the dense layers at 1 if there are no base layers.
+- **Here:** it has one layer, and `build.sh` changes the reference too (`a_raft_of_one_layer_has_no_second_one`).
 
 ### 23. A raft's expansion is ignored below slim trees
 
@@ -500,6 +501,7 @@ The first layer of the model is then not printed at all, and its second one star
 
 - **When:** slim, strong or hybrid trees that reach down to the raft, with `raft_layers = 1`.
 - **Fix:** that of 22. Sorting `support_layers()` by `print_z` helps too.
+- **Here:** there is no second layer, so that the model keeps its first one.
 
 ## Harmless
 

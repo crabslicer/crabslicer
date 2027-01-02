@@ -184,6 +184,20 @@ fn a_raft_goes_below_them() {
     }
 }
 
+/// A second one would be higher than the model's first layer, and hide it.
+#[test]
+fn a_raft_of_one_layer_has_no_second_one() {
+    let raft = RaftParams { layers: 1, first_layer_height: 0.2, gap: 0.0, expansion: 1.5, is_alone: false };
+
+    for kind in KINDS {
+        let params = SupportParams { raft: Some(raft), ..with_tree(tree(kind)) };
+        let layers = on_raft(&overhang(), &params);
+
+        assert!((layers[0].top - 0.2).abs() < 1e-9 && lines_of(&layers[0]).count() > 0, "{kind:?}");
+        assert!(layers.windows(2).all(|pair| pair[0].top < pair[1].top), "{kind:?}");
+    }
+}
+
 #[test]
 fn a_raft_needs_no_overhangs() {
     let cube = [[[0.0, 20.0], [0.0, 20.0], [0.0, 2.0]]];

@@ -338,8 +338,8 @@ impl Lines<'_> {
             return Ok(Vec::new());
         };
 
-        // As in OrcaSlicer, a raft of one layer gets a second one.
-        let count = raft.base_layers.max(1) + raft.dense_layers;
+        // OrcaSlicer gives a raft of one layer a second one, which hides the model's first layer.
+        let count = raft.base_layers + raft.dense_layers;
         let mut top = wanted.first_layer_height;
         let mut heights = vec![(top, top)];
 

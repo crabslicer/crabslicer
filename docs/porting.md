@@ -43,6 +43,8 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 - **Supports with next to no gap between them.** Where the support of one part ends as high as that on another, but for
   rounding, OrcaSlicer makes layers until the memory is full. The port makes none, and the reference is changed to
   do so too.
+- **A raft of one layer below trees.** OrcaSlicer gives it a second one with slim, strong and hybrid trees, and then leaves
+  out the model's first layer. The port makes one layer, and `build.sh` changes the reference to do so too.
 - **Holes in hollow branches.** OrcaSlicer remembers them by their address, which changes when there are more of them.
   The port remembers their number, and `build.sh` gives the reference enough room that no address changes.
 - **Broken 3MF files.** Paint with a letter that means nothing is left out, where OrcaSlicer reads the letter as a zero.

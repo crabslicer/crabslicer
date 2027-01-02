@@ -84,7 +84,9 @@ r seam_curve.inc
     # Looking for overhangs leaves out a part of it after half a minute. Where it goes through a hash table, this takes
     # what came first. What it remembers of a hole by its address is for another hole, or lost, once the holes around it
     # have moved in memory, so this gives them room.
+    # A raft of one layer would get a second one, and the model would then lose its first layer.
     Support/TreeSupport) sed -e 's/if (duration > 30 ||/if (/' -e 's/^namespace Slic3r/#include "in_order.hpp"\n&/' \
+        -e '/interface_raft_layers; i++)/s/i = 0;/i = m_slicing_params.base_raft_layers == 0;/' \
         -e 's/std::unordered_map<Point, SupportNode\*, PointHash>/InOrderMap<Point, SupportNode*>/g' \
         -e 's/^\( *\)std::map<const Polygon\*, .* holePropagationInfos;$/&\
             for (SupportLayer *layer : m_object->support_layers())\
@@ -106,6 +108,7 @@ grep -q 'curve_in_order(observations' build/GCode/SeamPlacer.cpp
 grep -q 'if ( overhangs_all_layers' build/Support/TreeSupport.cpp
 [ "$(grep -c 'InOrderMap<Point' build/Support/TreeSupport.cpp)" = 2 ]
 grep -q 'holes.reserve(' build/Support/TreeSupport.cpp
+grep -q 'i = m_slicing_params.base_raft_layers == 0;' build/Support/TreeSupport.cpp
 
 # Organic supports, for trees.cpp. Their headers too: one prints to where the results go.
 for name in TreeSupport3D.cpp TreeSupport.hpp TreeSupport3D.hpp TreeModelVolumes.hpp TreeSupportCommon.hpp; do
