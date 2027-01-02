@@ -28,7 +28,7 @@ use crate::overhangs::{Step, cut_at_overhangs};
 use crate::params::{Cooling, Flavor, GcodeParams, SpeedShare};
 use crate::seams::{LayerInput, Seams};
 use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
-use crate::supports::{SupportFills, covered, stays_inside};
+use crate::supports::{SupportFills, Thread, covered, stays_inside};
 use crate::writer::{EPSILON, Writer, additional_fan_command, exhaust_fan_command, fan_command};
 use crate::{GcodeError, for_each_layer};
 
@@ -788,7 +788,7 @@ impl<'a> Printer<'a> {
         self.writer.is_rough = true;
         self.support_areas = fills.areas.clone();
 
-        let mut items: Vec<(&[Vec<Line>], bool)> = Vec::new();
+        let mut items: Vec<(&[Thread], bool)> = Vec::new();
 
         for part in &fills.parts {
             if part.keeps_order {
@@ -798,8 +798,8 @@ impl<'a> Printer<'a> {
             }
         }
 
-        let start = |lines: &[Vec<Line>]| lines.first()?.first()?.points.first().copied();
-        let end = |lines: &[Vec<Line>]| lines.last()?.last()?.points.last().copied();
+        let start = |lines: &[Thread]| lines.first()?.pieces.first()?.points.first().copied();
+        let end = |lines: &[Thread]| lines.last()?.pieces.last()?.points.last().copied();
         items.retain(|(lines, _)| start(lines).is_some() && end(lines).is_some());
 
         let places: Vec<(Point, Point)> =
@@ -808,10 +808,17 @@ impl<'a> Printer<'a> {
         let order = order_with_least_travel(&places, self.place(), |index| items[index].1, self.scale);
 
         for (index, is_reversed) in order {
-            for pieces in items[index].0 {
+            for Thread { pieces, is_loop } in items[index].0 {
                 let speed = self.small_support_speed(pieces);
-
                 let mut pieces = pieces.clone();
+
+                if *is_loop {
+                    let mut ring = Loop { lines: pieces, is_closed: true, is_hole: false, is_outermost: false };
+                    ring.open_near(self.place(), false, self.scale);
+                    self.print_loop(&ring, speed, None);
+
+                    continue;
+                }
 
                 if is_reversed {
                     pieces.reverse();
@@ -887,7 +894,7 @@ impl<'a> Printer<'a> {
             if ring.is_closed {
                 let mut ring = ring.clone();
                 object.seams.open(self.layer_of_model(), &mut ring);
-                self.print_loop(&ring, below);
+                self.print_loop(&ring, None, below);
             } else {
                 self.print_open_wall(&ring.lines, None, below);
             }
@@ -975,7 +982,7 @@ impl<'a> Printer<'a> {
             let mut ring = Loop { lines, is_closed: true, is_hole: false, is_outermost: false };
 
             ring.open_near(start, false, self.scale);
-            self.print_loop(&ring, None);
+            self.print_loop(&ring, None, None);
         }
 
         Ok(())
@@ -991,7 +998,7 @@ impl<'a> Printer<'a> {
             let mut ring = Loop { lines, is_closed: true, is_hole: false, is_outermost: false };
 
             ring.open_near(self.place(), false, self.scale);
-            self.print_loop(&ring, None);
+            self.print_loop(&ring, None, None);
         }
     }
 
@@ -1019,7 +1026,7 @@ impl<'a> Printer<'a> {
         [on_bed(point.x, self.origin.x), on_bed(point.y, self.origin.y)]
     }
 
-    fn print_loop(&mut self, ring: &Loop, below: Option<&OutlineTree>) {
+    fn print_loop(&mut self, ring: &Loop, speed: Option<f64>, below: Option<&OutlineTree>) {
         let speeds = &self.params.speeds;
         let lines = ring.shortened(self.scale.scaled(self.params.seam_gap));
         let is_small = ring.length() <= self.scale.scaled(speeds.small_wall_radius) * 2.0 * PI;
@@ -1027,7 +1034,7 @@ impl<'a> Printer<'a> {
 
         for line in &lines {
             let is_slow = is_small && line.role.is_wall() && !line.role.is_bridge() && small_speed > 0.0;
-            self.print_line(line, is_slow.then_some(small_speed), below);
+            self.print_line(line, is_slow.then_some(small_speed).or(speed), below);
         }
 
         if !lines.is_empty() {

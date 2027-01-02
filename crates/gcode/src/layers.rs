@@ -220,13 +220,14 @@ mod tests {
     use crabslicer_supports::{SupportLine, SupportPart};
 
     fn support(top: f64, height: f64) -> PrintedSupport {
-        let line = SupportLine { is_dense: false, pieces: Vec::new() };
+        let line = SupportLine { is_dense: false, is_loop: false, pieces: Vec::new() };
 
         PrintedSupport {
             top,
             height,
             parts: vec![SupportPart { lines: vec![line], is_reversible: true, keeps_order: false }],
             areas: Vec::new(),
+            outline: None,
         }
     }
 

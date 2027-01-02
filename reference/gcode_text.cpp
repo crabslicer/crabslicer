@@ -499,7 +499,9 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
 
     const double resolution = scaled<double>(print.m_config.resolution.value);
 
-    for (PrintObject *object : print.m_objects) {
+    for (size_t i = 0; i < print.m_objects.size(); ++ i) {
+        PrintObject *object = print.m_objects[i];
+
         for (Layer *layer : object->m_layers) {
             layer->make_fills(nullptr);
 
@@ -508,7 +510,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
         }
 
         if ((object->has_support() && object->m_layers.size() > 1) || object->has_raft())
-            make_supports(*object, nullptr);
+            make_supports(*object, nullptr, i);
 
         for (Layer *layer : object->m_layers) {
             simplify(layer->get_region(0)->perimeters, resolution);

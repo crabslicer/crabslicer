@@ -10,11 +10,12 @@ use crabslicer_clipper::{Corner, FillRule, offset_polygons, offset_polygons_to_r
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_toolpaths::{Flow, SupportFilling, SupportPattern, ToolpathError, shorten};
 
+use crate::dropped::draw_branches;
 use crate::interfaces::{Interface, RaftLayer, fit_first_layer, make_raft, split_interfaces};
 use crate::params::{Densities, RaftHeights, Sizes};
 use crate::thinning::thin_over;
 use crate::trees::draw_walls;
-use crate::{CLOSE, EPSILON, InterfacePattern, Model, ShapeStyle, SupportAreas, SupportLayer, SupportParams};
+use crate::{CLOSE, EPSILON, InterfacePattern, Model, ShapeStyle, SupportAreas, SupportLayer, SupportParams, TreeKind};
 use crate::{for_each, intersect, subtract};
 
 /// How much polygons grow so that those that all but touch become one, in units.
@@ -38,8 +39,12 @@ pub struct PrintedSupport {
     /// Those that are higher come first.
     pub parts: Vec<SupportPart>,
 
-    /// What the support covers. As in OrcaSlicer, this is not known of a raft below its contact.
+    /// What the support covers. As in OrcaSlicer, this is not known of a raft below its contact, and for trees that are
+    /// not organic it is without dense layers.
     pub areas: Vec<Region>,
+
+    /// Only of trees that are not organic: what this covers if it is the lowest layer.
+    pub outline: Option<Vec<Region>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +62,9 @@ pub struct SupportPart {
 pub struct SupportLine {
     /// Of a dense layer next to the model.
     pub is_dense: bool,
+
+    /// It ends where it starts, and may start anywhere.
+    pub is_loop: bool,
 
     /// Each starts where the one before it ends. Most lines have only one.
     pub pieces: Vec<SupportPiece>,
@@ -78,6 +86,10 @@ pub fn draw_supports(
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<PrintedSupport>, ToolpathError> {
     model.check(params)?;
+
+    if let Some(tree) = params.tree.as_ref().filter(|tree| tree.kind != TreeKind::Organic) {
+        return draw_branches(model, &areas.branches, params, tree, is_cancelled);
+    }
 
     // Trees without dense layers have no contacts.
     let is_empty = match params.tree {
@@ -118,7 +130,13 @@ pub fn draw_supports(
     let raft = for_each(raft_count, |index| {
         let Printed { top, height, interface } = printed[index];
 
-        Ok(PrintedSupport { top, height, parts: drawing.draw_raft(&lists, index, top, interface)?, areas: Vec::new() })
+        Ok(PrintedSupport {
+            top,
+            height,
+            parts: drawing.draw_raft(&lists, index, top, interface)?,
+            areas: Vec::new(),
+            outline: None,
+        })
     })?;
 
     let printed = &printed[raft_count..];
@@ -172,7 +190,7 @@ pub fn draw_supports(
             }
         }
 
-        Ok(PrintedSupport { top, height, parts, areas: areas.clone() })
+        Ok(PrintedSupport { top, height, parts, areas: areas.clone(), outline: None })
     })?;
 
     Ok(raft.into_iter().chain(others).collect())
@@ -408,23 +426,29 @@ type Drawn = ([Slot; 4], Vec<Region>);
 
 /// How areas are filled.
 #[derive(Clone, Copy)]
-struct Look {
-    pattern: SupportPattern,
-    density: f64,
-    angle: f32,
+pub(crate) struct Look {
+    pub pattern: SupportPattern,
+    pub density: f64,
+    pub angle: f32,
 
     /// The lines, and how far apart they would be at most. That is the same for all heights, so that they are in the
     /// same places.
-    flow: Flow,
-    spacing: f32,
-    is_dense: bool,
+    pub flow: Flow,
+    pub spacing: f64,
+    pub is_dense: bool,
+
+    /// They go through the middle of what they fill.
+    pub is_centered: bool,
+
+    /// Those of a grid are joined in their own order.
+    pub keeps_order: bool,
 }
 
-struct Drawing<'a> {
+pub(crate) struct Drawing<'a> {
     params: &'a SupportParams,
-    densities: Densities,
-    contact_pattern: SupportPattern,
-    base_pattern: SupportPattern,
+    pub densities: Densities,
+    pub contact_pattern: SupportPattern,
+    pub base_pattern: SupportPattern,
 
     /// The direction of the lines, and the one across it, in radians.
     angle: f32,
@@ -460,7 +484,7 @@ impl RaftAngles {
 }
 
 impl<'a> Drawing<'a> {
-    fn new(params: &'a SupportParams, sizes: &Sizes, densities: Densities) -> Self {
+    pub fn new(params: &'a SupportParams, sizes: &Sizes, densities: Densities) -> Self {
         let pattern_for =
             |density: f64| if density > MOST_FOR_SPARSE { SupportPattern::Rectilinear } else { SupportPattern::Sparse };
 
@@ -511,7 +535,7 @@ impl<'a> Drawing<'a> {
     ) -> Result<Vec<SupportPart>, ToolpathError> {
         let RaftLayer { layer, is_dense, columns } = &lists.raft[index];
         let flow = self.params.flow.with_height(layer.height as f32)?;
-        let spacing = self.params.flow.spacing();
+        let spacing = self.params.flow.spacing().into();
 
         if index == 0 {
             let flow = self.params.first_layer_flow;
@@ -521,8 +545,10 @@ impl<'a> Drawing<'a> {
                 density: self.params.first_layer_density * 0.01,
                 angle: self.raft_angles.first,
                 flow,
-                spacing: flow.spacing(),
+                spacing: flow.spacing().into(),
                 is_dense: false,
+                is_centered: false,
+                keeps_order: false,
             };
 
             return self.fill_regions(&self.regions_in(&layer.areas, flow, true)?, &look, true, true);
@@ -547,6 +573,8 @@ impl<'a> Drawing<'a> {
                 flow,
                 spacing,
                 is_dense: false,
+                is_centered: false,
+                keeps_order: false,
             };
 
             let has_wall = self.has_wall();
@@ -569,6 +597,8 @@ impl<'a> Drawing<'a> {
                 flow,
                 spacing,
                 is_dense: true,
+                is_centered: false,
+                keeps_order: false,
             };
 
             let regions = self.regions_in(&without_trees(&layer.areas)?, flow, false)?;
@@ -584,7 +614,7 @@ impl<'a> Drawing<'a> {
         self.params.has_wall || self.params.tree.is_some()
     }
 
-    fn interface_angle(&self, interface: usize) -> f32 {
+    pub fn interface_angle(&self, interface: usize) -> f32 {
         match self.params.interface_pattern {
             InterfacePattern::Rectilinear if self.params.style == ShapeStyle::Snug => self.across - FRAC_PI_4,
             InterfacePattern::Interlaced if interface % 2 == 1 => self.across + FRAC_PI_4,
@@ -721,8 +751,16 @@ impl<'a> Drawing<'a> {
         let flow = if slot.layer.is_bridge { Flow::bridge(height)? } else { self.params.flow.with_height(height)? };
         let (density, angle) = wanted.unwrap_or((self.densities.base, self.base_angle(index)));
 
-        let look =
-            Look { pattern, density, angle, flow, spacing: self.params.flow.spacing(), is_dense: wanted.is_some() };
+        let look = Look {
+            pattern,
+            density,
+            angle,
+            flow,
+            spacing: self.params.flow.spacing().into(),
+            is_dense: wanted.is_some(),
+            is_centered: false,
+            keeps_order: false,
+        };
 
         let regions = offset_polygons_to_regions(slot.to_fill(), SAFETY_OFFSET, Corner::default())?;
         let mut lines = Vec::new();
@@ -751,8 +789,10 @@ impl<'a> Drawing<'a> {
                 density: self.params.first_layer_density * 0.01,
                 angle: self.across,
                 flow,
-                spacing: flow.spacing(),
+                spacing: flow.spacing().into(),
                 is_dense: false,
+                is_centered: false,
+                keeps_order: false,
             }
         } else {
             Look {
@@ -760,8 +800,10 @@ impl<'a> Drawing<'a> {
                 density: self.densities.base,
                 angle: self.base_angle(index),
                 flow: self.params.flow.with_height(slot.layer.height as f32)?,
-                spacing: self.params.flow.spacing(),
+                spacing: self.params.flow.spacing().into(),
                 is_dense: false,
+                is_centered: false,
+                keeps_order: false,
             }
         };
 
@@ -779,7 +821,7 @@ impl<'a> Drawing<'a> {
     }
 
     /// Where the middle of a line can be.
-    fn regions_in(&self, areas: &[Polygon], flow: Flow, has_wall: bool) -> Result<Vec<Region>, ToolpathError> {
+    pub fn regions_in(&self, areas: &[Polygon], flow: Flow, has_wall: bool) -> Result<Vec<Region>, ToolpathError> {
         let width = flow.scaled_width(self.params.scale) as f64;
         let inwards = if has_wall { (f64::from(CLOSE) + 0.5 * width) as f32 } else { CLOSE };
         let grown = offset_polygons(areas, CLOSE, Corner::default())?;
@@ -820,7 +862,12 @@ impl<'a> Drawing<'a> {
         Ok(parts)
     }
 
-    fn fill_with_wall(&self, region: &Region, look: &Look, lines: &mut Vec<SupportLine>) -> Result<(), ToolpathError> {
+    pub fn fill_with_wall(
+        &self,
+        region: &Region,
+        look: &Look,
+        lines: &mut Vec<SupportLine>,
+    ) -> Result<(), ToolpathError> {
         let spacing = look.flow.scaled_spacing(self.params.scale) as f64;
 
         lines.extend(perimeters(region, spacing * SEAM_GAP).filter_map(|path| look.line(path)));
@@ -832,14 +879,16 @@ impl<'a> Drawing<'a> {
         Ok(())
     }
 
-    fn fill(&self, region: &Region, look: &Look, lines: &mut Vec<SupportLine>) -> Result<(), ToolpathError> {
+    pub fn fill(&self, region: &Region, look: &Look, lines: &mut Vec<SupportLine>) -> Result<(), ToolpathError> {
         let filling = SupportFilling {
             scale: self.params.scale,
             pattern: look.pattern,
-            spacing: look.spacing.into(),
+            spacing: look.spacing,
             density: look.density as f32,
             angle: look.angle,
             layer: None,
+            is_centered: look.is_centered,
+            keeps_order: look.keeps_order,
         };
 
         lines.extend(filling.fill(region)?.into_iter().filter_map(|path| look.line(path)));
@@ -850,7 +899,7 @@ impl<'a> Drawing<'a> {
 
 impl Look {
     /// `None` for a path without any length.
-    fn line(&self, path: Vec<Point>) -> Option<SupportLine> {
+    pub fn line(&self, path: Vec<Point>) -> Option<SupportLine> {
         SupportLine::new(path, self.flow, self.is_dense)
     }
 }
@@ -858,7 +907,14 @@ impl Look {
 impl SupportLine {
     /// `None` for a path without any length.
     pub(crate) fn new(path: Vec<Point>, flow: Flow, is_dense: bool) -> Option<Self> {
-        (path.len() > 1).then(|| Self { is_dense, pieces: vec![SupportPiece { flow, path }] })
+        (path.len() > 1).then(|| Self { is_dense, is_loop: false, pieces: vec![SupportPiece { flow, path }] })
+    }
+
+    /// The same for the whole of a contour, without a gap.
+    pub(crate) fn around(polygon: &Polygon, flow: Flow, is_dense: bool) -> Option<Self> {
+        let path = polygon.points.iter().chain(polygon.points.first()).copied().collect();
+
+        (polygon.points.len() > 2).then(|| Self { is_dense, is_loop: true, pieces: vec![SupportPiece { flow, path }] })
     }
 }
 

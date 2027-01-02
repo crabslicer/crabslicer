@@ -17,6 +17,7 @@ use crate::cases::{Case, Job, Part, Stage};
 use crate::gcode::MadePart;
 use crate::infill::Print;
 use crate::profiles::{escaped, read_brands};
+use crate::supports::{Place, size_around};
 use crate::{Failure, Layers, TOO_FAR, encode, gcode, read_model};
 
 const BEFORE: &str = "before_layer_change_gcode";
@@ -74,6 +75,15 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
                 // As it comes with the profile, or only where it is enforced.
                 if number / 3 % 10 == 9 {
                     settings.set("support_type", "normal(manual)")?;
+                }
+
+                // Each style of trees has its turn, filled and hollow.
+                let style = ["tree_slim", "", "tree_hybrid", "", "tree_strong"][number / 3 % 5];
+
+                if !style.is_empty() {
+                    settings.set("support_type", "tree(auto)")?;
+                    settings.set("support_style", style)?;
+                    settings.set("support_base_pattern", ["default", "rectilinear", "hollow"][number / 15 % 3])?;
                 }
             }
 
@@ -152,10 +162,10 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let made: Vec<MadePart> = parts
         .iter()
         .map(|part| {
-            let bed = plan.bed_around(&part.copies);
+            let place = Place { bed: plan.bed_around(&part.copies), size: size_around(&mesh, &plan.regions) };
             let supports = plan.supports.as_ref();
 
-            MadePart::new(&layers, heights_of(part), model_height(part), part, &print, supports, &bed)
+            MadePart::new(&layers, heights_of(part), model_height(part), part, &print, supports, &place)
         })
         .collect::<Result<_, _>>()?;
 

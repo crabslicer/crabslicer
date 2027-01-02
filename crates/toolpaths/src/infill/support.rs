@@ -46,6 +46,12 @@ pub struct SupportFilling {
 
     /// Instead, lines go through the middle of each region, and straight ones across those of the layer before this one.
     pub layer: Option<usize>,
+
+    /// Lines go through the middle of each region, as they do with a layer, but are not turned.
+    pub is_centered: bool,
+
+    /// The lines of a grid are joined in their own order, and not those with the closest ends first.
+    pub keeps_order: bool,
 }
 
 impl SupportFilling {
@@ -87,6 +93,7 @@ impl SupportFilling {
             bridge_angle: None,
             anchor: ANCHOR,
             longest_anchor: ANCHOR,
+            keeps_order: self.keeps_order,
             is_adjusted: false,
 
             // OrcaSlicer's own number for no layer is an odd one.
@@ -99,7 +106,8 @@ impl SupportFilling {
     }
 
     fn middle(&self, region: &Region) -> Point {
-        let Bounds { min, max } = self.layer.and_then(|_| Bounds::of_polygons([&region.outline])).unwrap_or_default();
+        let bounds = Bounds::of_polygons([&region.outline]).filter(|_| self.is_centered || self.layer.is_some());
+        let Bounds { min, max } = bounds.unwrap_or_default();
 
         Point::new((min.x + max.x) / 2, (min.y + max.y) / 2)
     }
@@ -122,7 +130,7 @@ impl SupportFilling {
             return Ok(Vec::new());
         }
 
-        let joining = Joining { spacing, anchor: 0.0, longest_anchor: 0.0, scale: self.scale };
+        let joining = Joining { spacing, anchor: 0.0, longest_anchor: 0.0, scale: self.scale, keeps_order: false };
         let mut paths = join_support_lines(lines, outlines.outer(), bounds, &joining, line_spacing);
 
         // OrcaSlicer has no more digits than this here.

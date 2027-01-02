@@ -43,6 +43,8 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 - **Supports with next to no gap between them.** Where the support of one part ends as high as that on another, but for
   rounding, OrcaSlicer makes layers until the memory is full. The port makes none, and the reference is changed to
   do so too.
+- **Holes in hollow branches.** OrcaSlicer remembers them by their address, which changes when there are more of them.
+  The port remembers their number, and `build.sh` gives the reference enough room that no address changes.
 - **What a profile asks for that is not there yet.** Such a setting is changed to the nearest that is
   (`crates/profiles/src/supported.rs`), and `Plan::changes` says so in plain words. OrcaSlicer gets the changed settings
   too when prints are compared.
@@ -60,7 +62,7 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 | G-code | `GCode`, `GCodeWriter`, `CoolingBuffer`, `SeamPlacer`, the skirt in `Print` | Done, but for what is listed below |
 | Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
 | Print time | `GCodeProcessor` | Done, but for what is listed below |
-| Supports | `SupportMaterial`, `SupportCommon`, `SupportParameters`, `TreeSupport3D`, `TreeModelVolumes`, `TreeSupportCommon`, part of `TreeSupport`, part of `MutablePolygon` and of Anti-Grain Geometry; for the lines `Fill/FillConcentric` and parts of `FillBase` and `FillRectilinear` | Normal supports, grid and snug, organic trees, and rafts below any of them or alone, from the model down to the bed, with dense layers next to the model, the lines of them all and their G-code, but for what is listed below |
+| Supports | `SupportMaterial`, `SupportCommon`, `SupportParameters`, `TreeSupport3D`, `TreeModelVolumes`, `TreeSupportCommon`, `TreeSupport`, part of `MutablePolygon` and of Anti-Grain Geometry; for the lines `Fill/FillConcentric` and parts of `FillBase` and `FillRectilinear` | Normal supports, grid and snug, trees that are organic, slim, strong or hybrid, and rafts below any of them or alone, from the model down to the bed, with dense layers next to the model, the lines of them all and their G-code, but for what is listed below |
 | Multi-material | | |
 
 Left out of the surfaces so far:
@@ -115,7 +117,7 @@ Left out of the supports so far:
 
 - **Dense layers drawn as loops** (`support_interface_loop_pattern`), **ironed** or from another filament, and supports
   filled with a **honeycomb**.
-- **Slim, strong and hybrid trees.** Profiles that ask for them get organic ones, which is OrcaSlicer's usual kind.
+- **Slim, strong and hybrid trees filled with lightning.** They are filled with straight lines instead.
 - **Supports that were painted**, and parts of a model that say where there should be some or none.
 - **Printers with a belt**, and beds that are tilted to make up for a crooked printer.
 
@@ -188,8 +190,8 @@ once. The port adds them one after another; the reference is built to do so for 
 | `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
 | `fff_print/test_printgcode.cpp` of 2.4.2, `test_gcode.cpp`, `test_skirt_brim.cpp`, `test_cooling.cpp`, `test_wipe.cpp` | `crates/gcode/tests/gcode.rs`, `crates/gcode/src/brim.rs` | Those of painted brim ears, brims on belts, a skirt for each object, estimates, arcs, wiping inwards, overhang fans and the list of settings |
-| `fff_print/test_support_material.cpp` | `crates/supports/tests/supports`, `crates/gcode/tests/supports.rs` | Those of ironing, trees that are not organic, and the warning that supports are needed |
-| `fff_print/test_tree_support.cpp` | `crates/supports/tests/supports/rafts.rs`, `trees.rs` | Those of trees that are not organic |
+| `fff_print/test_support_material.cpp` | `crates/supports/tests/supports`, `crates/gcode/tests/supports.rs` | Those of ironing, and the warning that supports are needed |
+| `fff_print/test_tree_support.cpp` | `crates/supports/tests/supports/rafts.rs`, `trees.rs`, `branches.rs` | |
 | `libslic3r/test_placeholder_parser.cpp` | `crates/profiles/src/placeholders.rs` | Checking names in branches that are not taken, which only OrcaSlicer's own tools do |
 | `fff_print/test_gcode_timing.cpp` | `crates/simulation/tests/simulate.rs`, `planning.rs` | Those of a second filament, several nozzles and Bambu Lab's arcs |
 | `fff_print/test_gcodeprocessor.cpp` of 2.5.5 | `crates/simulation/tests/planning.rs` | All but those of Klipper's saved states and of temperatures |

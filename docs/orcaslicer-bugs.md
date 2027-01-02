@@ -1,6 +1,6 @@
 # Bugs found in OrcaSlicer
 
-Found while porting. All are in OrcaSlicer 2.5.5, and were looked up in its source once more on 1 January 2027. None
+Found while porting. All are in OrcaSlicer 2.5.5, and were looked up in its source once more on 1 and 2 January 2027. None
 of them has been reported to OrcaSlicer by us yet.
 
 - **Seen** means that it happened when slicing. **Read** means that the code shows it, but nobody has looked at what it
@@ -31,9 +31,17 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [19](#19-branches-are-pushed-away-by-the-square) | Branches are pushed away by the square | Read | Kept |
 | [20](#20-areas-are-simplified-and-thrown-away) | Areas are simplified and thrown away | Read | Kept |
 | [21](#21-a-raft-turns-the-lines-that-bridges-hold-on-to) | A raft turns the lines that bridges hold on to | Read | Kept |
+| [22](#22-a-raft-of-one-layer-gets-a-second-one) | A raft of one layer gets a second one | Read | Kept |
+| [23](#23-a-rafts-expansion-is-ignored-below-slim-trees) | A raft's expansion is ignored below slim trees | Read | Kept |
+| [24](#24-the-width-of-a-line-is-a-million-times-too-small) | The width of a line is a million times too small | Read | Kept |
+| [25](#25-holes-in-branches-stay-where-they-are) | Holes in branches stay where they are | Read | Kept |
+| [26](#26-holes-in-branches-are-remembered-by-their-address) | Holes in branches are remembered by their address | Read | Fixed here |
+| [27](#27-branches-high-up-are-printed-as-if-on-the-bed) | Branches high up are printed as if on the bed | Read | Kept |
+| [28](#28-a-percentage-becomes-millimetres-in-slim-trees-too) | A percentage becomes millimetres in slim trees too | Read | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
+| [29](#29-steps-of-slim-trees-without-effect) | Steps of slim trees without effect | Read | Kept |
 
 Files are below `src/libslic3r`.
 
@@ -146,7 +154,10 @@ A box around a line that is exactly upright or level has no width or no height, 
 are merged, such a one is left out. `PerimeterGenerator.cpp` takes a box like that to cut the layer below, before it
 looks for steep overhangs. So part of the layer below may be missing there.
 
-- **When:** only with `overhang_reverse`.
+`Support/TreeSupport.cpp`, `fill_expolygon_generate_paths()`, merges the boxes of lines too, to find where a hollow branch
+still needs a wall. Where one of its lines is upright, a wall is drawn that is not needed.
+
+- **When:** with `overhang_reverse`, and with slim, strong and hybrid trees.
 - **Fix:** ask for the box with its border (`IncludeBoundary`).
 
 ### 13. The brim makes room for supports in the air
@@ -235,6 +246,77 @@ Patterns that turn in every other layer are then turned the wrong way.
 - **When:** the raft has an odd number of layers.
 - **Fix:** count in the same way in both.
 
+### 22. A raft of one layer gets a second one
+
+`Support/TreeSupport.cpp`, `create_tree_support_layers()`
+
+With slim, strong and hybrid trees, the first layer of the raft is always added, and then all its dense layers. A raft of
+one layer has no base layers but one dense one, so that two are made. The second one ends above the bottom of the model.
+
+- **When:** these trees, or only their settings, with `raft_layers = 1`.
+- **Fix:** start with the dense layers at 1 if there are no base layers.
+
+### 23. A raft's expansion is ignored below slim trees
+
+`Support/TreeSupport.cpp`, `generate_toolpaths()`
+
+`raft_expansion` is never read. All layers of the raft get wider by `raft_first_layer_expansion`, and the first one by
+twice that.
+
+- **Fix:** widen all layers by `raft_expansion`, and the first one by `raft_first_layer_expansion` more.
+
+### 24. The width of a line is a million times too small
+
+`Support/TreeSupport.cpp`, `generate_toolpaths()`
+
+What is below branches is not to be printed as a dense layer of the raft, and that area should be wider by one line:
+`offset_ex(first_non_raft_base, support_extrusion_width)`. The width is in millimetres, but the function takes
+millionths of them.
+
+- **Fix:** `scale_(support_extrusion_width)`.
+
+### 25. Holes in branches stay where they are
+
+`Support/TreeSupport.cpp`, `intersects_contour()` in `draw_circles()`
+
+The walls around a hole in a hollow branch would hang in the air where the layer below has none. So the hole is added
+there, "slightly moved to the contour". How far away that is, is only looked for if it crosses the hole. Otherwise the
+function ends before that, both places are at the origin, and the hole does not move.
+
+It is also meant to ask whether the lower area is a base, but asks that of the upper one once more, so that dense layers
+get holes too.
+
+- **Fix:** look for the closest points first, and ask `area_group_lower.type`.
+
+### 26. Holes in branches are remembered by their address
+
+`Support/TreeSupport.cpp`, `holePropagationInfos` in `draw_circles()`
+
+The key is the address of a hole in `base_area_lower.holes`. When a further hole is added to that list, it may move in
+memory. Then what was known of the earlier ones is lost, or belongs to another hole.
+
+- **Fix:** use the number of the layer, the area and the hole.
+
+### 27. Branches high up are printed as if on the bed
+
+`Support/TreeSupport.cpp`, `generate_toolpaths()` and `draw_circles()`
+
+The lowest layer that has branches is filled as a first layer: `layer_id == 0`. Layers without any are left out before
+that, so this may be high up, where the branches stand on the model.
+
+- **When:** no branch reaches the bed.
+- **Fix:** ask whether the layer is on the bed.
+
+### 28. A percentage becomes millimetres in slim trees too
+
+`Support/TreeSupport.cpp`, `draw_circles()`
+
+A branch that moves by more than half a line from one layer to the next gets a second wall. That is
+`support_line_width / 2`, also if the width is a percentage of the nozzle: with 105 %, it is 52.5 mm, and no branch gets
+one.
+
+- **Fix:** `get_abs_value()`, as a few lines above.
+
 ## Harmless
 
 ### 11. The wipe tower is looked for in the corner
@@ -262,6 +344,15 @@ as the first ones without a fan, the mark stays in the G-code as a comment. The 
 always taken out.
 
 - **Fix:** ask whether the fan was changed inside that branch, as the one for ironing does.
+
+### 29. Steps of slim trees without effect
+
+`Support/TreeSupport.cpp`
+
+- In `drop_nodes()`, `movement` is worked out from the neighbours and the way out of the model, and then overwritten. For
+  strong trees, `movement.dot(...)` is asked while it is still zero.
+- In `generate_contact_points()`, the result of `overhang_bounds.inflated(-radius_scaled)` is thrown away.
+- There, too, each area of hybrid trees is added twice: by `insert_point()` and right after it.
 
 ## Adding one
 

@@ -174,6 +174,16 @@ const SUPPORTS: &[Name] = &[
     ("Tree (manual)", "tree(manual)"),
 ];
 
+const STYLES: &[Name] = &[
+    ("Default", "default"),
+    ("Grid", "grid"),
+    ("Snug", "snug"),
+    ("Organic trees", "organic"),
+    ("Slim trees", "tree_slim"),
+    ("Strong trees", "tree_strong"),
+    ("Hybrid trees", "tree_hybrid"),
+];
+
 const fn height(key: &'static str) -> Field {
     Field::Number { key, least: 0.04, most: 1.0, decimals: 2, unit: " mm" }
 }
@@ -218,11 +228,14 @@ pub const ROWS: &[Row] = &[
     row(Tab::Speed, "Overhangs", "Slow down for overhangs", Field::NotYet),
     row(Tab::Support, "Support", "Enable support", Field::Switch { key: "enable_support" }),
     row(Tab::Support, "Support", "Type", Field::Choice { key: "support_type", names: SUPPORTS }),
+    row(Tab::Support, "Support", "Style", Field::Choice { key: "support_style", names: STYLES }),
     row(Tab::Support, "Support", "On build plate only", Field::Switch { key: "support_on_build_plate_only" }),
     row(Tab::Support, "Support", "Threshold angle", Field::Number { key: "support_threshold_angle", least: 0.0, most: 90.0, decimals: 0, unit: "°" }),
     row(Tab::Support, "Support", "Top Z distance", Field::Number { key: "support_top_z_distance", least: 0.0, most: 2.0, decimals: 2, unit: " mm" }),
-    row(Tab::Support, "Tree supports", "Branch diameter", Field::Number { key: "tree_support_branch_diameter_organic", least: 1.0, most: 10.0, decimals: 1, unit: " mm" }),
-    row(Tab::Support, "Tree supports", "Branch angle", Field::Number { key: "tree_support_branch_angle_organic", least: 0.0, most: 60.0, decimals: 0, unit: "°" }),
+    row(Tab::Support, "Organic trees", "Branch diameter", Field::Number { key: "tree_support_branch_diameter_organic", least: 1.0, most: 10.0, decimals: 1, unit: " mm" }),
+    row(Tab::Support, "Organic trees", "Branch angle", Field::Number { key: "tree_support_branch_angle_organic", least: 0.0, most: 60.0, decimals: 0, unit: "°" }),
+    row(Tab::Support, "Slim, strong and hybrid trees", "Branch diameter", Field::Number { key: "tree_support_branch_diameter", least: 1.0, most: 10.0, decimals: 1, unit: " mm" }),
+    row(Tab::Support, "Slim, strong and hybrid trees", "Branch angle", Field::Number { key: "tree_support_branch_angle", least: 0.0, most: 60.0, decimals: 0, unit: "°" }),
     row(Tab::Support, "Raft", "Raft layers", count("raft_layers", 0.0)),
     row(Tab::Support, "Raft", "Gap below the model", Field::Number { key: "raft_contact_distance", least: 0.0, most: 2.0, decimals: 2, unit: " mm" }),
     row(Tab::Support, "Raft", "Raft expansion", Field::Number { key: "raft_expansion", least: 0.0, most: 20.0, decimals: 1, unit: " mm" }),
@@ -269,6 +282,11 @@ mod tests {
                     let usual = choice(key, &plan.settings, &changes).to_owned();
 
                     assert!(names.iter().any(|name| name.1 == usual), "{key} {usual}");
+
+                    // Some styles are only for trees.
+                    if key == "support_style" {
+                        changes.insert("support_type", "tree(auto)".to_owned());
+                    }
 
                     for (_, name) in names {
                         choose(key, name, &plan.settings, &mut changes);

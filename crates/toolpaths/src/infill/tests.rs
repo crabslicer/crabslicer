@@ -51,6 +51,7 @@ fn rectilinear(spacing: f64, density: f64, angle: f32) -> Filling {
         bridge_angle: None,
         anchor: 1000.0,
         longest_anchor: 1000.0,
+        keeps_order: false,
         is_adjusted: true,
         layer: 0,
         middle: Point::default(),

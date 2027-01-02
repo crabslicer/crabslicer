@@ -18,7 +18,7 @@ use crabslicer_toolpaths::{
 
 use crate::gcode::{printed, printed_with_supports};
 use crate::infill::Print;
-use crate::supports::{Supported, bed_around, supported_prints};
+use crate::supports::{Place, Supported, bed_around, size_around, supported_prints};
 
 pub struct Case {
     pub name: &'static str,
@@ -225,7 +225,11 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
     for (index, (name, print, supports)) in supported_prints().into_iter().enumerate() {
         let (params, heights) = if index % 2 == 0 { (closing, &layers) } else { (turned_closing, &turned_layers) };
         let bed = bed_around(mesh, &params, if index % 3 == 0 { 0 } else { 30 });
-        let stage = Stage::Supports(Box::new(Supported { print, params: supports, bed }));
+        let stage = Stage::Supports(Box::new(Supported {
+            print,
+            params: supports,
+            place: Place { bed, size: size_around(mesh, &params) },
+        }));
         cases.push(Case { name, mesh: mesh.clone(), stage, params, heights: heights.clone() });
     }
 

@@ -3,6 +3,7 @@
 //! What supports are for. That they are the same as OrcaSlicer's to the last digit is for the conformance tool.
 
 mod areas;
+mod branches;
 mod lines;
 mod rafts;
 mod trees;
@@ -62,6 +63,7 @@ fn with_model<T>(
         areas: &areas,
         fills: &fills,
         bed: &[],
+        size: [100_000_000; 2],
     })
 }
 

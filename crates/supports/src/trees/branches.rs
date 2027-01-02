@@ -166,6 +166,7 @@ pub(super) fn draw(
         bottom_contacts: listed(contacts),
         between: listed(between),
         dense: listed(roofs.dense),
+        ..SupportAreas::default()
     })
 }
 

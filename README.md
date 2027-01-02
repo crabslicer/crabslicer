@@ -86,13 +86,13 @@ Where a profile asks for one of them, both slicers get the nearest setting that 
 
 | What is ported, against OrcaSlicer 2.5.5 | Compared | Identical |
 |---|---|---|
-| **Layers**, from 73 models sliced 469 ways, 244 of them all the way to G-code, with supports and rafts | 5,234,109 | 5,234,109 |
+| **Layers**, from 73 models sliced 517 ways, 268 of them all the way to G-code, with supports and rafts | 5,939,832 | 5,939,832 |
 | **Random polygons**, united, cut, offset, split into surfaces and given walls | 1,999,383 | 1,999,383 |
 | **Profiles**: every printer, quality and filament, with all of its settings | 12,795 | 12,795 |
-| **Whole prints**, of one model with each of 1,161 printers and of 22 more with every fifth, a third with supports and a fifth with a raft | 6,332 | 6,332 |
+| **Whole prints**, of one model with each of 1,170 printers and of 22 more with every fifth, a third with supports and a fifth with a raft | 6,357 | 6,357 |
 
 Two million random polygons were tried; OrcaSlicer itself gives up on the walls of the other 617. It also gives up on
-trees for one of the models, which is too far from the origin.
+organic trees for one of the models, which is too far from the origin.
 [docs/porting.md](docs/porting.md) tells how, and lists the few places where the port differs on purpose. OrcaSlicer's
 own tests are ported too, stage by stage.
 
@@ -135,8 +135,8 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [ ] Several models one after the other ([#2](https://github.com/crabslicer/crabslicer/issues/2)), each from bottom to top
 - [ ] Lines in the gaps of classic walls and of solid areas ([#3](https://github.com/crabslicer/crabslicer/issues/3))
 - [ ] The other infill patterns ([#5](https://github.com/crabslicer/crabslicer/issues/5))
-- [x] Supports, [straight or as organic trees](docs/porting.md#stages), and rafts
-- [ ] The other kinds of trees ([#6](https://github.com/crabslicer/crabslicer/issues/6)), seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
+- [x] Supports, [straight or as trees of any kind](docs/porting.md#stages), and rafts
+- [ ] Seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
 - [ ] OrcaSlicer's project files ([#9](https://github.com/crabslicer/crabslicer/issues/9)), and profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
 - [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))
 - [ ] Multi-material ([#11](https://github.com/crabslicer/crabslicer/issues/11))

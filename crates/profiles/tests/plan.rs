@@ -7,7 +7,7 @@ use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
 use crabslicer_slicing::ExpansionDirection;
 use crabslicer_slicing::LayerHeights;
-use crabslicer_supports::{PrintedSupport, SupportLine, SupportPart, SupportPiece};
+use crabslicer_supports::{PrintedSupport, SupportLine, SupportPart, SupportPiece, TreeKind};
 use crabslicer_toolpaths::Flow;
 
 fn example() -> Brand {
@@ -78,10 +78,10 @@ fn a_plan_has_the_settings_of_all_three() {
 
 #[test]
 fn says_what_it_does_not_do() {
-    let plan = with_settings(&[("support_type", "tree(auto)"), ("support_style", "tree_slim")]);
+    let plan = with_settings(&[("support_base_pattern", "honeycomb")]);
 
-    assert!(plan.changes.iter().any(|change| change.contains("hollow branches")));
-    assert_eq!(plan.settings.choice("support_style"), "organic");
+    assert!(plan.changes.iter().any(|change| change.contains("straight lines")));
+    assert_eq!(plan.settings.choice("support_base_pattern"), "rectilinear");
     // Arachne's walls are what is usual.
     assert!(plan.walls.variable_width.is_some());
     assert!(!plan.changes.iter().any(|change| change.contains("Arachne")));
@@ -132,6 +132,43 @@ fn trees_are_made_where_the_profile_asks_for_them() {
     assert!(tree(&hollow).is_some_and(|tree| !tree.is_filled) && hollow.gcode.has_tree_supports);
     assert!(tree(&filled).is_some_and(|tree| tree.is_filled));
     assert!(tree(&straight).is_none() && !straight.gcode.has_tree_supports);
+}
+
+#[test]
+fn each_style_of_trees_has_its_own_branches() {
+    let tree = |more: &[(&str, &str)]| {
+        let trees = [
+            ("enable_support", "1"),
+            ("support_type", "tree(auto)"),
+            ("tree_support_branch_diameter", "5"),
+            ("tree_support_branch_diameter_organic", "3"),
+            ("support_line_width", "0.5"),
+        ];
+
+        with_settings(&[&trees[..], more].concat()).supports.unwrap().tree.unwrap()
+    };
+
+    let styles = ["default", "tree_slim", "tree_strong", "tree_hybrid"].map(|style| {
+        let tree = tree(&[("support_style", style)]);
+
+        (tree.kind, tree.branch_diameter)
+    });
+
+    assert_eq!(styles[0], (TreeKind::Organic, 3.0));
+    assert_eq!(styles[1..], [(TreeKind::Slim, 5.0), (TreeKind::Strong, 5.0), (TreeKind::Hybrid, 5.0)]);
+
+    let slim = ("support_style", "tree_slim");
+    let told = tree(&[slim, ("tree_support_auto_brim", "0"), ("tree_support_brim_width", "4")]);
+
+    assert_eq!(tree(&[slim, ("tree_support_auto_brim", "1")]).brim_width, None);
+    assert_eq!(told.brim_width, Some(4.0));
+    assert_eq!((told.line_width, told.extra_wall_step), (0.5, 0.25));
+
+    // The nozzle is not rounded to single precision for these, as it is for other lines.
+    assert_eq!(
+        tree(&[slim, ("nozzle_diameter", "0.4"), ("support_line_width", "120%")]).line_width,
+        0.4 * 120.0 / 100.0
+    );
 }
 
 #[test]
@@ -198,9 +235,9 @@ fn supports_have_to_be_on_the_bed_too() {
     let check = |x: i64| {
         let path = [0, 10].map(|y| Point::new(x * 1_000_000, y * 1_000_000)).to_vec();
         let piece = SupportPiece { path, flow: Flow::new(0.4, 0.2).unwrap() };
-        let line = SupportLine { is_dense: false, pieces: vec![piece] };
+        let line = SupportLine { is_dense: false, is_loop: false, pieces: vec![piece] };
         let parts = vec![SupportPart { lines: vec![line], is_reversible: true, keeps_order: false }];
-        let supports = [PrintedSupport { top: 0.25, height: 0.25, parts, areas: Vec::new() }];
+        let supports = [PrintedSupport { top: 0.25, height: 0.25, parts, areas: Vec::new(), outline: None }];
         let solid = Solid { supports: &supports, ..alone(&layers, &heights) };
         let facts = plan.facts("block", LocalTime::default(), &[alone(&layers, &heights)]).unwrap();
 

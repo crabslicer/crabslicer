@@ -11,12 +11,13 @@ use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_toolpaths::ToolpathError;
 
 use crate::contacts::{ON_THE_WAY_DOWN, TopContact, bottom_contact, growth_to_print, top_contacts};
-use crate::overhangs::{Overhangs, find_overhangs};
+use crate::dropped::find_branches;
+use crate::overhangs::{Tail, find_overhangs};
 use crate::params::Sizes;
 use crate::trees::find_tree_areas;
 use crate::{
-    CLOSE, EPSILON, Model, SupportLayer, SupportParams, SupportShapes, bridges, for_each, intersect, subtract,
-    subtract_safely, unite,
+    BranchLayer, CLOSE, EPSILON, Model, SupportLayer, SupportParams, SupportShapes, TreeKind, bridges, for_each,
+    intersect, subtract, subtract_safely, unite,
 };
 
 /// How much larger the model counts when supports may not stand on it, in millimetres.
@@ -39,6 +40,9 @@ pub struct SupportAreas {
 
     /// Dense layers below the top contacts that are there already. Only trees have them.
     pub dense: Vec<SupportLayer>,
+
+    /// Trees that are not organic have these instead of all others.
+    pub branches: Vec<BranchLayer>,
 }
 
 /// What supports cover, and the top of a raft. Empty if nothing needs any.
@@ -57,7 +61,10 @@ pub fn find_support_areas(
     }
 
     if let Some(tree) = &params.tree {
-        return find_tree_areas(model, params, tree, is_cancelled);
+        return match tree.kind {
+            TreeKind::Organic => find_tree_areas(model, params, tree, is_cancelled),
+            _ => find_branches(model, params, tree, is_cancelled),
+        };
     }
 
     let sizes = Sizes::new(params, model)?;
@@ -69,7 +76,10 @@ pub fn find_support_areas(
         return Ok(SupportAreas::default());
     }
 
-    let trimming = Trimming { model, params, sizes: &sizes, overhangs: &overhangs, is_cancelled };
+    let gaps = Gaps { above: sizes.top_gap, below: sizes.bottom_gap, side: params.side_gap };
+    let tails = |layer: usize| &overhangs[layer].tails[..];
+    let around = Surroundings { model, params, sizes: &sizes, gaps, tails: &tails, knows_walls: true };
+    let trimming = Trimming { around, is_cancelled };
     let (mut bottom_contacts, areas) = go_down(model, params, &sizes, covered.as_deref(), &top, is_cancelled)?;
     trimming.trim(&mut bottom_contacts)?;
 
@@ -81,7 +91,7 @@ pub fn find_support_areas(
     trimming.trim(&mut between)?;
     leave_room_for(&bottom_contacts, &mut top_contacts)?;
 
-    Ok(SupportAreas { top_contacts, bottom_contacts, between, dense: Vec::new() })
+    Ok(SupportAreas { top_contacts, bottom_contacts, between, ..SupportAreas::default() })
 }
 
 /// For each layer, where any part of the model is below it.
@@ -410,11 +420,30 @@ fn leave_room_for(bottom: &[SupportLayer], top: &mut [SupportLayer]) -> Result<(
 
 /// Keeps supports away from the model.
 struct Trimming<'a> {
-    model: &'a Model<'a>,
-    params: &'a SupportParams,
-    sizes: &'a Sizes,
-    overhangs: &'a [Overhangs],
+    around: Surroundings<'a>,
     is_cancelled: &'a (dyn Fn() -> bool + Sync),
+}
+
+/// The room between a support and the model, in millimetres.
+#[derive(Clone, Copy)]
+pub(crate) struct Gaps {
+    pub above: f64,
+    pub below: f64,
+    pub side: f64,
+}
+
+/// What of the model is so close to a layer of a support that it takes room from it.
+pub(crate) struct Surroundings<'a> {
+    pub model: &'a Model<'a>,
+    pub params: &'a SupportParams,
+    pub sizes: &'a Sizes,
+    pub gaps: Gaps,
+
+    /// Of a layer of the model.
+    pub tails: &'a (dyn Fn(usize) -> &'a [Tail] + Sync),
+
+    /// Also walls that are printed as bridges count.
+    pub knows_walls: bool,
 }
 
 impl Trimming<'_> {
@@ -427,25 +456,27 @@ impl Trimming<'_> {
             let layer = &layers[index];
 
             // The raft is below the model.
-            if layer.areas.is_empty() || layer.top < self.sizes.raft.top + EPSILON {
+            if layer.areas.is_empty() || layer.top < self.around.sizes.raft.top + EPSILON {
                 return Ok(layer.areas.clone());
             }
 
-            Ok(subtract(&layer.areas, &self.around_model(layer)?)?)
+            Ok(subtract(&layer.areas, &self.around.of(layer)?)?)
         })?;
 
         layers.iter_mut().zip(trimmed).for_each(|(layer, areas)| layer.areas = areas);
 
         Ok(())
     }
+}
 
+impl Surroundings<'_> {
     /// The model beside a layer of a support, and the gap around it.
-    fn around_model(&self, support: &SupportLayer) -> Result<Vec<Polygon>, ToolpathError> {
-        let Self { model, params, sizes, .. } = self;
+    pub fn of(&self, support: &SupportLayer) -> Result<Vec<Polygon>, ToolpathError> {
+        let Self { model, params, sizes, gaps, .. } = self;
         let usual_gap = params.scaled(USUAL_GAP);
-        let side_gap = params.scaled(params.side_gap);
-        let from = support.printed_bottom() - sizes.bottom_gap + EPSILON;
-        let highest = support.top + sizes.top_gap - EPSILON;
+        let side_gap = params.scaled(gaps.side);
+        let from = support.printed_bottom() - gaps.below + EPSILON;
+        let highest = support.top + gaps.above - EPSILON;
         let first = model.heights.tops().partition_point(|&top| top < from);
         let gap = |is_beside: bool| if is_beside { side_gap } else { usual_gap };
 
@@ -476,7 +507,7 @@ impl Trimming<'_> {
                 self.is_beside(support, layer, if thickness > EPSILON { thickness } else { model.height(layer) });
             result.extend(bridges::around_areas(model, layer, gap(is_beside))?);
 
-            if params.has_overhang_walls {
+            if self.knows_walls && params.has_overhang_walls {
                 result.extend(bridges::around_walls(model, layer, side_gap, params)?);
             }
 
@@ -496,7 +527,7 @@ impl Trimming<'_> {
     }
 
     fn is_tail(&self, layer: usize, region: &Region) -> Result<bool, ClipError> {
-        let tails = &self.overhangs[layer].tails;
+        let tails = (self.tails)(layer);
 
         if tails.is_empty() {
             return Ok(false);

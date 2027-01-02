@@ -10,6 +10,7 @@ use crabslicer_clipper::{
     offset_polygons_to_regions, offset_to_regions, offset_twice, unite,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, math, simplify_path};
+use crabslicer_supports::PrintedSupport;
 use crabslicer_toolpaths::{Flow, order_outside_in};
 
 use crate::export::{Solid, center_of_mass};
@@ -72,6 +73,7 @@ pub fn make_brims(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Sc
 
     for (number, solid) in solids.iter().enumerate() {
         let mut around = maker.around(solid)?;
+        around.free.extend(maker.beside_branches(solid.supports)?);
         let below = covered(solid.supports, 0.0, scale)?;
         around.free.extend(below.into_iter().map(|outline| Region::new(outline, Vec::new())));
 
@@ -210,6 +212,27 @@ impl<'a> Maker<'a> {
         around.free.extend(around.island.iter().cloned());
 
         Ok(around)
+    }
+
+    /// Near slim, strong and hybrid trees. Where there is a brim, this only has their outline once more, as in OrcaSlicer.
+    /// Clipper may take something else away if it is there twice.
+    fn beside_branches(&self, supports: &[PrintedSupport]) -> Result<Vec<Region>, ClipError> {
+        let outline = supports.first().and_then(|support| support.outline.as_deref()).unwrap_or_default();
+        let is_outside = self.brim.kind.is_outside();
+        let mut free = Vec::new();
+
+        for Region { outline, holes } in outline {
+            if is_outside || self.brim.kind.is_inside() {
+                if !is_outside {
+                    let close = offset_polygon(outline, self.line, Corner::default())?;
+                    free.extend(clip_to_regions(Operation::Difference, &close, holes, FillRule::NonZero)?);
+                }
+
+                free.extend(offset_polygons_to_regions([outline], 0.0, Corner::default())?);
+            }
+        }
+
+        Ok(free)
     }
 
     /// In units, rounded down to an even number of lines.

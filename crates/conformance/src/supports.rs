@@ -8,8 +8,8 @@ use crabslicer_geometry::{Bounds, Point, Polygon, Region};
 use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::RegionParams;
 use crabslicer_supports::{
-    BrimRoom, InterfacePattern, PrintedSupport, RaftParams, ShapeStyle, SupportAreas, SupportLayer, SupportParams,
-    Threshold, TreeParams,
+    BranchArea, BranchLayer, BranchPart, BrimRoom, InterfacePattern, PrintedSupport, RaftParams, ShapeStyle,
+    SupportAreas, SupportLayer, SupportParams, Threshold, TreeKind, TreeParams,
 };
 use crabslicer_toolpaths::{BridgeLines, Flow, InfillParams, Length, LineWidths, WallParams};
 
@@ -23,11 +23,37 @@ const EXPECT: &str = "these widths are usable";
 pub struct Supported {
     pub print: Print,
     pub params: SupportParams,
+    pub place: Place,
+}
+
+/// Where there is room, and how large the model is around the origin.
+#[derive(Clone)]
+pub struct Place {
     pub bed: Vec<Point>,
+    pub size: [i64; 2],
+}
+
+/// Of whole millimetres. As the origin need not be in the middle of a model, this is for the side that is further away.
+pub fn size_around(mesh: &TriangleMesh, params: &RegionParams) -> [i64; 2] {
+    let Bounds { min, max } = bounds_of(mesh, params);
+
+    [(min.x, max.x), (min.y, max.y)].map(|(min, max)| 2_000_000 * max.max(-min))
+}
+
+pub fn size_line([x, y]: [i64; 2]) -> String {
+    format!("text\tsize\t{x} {y}\n")
 }
 
 /// A bed of whole millimetres, which is this much wider on all sides than the model and the supports around it.
 pub fn bed_around(mesh: &TriangleMesh, params: &RegionParams, more: i64) -> Vec<Point> {
+    let Bounds { min, max } = bounds_of(mesh, params).grown(more);
+    let corners = [(min.x, min.y), (max.x, min.y), (max.x, max.y), (min.x, max.y)];
+
+    corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000)).to_vec()
+}
+
+/// In whole millimetres, with one more on all sides.
+fn bounds_of(mesh: &TriangleMesh, params: &RegionParams) -> Bounds {
     let Transform(rows) = params.slice.transform;
 
     let place = |vertex: &[f32; 3]| {
@@ -37,10 +63,7 @@ pub fn bed_around(mesh: &TriangleMesh, params: &RegionParams, more: i64) -> Vec<
         Point::new(x.floor() as i64, y.floor() as i64)
     };
 
-    let Bounds { min, max } = Bounds::of(mesh.vertices.iter().map(place)).unwrap_or_default().grown(more + 1);
-    let corners = [(min.x, min.y), (max.x, min.y), (max.x, max.y), (min.x, max.y)];
-
-    corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000)).to_vec()
+    Bounds::of(mesh.vertices.iter().map(place)).unwrap_or_default().grown(1)
 }
 
 pub fn bed_line(bed: &[Point]) -> String {
@@ -61,6 +84,11 @@ pub fn supports_for(print: &Print, line_width: f64, width: f64) -> SupportParams
         layer_height: infill.layer_height,
         nozzle_diameter: infill.nozzle_diameter.into(),
         line_width,
+        brim_flow: Flow::new(
+            infill.widths.first_layer.unwrap_or(infill.widths.inner_wall) as f32,
+            infill.first_layer_height as f32,
+        )
+        .expect(EXPECT),
         outer_wall: walls.flows.outer,
         inner_wall: walls.flows.inner,
         bridges: infill.bridges,
@@ -68,6 +96,11 @@ pub fn supports_for(print: &Print, line_width: f64, width: f64) -> SupportParams
         has_overhang_walls: walls.finds_overhangs,
         ..SupportParams::usual(0.4, 0.2).expect(EXPECT)
     }
+}
+
+/// How wide the lines are, with more digits than in their flow.
+pub fn own_width(params: &SupportParams) -> f64 {
+    (f64::from(params.flow.width()) * 1e6).round() / 1e6
 }
 
 /// The same on a raft, where no layer of the model is the first one.
@@ -189,6 +222,148 @@ fn prints_on_rafts(plain: (Print, SupportParams), other: (Print, SupportParams),
             uneven(SupportParams { top_interface_layers: 0, ..other_trees(TreeParams { walls: 1, ..tree }) }),
             raft,
         ),
+    ]
+}
+
+/// Slim, strong and hybrid trees, with and without a raft.
+fn prints_with_branches(
+    plain: (Print, SupportParams),
+    other: (Print, SupportParams),
+    thick: (Print, SupportParams),
+    tree: TreeParams,
+) -> Vec<SupportCase> {
+    let all = Threshold::Angle(80.0);
+    let raft = RaftParams { layers: 3, first_layer_height: 0.2, gap: 0.1, expansion: 1.5, is_alone: false };
+    let usual = TreeParams { angle: 45.0, branch_distance: 5.0, branch_diameter: 5.0, ..tree };
+    let slim = TreeParams { kind: TreeKind::Slim, ..usual };
+    let strong = TreeParams { kind: TreeKind::Strong, ..usual };
+    let hybrid = TreeParams { kind: TreeKind::Hybrid, ..usual };
+
+    // With lines as wide as those of the supports.
+    let with = |(print, params): (Print, SupportParams), tree: TreeParams| {
+        let line_width = own_width(&params);
+        let tree = TreeParams { line_width, extra_wall_step: line_width / 2.0, ..tree };
+
+        (print, SupportParams { tree: Some(tree), threshold: all, ..params })
+    };
+
+    let case = |name, (print, params): (Print, SupportParams)| (name, print, params);
+
+    let on_a_raft = |name, (print, params): (Print, SupportParams), raft| {
+        let (print, params) = on_raft(print, params, raft);
+
+        (name, print, params)
+    };
+
+    let changed = |from, tree, change: &dyn Fn(&mut SupportParams)| {
+        let (print, mut params) = with(from, tree);
+        change(&mut params);
+
+        (print, params)
+    };
+
+    vec![
+        case("supports, slim trees", with(plain, slim)),
+        case("supports, slim trees, uneven", with(other, slim)),
+        case("supports, strong trees", with(plain, strong)),
+        case("supports, strong trees, uneven", with(other, strong)),
+        case("supports, hybrid trees", with(plain, hybrid)),
+        case("supports, hybrid trees, uneven", with(other, hybrid)),
+        case(
+            "supports, slim trees on bed",
+            changed(plain, TreeParams { walls: 1, ..slim }, &|params| params.is_on_bed_only = true),
+        ),
+        case(
+            "supports, strong trees on bed",
+            changed(other, TreeParams { walls: 2, brim_width: Some(3.0), ..strong }, &|params| {
+                params.is_on_bed_only = true;
+            }),
+        ),
+        case(
+            "supports, hybrid trees on bed",
+            changed(thick, TreeParams { brim_width: Some(0.0), ..hybrid }, &|params| {
+                params.is_on_bed_only = true;
+                params.first_layer_expansion = 0.0;
+            }),
+        ),
+        case(
+            "supports, slim trees without dense layers",
+            changed(other, TreeParams { angle: 60.0, diameter_angle: 15.0, ..slim }, &|params| {
+                params.top_interface_layers = 0;
+                params.bottom_interface_layers = 0;
+            }),
+        ),
+        case(
+            "supports, strong trees that touch",
+            changed(plain, TreeParams { is_only_far: true, branch_diameter: 2.0, ..strong }, &|params| {
+                params.top_gap = 0.0;
+                params.bottom_gap = 0.0;
+                params.side_gap = 0.8;
+                params.bottom_interface_layers = 1;
+                params.interface_pattern = InterfacePattern::Interlaced;
+            }),
+        ),
+        case(
+            "supports, hybrid trees that touch",
+            changed(other, TreeParams { branch_distance: 3.0, angle: 30.0, ..hybrid }, &|params| {
+                params.top_gap = 0.0;
+                params.interface_pattern = InterfacePattern::Grid;
+                params.bottom_interface_layers = 3;
+                params.angle = 30.0;
+            }),
+        ),
+        case(
+            "supports, slim trees with layers of the model",
+            changed(other, TreeParams { diameter_angle: 0.0, ..slim }, &|params| {
+                params.has_own_heights = false;
+                params.interface_pattern = InterfacePattern::Concentric;
+                params.top_interface_layers = 4;
+            }),
+        ),
+        case(
+            "supports, filled slim trees",
+            changed(plain, TreeParams { is_filled: true, branch_distance: 2.0, ..slim }, &|params| {
+                params.line_gap = 1.0;
+                params.top_gap = 0.35;
+                params.bottom_gap = 0.5;
+                params.leaves_out_bridges = true;
+                params.leaves_out_small = false;
+            }),
+        ),
+        case(
+            "supports, filled hybrid trees",
+            changed(thick, TreeParams { is_filled: true, walls: 1, longest_bridge: 3.0, ..hybrid }, &|params| {
+                params.is_crossed = true;
+                params.first_layer_expansion = 5.0;
+                params.interface_pattern = InterfacePattern::Rectilinear;
+                params.top_interface_layers = 1;
+            }),
+        ),
+        case(
+            "supports, hollow hybrid trees",
+            changed(plain, TreeParams { fills_wide_parts: false, ..hybrid }, &|params| {
+                params.expansion = 0.5;
+                params.top_interface_gap = 0.0;
+            }),
+        ),
+        case(
+            "supports, strong trees, enforced",
+            changed(thick, strong, &|params| {
+                params.finds_overhangs = false;
+                params.enforced_layers = 40;
+            }),
+        ),
+        case("supports, slim trees, usual", changed(plain, slim, &|params| params.threshold = plain.1.threshold)),
+        on_a_raft("raft, slim trees", with(plain, slim), raft),
+        on_a_raft("raft, strong trees, uneven", with(other, strong), RaftParams { layers: 4, gap: 0.7, ..raft }),
+        on_a_raft("raft, hybrid trees", with(plain, hybrid), RaftParams { layers: 2, ..raft }),
+        on_a_raft("raft of one layer, slim trees", with(other, slim), RaftParams { layers: 1, ..raft }),
+        on_a_raft(
+            "raft, hybrid trees, touching",
+            changed(other, TreeParams { walls: 2, ..hybrid }, &|params| params.top_gap = 0.0),
+            RaftParams { layers: 6, gap: 0.0, expansion: 4.0, ..raft },
+        ),
+        on_a_raft("raft, slim tree settings", with(plain, slim), RaftParams { is_alone: true, ..raft }),
     ]
 }
 
@@ -474,6 +649,7 @@ pub fn supported_prints() -> Vec<SupportCase> {
     }
 
     prints.append(&mut prints_on_rafts((plain, of_plain), (other, of_other), tree));
+    prints.append(&mut prints_with_branches((plain, of_plain), (other, of_other), (thick, of_thick), tree));
 
     prints
 }
@@ -512,7 +688,12 @@ pub fn support_lines(params: &SupportParams) -> String {
     };
 
     let style = match params.style {
-        _ if params.tree.is_some() => "organic",
+        _ if let Some(tree) = params.tree => match tree.kind {
+            TreeKind::Organic => "organic",
+            TreeKind::Slim => "tree_slim",
+            TreeKind::Strong => "tree_strong",
+            TreeKind::Hybrid => "tree_hybrid",
+        },
         ShapeStyle::Snug => "snug",
         ShapeStyle::Grid => "grid",
     };
@@ -520,7 +701,8 @@ pub fn support_lines(params: &SupportParams) -> String {
     let tree = params.tree.unwrap_or_default();
 
     let base_pattern = match params.tree {
-        Some(tree) if !tree.is_filled => "default",
+        Some(tree) if !tree.is_filled && (tree.kind == TreeKind::Organic || tree.fills_wide_parts) => "default",
+        Some(tree) if !tree.is_filled => "hollow",
         _ if params.is_crossed => "rectilinear-grid",
         _ => "rectilinear",
     };
@@ -567,6 +749,11 @@ pub fn support_lines(params: &SupportParams) -> String {
         ("support_bottom_interface_spacing", params.bottom_interface_gap.to_string()),
         ("tree_support_wall_count", walls.to_string()),
         ("tree_support_branch_angle_organic", tree.angle.to_string()),
+        ("tree_support_branch_angle", tree.angle.to_string()),
+        ("tree_support_branch_distance", tree.branch_distance.to_string()),
+        ("tree_support_branch_diameter", tree.branch_diameter.to_string()),
+        ("tree_support_auto_brim", yes(tree.brim_width.is_none())),
+        ("tree_support_brim_width", tree.brim_width.unwrap_or_default().to_string()),
         ("tree_support_angle_slow", tree.slow_angle.to_string()),
         ("tree_support_branch_distance_organic", tree.branch_distance.to_string()),
         ("tree_support_branch_diameter_organic", tree.branch_diameter.to_string()),
@@ -617,7 +804,32 @@ pub fn named_supports(supports: SupportAreas) -> Layers {
 
     let dense = supports.dense.into_iter().map(named("dense"));
 
-    top.chain(bottom).chain(dense).chain(supports.between.into_iter().map(named("between"))).collect()
+    let between = supports.between.into_iter().map(named("between"));
+    let branches = supports.branches.into_iter().filter(|layer| !layer.areas.is_empty()).map(named_branches);
+
+    top.chain(bottom).chain(dense).chain(between).chain(branches).collect()
+}
+
+fn named_branches(layer: BranchLayer) -> Vec<(String, Region)> {
+    let [top, height] = [layer.top, layer.height].map(f64::to_bits);
+    let mut named = vec![(format!("branches/{top:x}/{height:x}"), Region::default())];
+
+    for BranchArea { part, region, interface, is_wide, has_extra_wall } in layer.areas {
+        let part = match part {
+            BranchPart::Base => "base",
+            BranchPart::Roof => "roof",
+            BranchPart::Floor => "floor",
+            BranchPart::LowestRoof => "first-roof",
+        };
+
+        let name = format!("{part}/{interface}/{}{}", u8::from(is_wide), u8::from(has_extra_wall));
+        named.push((name, region));
+    }
+
+    let outline = layer.outline.iter().flat_map(Region::polygons).cloned();
+    named.extend(outline.map(|polygon| ("outline".to_owned(), Region::new(polygon, Vec::new()))));
+
+    named
 }
 
 /// Each layer that is printed is one, with what it covers and each piece of a line.
@@ -642,6 +854,7 @@ fn named_layer(layer: PrintedSupport) -> Vec<(String, Region)> {
 
         for line in part.lines {
             let role = if line.is_dense { "dense" } else { "base" };
+            let role = if line.is_loop { format!("loop/{role}") } else { role.to_owned() };
             let count = line.pieces.len();
 
             for (index, piece) in line.pieces.into_iter().enumerate() {

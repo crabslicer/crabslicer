@@ -19,6 +19,7 @@ mod tips;
 mod volumes;
 mod walls;
 
+pub(crate) use overhangs::{TreeOverhangs, find_tree_overhangs};
 pub(crate) use walls::draw_walls;
 
 use crabslicer_clipper::{ClipError, Corner, End, FillRule, offset, offset_polygons, trim_to_bounds, widen_paths};
@@ -164,7 +165,9 @@ pub(crate) fn find_tree_areas(
     let mut overhangs = vec![Vec::new(); settings.layers_below_model()];
 
     if params.has_supports() {
-        overhangs.append(&mut overhangs::find_tree_overhangs(model, params, tree, is_cancelled)?);
+        for layer in find_tree_overhangs(model, params, tree, is_cancelled)? {
+            overhangs.push(layer.with_wide_tails(params)?);
+        }
     }
 
     let highest = overhangs.iter().rposition(|areas| !areas.is_empty()).unwrap_or(0);

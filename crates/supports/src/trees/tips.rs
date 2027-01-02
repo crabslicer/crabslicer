@@ -399,7 +399,17 @@ impl Placer<'_> {
         };
 
         let pattern = if is_solid { SupportPattern::Rectilinear } else { SupportPattern::Sparse };
-        let filling = SupportFilling { scale: params.scale, pattern, spacing, density, angle, layer: Some(layer) };
+        let filling = SupportFilling {
+            scale: params.scale,
+            pattern,
+            spacing,
+            density,
+            angle,
+            layer: Some(layer),
+            is_centered: false,
+            keeps_order: false,
+        };
+
         let mut lines = Vec::new();
 
         for region in unite_to_regions(areas, FillRule::NonZero)? {

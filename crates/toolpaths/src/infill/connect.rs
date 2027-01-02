@@ -24,6 +24,9 @@ pub(super) struct Joining {
     pub anchor: f64,
     pub longest_anchor: f64,
     pub scale: Scale,
+
+    /// Lines are joined in their own order, and not those with the closest ends first.
+    pub keeps_order: bool,
 }
 
 impl Joining {
@@ -41,7 +44,11 @@ impl Joining {
 /// The lines end on the contours, or are left as they are. `bounds` is around all of it.
 pub(super) fn join_lines(lines: Vec<Path>, contours: &[Polygon], bounds: Bounds, joining: &Joining) -> Vec<Path> {
     let mut graph = Graph::new(lines, contours, bounds, joining);
-    graph.join_nearest();
+
+    if !joining.keeps_order {
+        graph.join_nearest();
+    }
+
     graph.join_rest();
 
     graph.lines.into_iter().filter(|line| !line.is_empty()).collect()

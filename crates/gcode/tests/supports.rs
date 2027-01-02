@@ -79,6 +79,7 @@ fn print_on_raft(
         areas: &areas,
         fills: &infill,
         bed: &[],
+        size: [100_000_000; 2],
     };
 
     let supports = draw(&model);
@@ -191,13 +192,17 @@ fn the_first_support_is_the_nearest_to_the_corner_of_the_bed() {
     let line = |x: i64| {
         let path = [0, 10].map(|y| Point::new(x * MM, y * MM)).to_vec();
 
-        SupportLine { is_dense: false, pieces: vec![SupportPiece { path, flow: Flow::new(0.4, 0.2).unwrap() }] }
+        SupportLine {
+            is_dense: false,
+            is_loop: false,
+            pieces: vec![SupportPiece { path, flow: Flow::new(0.4, 0.2).unwrap() }],
+        }
     };
 
     let draw = |_: &Model| {
         let parts = vec![SupportPart { lines: vec![line(-15), line(25)], is_reversible: true, keeps_order: false }];
 
-        vec![PrintedSupport { top: 0.2, height: 0.2, parts, areas: Vec::new() }]
+        vec![PrintedSupport { top: 0.2, height: 0.2, parts, areas: Vec::new(), outline: None }]
     };
 
     let first_x = |position: i64| {
@@ -222,13 +227,14 @@ fn the_wipe_goes_on_around_a_branch() {
 
     let draw = |_: &Model| {
         let pieces = vec![SupportPiece { path: path.clone(), flow: Flow::new(0.4, 0.2).unwrap() }];
-        let lines = vec![SupportLine { is_dense: false, pieces }];
+        let lines = vec![SupportLine { is_dense: false, is_loop: false, pieces }];
 
         vec![PrintedSupport {
             top: 0.2,
             height: 0.2,
             parts: vec![SupportPart { lines, is_reversible: false, keeps_order: false }],
             areas: Vec::new(),
+            outline: None,
         }]
     };
 

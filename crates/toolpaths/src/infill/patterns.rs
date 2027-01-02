@@ -36,6 +36,9 @@ pub(super) struct Filling {
     pub anchor: f32,
     pub longest_anchor: f32,
 
+    /// Lines are joined in their own order, and not those with the closest ends first.
+    pub keeps_order: bool,
+
     /// Whether full lines may be put a little further apart, so that they just fill the region.
     pub is_adjusted: bool,
     pub layer: usize,
@@ -239,6 +242,7 @@ impl Filling {
             anchor: self.scaled(self.anchor.into()),
             longest_anchor: self.scaled(self.longest_anchor.into()),
             scale: self.scale,
+            keeps_order: self.keeps_order,
         };
 
         let contours: Vec<_> = polygons(inside).cloned().collect();

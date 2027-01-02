@@ -46,7 +46,7 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # counts on another header for <sstream>.
 FLAGS+=(-include no_step.hpp -include sstream)
 
-FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp supports.cpp support_areas.cpp trees.cpp)
+FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp supports.cpp support_areas.cpp trees.cpp branches.cpp)
 
 for name in "${PLAIN[@]}"; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
@@ -81,8 +81,15 @@ r seam_curve.inc
     Brim) sed 's/print\.print_object_ids()/print.Print::print_object_ids()/' "$file" ;;
     # Between supports with a gap of nothing but rounding, it would make layers until the memory is full.
     Support/SupportMaterial) sed 's/^\( *\)assert(n_layers_extra > 0);$/\1if (n_layers_extra == 0) continue;/' "$file" ;;
-    # Looking for overhangs leaves out a part of it after half a minute.
-    Support/TreeSupport) sed 's/if (duration > 30 ||/if (/' "$file" ;;
+    # Looking for overhangs leaves out a part of it after half a minute. Where it goes through a hash table, this takes
+    # what came first. What it remembers of a hole by its address is for another hole, or lost, once the holes around it
+    # have moved in memory, so this gives them room.
+    Support/TreeSupport) sed -e 's/if (duration > 30 ||/if (/' -e 's/^namespace Slic3r/#include "in_order.hpp"\n&/' \
+        -e 's/std::unordered_map<Point, SupportNode\*, PointHash>/InOrderMap<Point, SupportNode*>/g' \
+        -e 's/^\( *\)std::map<const Polygon\*, .* holePropagationInfos;$/&\
+            for (SupportLayer *layer : m_object->support_layers())\
+                for (auto \&group : layer->area_groups)\
+                    group.area->holes.reserve(group.area->holes.size() + 256);/' "$file" ;;
     *) cat "$file" ;;
     esac | sed -e "s/std::sort(/$SORT(/g" -e 's|#include "\.\./|#include "|' \
         -e 's|#include "RegionExpansion|#include "Algorithm/RegionExpansion|' \
@@ -97,6 +104,8 @@ done
 
 grep -q 'curve_in_order(observations' build/GCode/SeamPlacer.cpp
 grep -q 'if ( overhangs_all_layers' build/Support/TreeSupport.cpp
+[ "$(grep -c 'InOrderMap<Point' build/Support/TreeSupport.cpp)" = 2 ]
+grep -q 'holes.reserve(' build/Support/TreeSupport.cpp
 
 # Organic supports, for trees.cpp. Their headers too: one prints to where the results go.
 for name in TreeSupport3D.cpp TreeSupport.hpp TreeSupport3D.hpp TreeModelVolumes.hpp TreeSupportCommon.hpp; do

@@ -39,7 +39,7 @@ pub(crate) fn split_interfaces(
     let below = params.bottom_interface_layers.saturating_sub(of_contact) as usize;
     let is_snug = params.tree.is_none() && params.style == ShapeStyle::Snug;
 
-    let SupportAreas { top_contacts, bottom_contacts, between, dense: known } = areas;
+    let SupportAreas { top_contacts, bottom_contacts, between, dense: known, .. } = areas;
     let layers = &between[..];
 
     let split = for_each(layers.len(), |index| {

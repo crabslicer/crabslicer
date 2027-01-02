@@ -8,6 +8,7 @@
 #include "libslic3r/Support/SupportCommon.hpp"
 #include "libslic3r/Support/SupportMaterial.hpp"
 #include "infill.hpp"
+#include "job.hpp"
 #include "support_areas.hpp"
 
 using namespace Slic3r;
@@ -60,9 +61,9 @@ static unsigned bits(float value)
     return result;
 }
 
-static void print(const ExtrusionPath &path, size_t index, size_t count)
+static void print(const ExtrusionPath &path, size_t index, size_t count, const char *kind = "")
 {
-    printf("%s/%zu/%zu/%x/%x/%x", path.role() == erSupportMaterialInterface ? "dense" : "base", index + 1, count,
+    printf("%s%s/%zu/%zu/%x/%x/%x", kind, path.role() == erSupportMaterialInterface ? "dense" : "base", index + 1, count,
            bits(path.width), bits(path.height), bits(float(path.mm3_per_mm)));
 
     for (const Point3 &point : path.polyline.points)
@@ -71,20 +72,27 @@ static void print(const ExtrusionPath &path, size_t index, size_t count)
     printf("\n");
 }
 
-static void print(const ExtrusionEntitiesPtr &entities)
+// What is in order inside of something in order is one with it.
+static void print(const ExtrusionEntitiesPtr &entities, bool is_in_order = false)
 {
     for (const ExtrusionEntity *entity : entities) {
         if (auto *in_order = dynamic_cast<const ExtrusionEntityCollection*>(entity)) {
             if (!in_order->no_sort)
                 throw std::logic_error("lines of supports that need no order are not in a collection");
 
-            printf("in-order\n");
-            print(in_order->entities);
-            printf("end\n");
+            if (!is_in_order)
+                printf("in-order\n");
+
+            print(in_order->entities, true);
+
+            if (!is_in_order)
+                printf("end\n");
         } else if (auto *pieces = dynamic_cast<const ExtrusionMultiPath*>(entity)) {
             for (size_t i = 0; i < pieces->paths.size(); ++ i)
                 print(pieces->paths[i], i, pieces->paths.size());
-        } else
+        } else if (auto *loop = dynamic_cast<const ExtrusionLoop*>(entity))
+            print(loop->paths.at(0), 0, loop->paths.size(), "loop/");
+        else
             print(dynamic_cast<const ExtrusionPath&>(*entity), 0, 1);
     }
 }
@@ -96,7 +104,8 @@ static void generate(PrintObject &object, const char *heading)
                                                                     { 0 }, Vec3d::Ones());
 
     if (is_tree(object.config().support_type)) {
-        make_organic_supports(object, heading);
+        bool is_organic = SupportParameters(object).support_style == smsTreeOrganic;
+        (is_organic ? make_organic_supports : make_branches)(object, heading);
 
         return;
     }
@@ -143,8 +152,12 @@ static void generate(PrintObject &object, const char *heading)
                                dense, base_dense);
 }
 
-void make_supports(PrintObject &object, const char *heading)
+void make_supports(PrintObject &object, const char *heading, size_t index)
 {
+    // How large the model is matters to some trees, and to nothing else that the reference does.
+    Vec3crd size = object.m_size;
+    std::istringstream(job_text.text("size", index)) >> object.m_size.x() >> object.m_size.y();
+
     for (Layer *layer : object.m_layers)
         layer->get_region(0)->raw_slices = layer->lslices;
 
@@ -153,6 +166,7 @@ void make_supports(PrintObject &object, const char *heading)
     object.m_model_object = static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
     generate(object, heading);
     object.m_model_object = model;
+    object.m_size = size;
 }
 
 void print_support_areas(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers, const char *heading)
@@ -173,6 +187,9 @@ void print_support_areas(const std::vector<ExPolygons> &layers, const std::vecto
 
         for (const ExPolygon &island : layer->support_islands)
             print("covered", to_polygons(island));
+
+        for (const ExPolygon &area : layer->base_areas)
+            print("covered", to_polygons(area));
 
         print(layer->support_fills.entities);
     }

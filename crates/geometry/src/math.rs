@@ -4,7 +4,7 @@
 //! default all systems use the same ones.
 
 #[cfg(not(feature = "system-math"))]
-pub use libm::{acos, acosf, atan, atan2, cos, cosf, exp, expf, powf, sin, sinf, tan, tanf};
+pub use libm::{acos, acosf, atan, atan2, atan2f, cos, cosf, exp, expf, powf, sin, sinf, tan, tanf};
 
 #[cfg(feature = "system-math")]
 mod system {
@@ -21,6 +21,10 @@ mod system {
     }
 
     pub fn atan2(y: f64, x: f64) -> f64 {
+        y.atan2(x)
+    }
+
+    pub fn atan2f(y: f32, x: f32) -> f32 {
         y.atan2(x)
     }
 

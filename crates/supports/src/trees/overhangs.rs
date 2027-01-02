@@ -29,13 +29,25 @@ struct Found {
     far: Vec<Region>,
 }
 
+/// What of a layer needs a support.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TreeOverhangs {
+    pub regions: Vec<Region>,
+
+    /// Parts of tails that get a support of their own.
+    pub held: Vec<Region>,
+
+    /// All tails, whether they get one or not.
+    pub tails: Vec<Tail>,
+}
+
 /// Of each layer, lowest first.
 pub(crate) fn find_tree_overhangs(
     model: &Model,
     params: &SupportParams,
     tree: &TreeParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<Vec<Vec<Polygon>>, ToolpathError> {
+) -> Result<Vec<TreeOverhangs>, ToolpathError> {
     let check = || if is_cancelled() { Err(ToolpathError::Cancelled) } else { Ok(()) };
     let count = model.layers.len();
     let width = params.scale.scaled(params.line_width);
@@ -132,21 +144,34 @@ pub(crate) fn find_tree_overhangs(
 
         let is_only_far = tree.is_only_far && params.finds_overhangs;
         let regions = if is_only_far { &found[layer].far } else { &kept[layer] };
-        let mut overhangs = polygons(regions);
 
-        if tree.longest_bridge > 0.0 && !regions.is_empty() && layer > 0 {
-            overhangs = polygons(&without_short_bridges(regions, model, layer, params, tree.longest_bridge)?);
-        }
+        let regions = if tree.longest_bridge > 0.0 && !regions.is_empty() && layer > 0 {
+            without_short_bridges(regions, model, layer, params, tree.longest_bridge)?
+        } else {
+            regions.clone()
+        };
 
-        for tail in held_tails(&found[layer].tails, layer, &printed, params)? {
-            /// What holds up a tail is this much wider, in millimetres.
-            const MARGIN: f64 = 0.2;
+        let tails = found[layer].tails.clone();
+        let held = held_tails(&tails, layer, &printed, params)?;
 
-            overhangs.extend(offset_polygons(tail.polygons(), params.scaled(MARGIN), Corner::default())?);
-        }
-
-        Ok(overhangs)
+        Ok(TreeOverhangs { regions, held, tails })
     })
+}
+
+impl TreeOverhangs {
+    /// All of it in one, with tails a little wider, so that they get more.
+    pub fn with_wide_tails(&self, params: &SupportParams) -> Result<Vec<Polygon>, ToolpathError> {
+        /// In millimetres.
+        const MARGIN: f64 = 0.2;
+
+        let mut all = polygons(&self.regions);
+
+        for tail in &self.held {
+            all.extend(offset_polygons(tail.polygons(), params.scaled(MARGIN), Corner::default())?);
+        }
+
+        Ok(all)
+    }
 }
 
 /// How far a layer may reach beyond the one below, in millimetres.

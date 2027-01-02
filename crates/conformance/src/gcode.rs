@@ -11,8 +11,8 @@ use crabslicer_gcode::{
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, find_surfaces};
 use crabslicer_supports::{
-    BrimRoom, InterfacePattern, Model, PrintedSupport, RaftParams, ShapeStyle, SupportParams, Threshold, TreeParams,
-    draw_supports, find_support_areas,
+    BrimRoom, InterfacePattern, Model, PrintedSupport, RaftParams, ShapeStyle, SupportParams, Threshold, TreeKind,
+    TreeParams, draw_supports, find_support_areas,
 };
 use crabslicer_toolpaths::{
     Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
@@ -21,7 +21,7 @@ use crabslicer_toolpaths::{
 
 use crate::cases::Part;
 use crate::infill::{Print, infill_numbers};
-use crate::supports::{on_raft, support_lines, supports_for};
+use crate::supports::{Place, on_raft, own_width, support_lines, supports_for};
 use crate::{Failure, Layers};
 
 /// A part with its lines.
@@ -44,7 +44,7 @@ impl<'a> MadePart<'a> {
         part: &'a Part,
         print: &Print,
         supports: Option<&SupportParams>,
-        bed: &[Point],
+        place: &Place,
     ) -> Result<Self, Failure> {
         let layers = &layers[part.layers.clone()];
         let never = || false;
@@ -53,8 +53,18 @@ impl<'a> MadePart<'a> {
         let areas = find_fill_areas(layers, &heights, &surfaces, &walls, &print.infill, &never)?;
         let infill = make_infill(&areas, &heights, &print.infill, &never)?;
 
-        let model =
-            Model { heights: &heights, layers, surfaces: &surfaces, walls: &walls, areas: &areas, fills: &infill, bed };
+        let Place { bed, size } = place;
+
+        let model = Model {
+            heights: &heights,
+            layers,
+            surfaces: &surfaces,
+            walls: &walls,
+            areas: &areas,
+            fills: &infill,
+            bed,
+            size: *size,
+        };
 
         let supports = match supports {
             Some(params) => draw_supports(&model, find_support_areas(&model, params, &never)?, params, &never)?,
@@ -696,13 +706,12 @@ pub fn printed_with_supports(
         let [x, y] = [x, y].map(|middle| middle / 1_000_000);
         let corners = [(x - 300, y - 250), (x + 300, y - 250), (x + 300, y + 250), (x - 300, y + 250)];
         params.bed = corners.map(|(x, y)| Point::new(x * 1_000_000, y * 1_000_000)).to_vec();
-
-        if !params.brim.bed.points.is_empty() {
-            params.brim.bed = Polygon::new(params.bed.clone());
-        }
+        params.brim.bed = Polygon::new(params.bed.clone());
 
         params.has_tree_supports = true;
-        let tree = TreeParams { resolution: params.brim.resolution, ..tree };
+        let line_width = own_width(&supports);
+        let resolution = params.brim.resolution;
+        let tree = TreeParams { resolution, line_width, extra_wall_step: line_width / 2.0, ..tree };
 
         (print, params, SupportParams { tree: Some(tree), ..supports })
     };
@@ -730,6 +739,35 @@ pub fn printed_with_supports(
         with_trees(based_on("gcode, on the bed"), TreeParams { longest_bridge: 0.0, ..tree });
     print.surfaces.is_fully_supported = true;
     add("gcode, trees, touching", (print, params, SupportParams { top_gap: 0.0, is_on_bed_only: true, ..supports }));
+
+    // Those that are not organic.
+    let usual = TreeParams { angle: 45.0, branch_distance: 5.0, branch_diameter: 5.0, ..tree };
+    let slim = TreeParams { kind: TreeKind::Slim, ..usual };
+    let strong = TreeParams { kind: TreeKind::Strong, ..usual };
+    let hybrid = TreeParams { kind: TreeKind::Hybrid, ..usual };
+
+    add("gcode, slim trees", with_trees(based_on("gcode"), slim));
+
+    let (print, mut params, supports) = with_trees(based_on("gcode, modern, turned"), strong);
+    params.speeds = Speeds { support: 150.0, support_interface: 70.0, ..params.speeds };
+    params.cooling = Cooling { support_interface_fan: Some(90), fan_min: 20.0, ..params.cooling };
+    params.skirt = Skirt { loops: 2, height: 10_000, most_layer_height: 0.2, ..params.skirt };
+    add("gcode, strong trees, fast", (print, params, supports));
+
+    let (print, mut params, supports) = with_trees(based_on("gcode, brim on both sides"), hybrid);
+    params.speeds = Speeds { small_supports: SpeedShare::Percent(30.0), small_support_radius: 4.0, ..params.speeds };
+    add("gcode, hybrid trees, brim", (print, params, supports));
+
+    let filled = TreeParams { is_filled: true, walls: 1, ..slim };
+    let (print, params, supports) = with_trees(based_on("gcode, straight lift"), filled);
+    add("gcode, filled slim trees", (print, params, SupportParams { bottom_interface_layers: 2, ..supports }));
+
+    // Only without bridges, all of the model is held up.
+    let held = TreeParams { walls: 2, longest_bridge: 0.0, ..strong };
+    let (mut print, params, supports) = with_trees(based_on("gcode, on the bed"), held);
+    print.surfaces.is_fully_supported = true;
+    let touching = SupportParams { top_gap: 0.0, is_on_bed_only: true, ..supports };
+    add("gcode, strong trees, touching", (print, params, touching));
 
     // A raft is its own brim.
     let with_raft = |(print, mut params, supports): (Print, GcodeParams, SupportParams), raft: RaftParams| {
@@ -769,6 +807,11 @@ pub fn printed_with_supports(
         with_raft(with_trees(based_on("gcode, brim"), tree), RaftParams { layers: 2, ..raft });
 
     add("gcode, raft, trees", (print, params, supports));
+
+    let (print, params, supports) =
+        with_raft(with_trees(based_on("gcode, brim"), hybrid), RaftParams { layers: 3, ..raft });
+
+    add("gcode, raft, hybrid trees", (print, params, supports));
 
     cases
 }

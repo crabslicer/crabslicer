@@ -49,7 +49,6 @@ const LIFTS: &str = "The nozzle is lifted everywhere, along a slope";
 const THIN: &str = "Parts thinner than a line are left out";
 const ROOM: &str = "Space above the bed that the printer needs for itself is not kept free";
 const PARTS: &str = "The outside is neither roughened, ironed nor interlocked";
-const TREES: &str = "Trees that hold up the print have round, hollow branches, and are not of another style";
 const STRAIGHT: &str = "Supports are filled with straight lines";
 const OVERHANGS: &str = "Walls that partly hang over are not slowed down or made stronger";
 
@@ -153,7 +152,10 @@ const SUPPORT_RULES: &[Rule] = &[
 
 /// Styles of trees mean nothing for supports that stand straight up, and the other way round.
 const STRAIGHT_RULES: &[Rule] = &[rule("support_style", &["default", "grid", "snug"], "default", "")];
-const TREE_RULES: &[Rule] = &[rule("support_style", &["default", "organic", "grid", "snug"], "organic", TREES)];
+
+/// Only slim, strong and hybrid trees could have it. OrcaSlicer itself draws straight lines in all others.
+const DROPPED_TREE_RULES: &[Rule] =
+    &[rule("support_base_pattern", &["default", "rectilinear", "rectilinear-grid", "hollow"], "rectilinear", STRAIGHT)];
 
 impl Settings {
     /// Changes what this slicer does not do to what it does, and says in plain words what that means for the print.
@@ -161,10 +163,13 @@ impl Settings {
         let mut meanings = Vec::new();
         let has_arachne_walls = self.choice("wall_generator") == "arachne";
 
+        let has_dropped_trees = matches!(self.choice("support_style"), "tree_slim" | "tree_strong" | "tree_hybrid");
+
         let (of_supports, of_kind) = match (self.has_supports_or_raft(), self.has_trees()) {
             (false, _) => (&[][..], &[][..]),
             (true, false) => (SUPPORT_RULES, STRAIGHT_RULES),
-            (true, true) => (SUPPORT_RULES, TREE_RULES),
+            (true, true) if has_dropped_trees => (SUPPORT_RULES, DROPPED_TREE_RULES),
+            (true, true) => (SUPPORT_RULES, &[][..]),
         };
 
         for Rule { key, supported, instead, meaning } in RULES.iter().chain(of_supports).chain(of_kind) {
@@ -201,7 +206,7 @@ mod tests {
     #[test]
     fn every_rule_is_about_a_setting_and_ends_with_something_supported() {
         for Rule { key, supported, instead, .. } in
-            [RULES, SUPPORT_RULES, STRAIGHT_RULES, TREE_RULES].into_iter().flatten()
+            [RULES, SUPPORT_RULES, STRAIGHT_RULES, DROPPED_TREE_RULES].into_iter().flatten()
         {
             let definition = definition(key).unwrap_or_else(|| panic!("there is no {key}"));
             let value = Value::parse(instead, definition).unwrap();
@@ -239,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn all_trees_become_organic_where_there_are_any() {
+    fn supports_that_stand_straight_up_have_no_style_of_trees() {
         let kept = |is_enabled, kind, style| {
             let mut settings = Settings::default();
 
@@ -255,11 +260,35 @@ mod tests {
         };
 
         assert_eq!(kept("0", "tree(auto)", "tree_slim"), ("tree_slim".into(), vec![]));
-        assert_eq!(kept("1", "tree(auto)", "tree_slim"), ("organic".into(), vec![TREES]));
-        assert_eq!(kept("1", "tree(manual)", "tree_hybrid"), ("organic".into(), vec![TREES]));
+        assert_eq!(kept("1", "tree(auto)", "tree_slim"), ("tree_slim".into(), vec![]));
+        assert_eq!(kept("1", "tree(manual)", "tree_hybrid"), ("tree_hybrid".into(), vec![]));
         assert_eq!(kept("1", "tree(auto)", "default"), ("default".into(), vec![]));
         assert_eq!(kept("1", "tree(auto)", "organic"), ("organic".into(), vec![]));
         assert_eq!(kept("1", "normal(auto)", "organic"), ("default".into(), vec![]));
+        assert_eq!(kept("1", "normal(auto)", "tree_slim"), ("default".into(), vec![]));
+    }
+
+    #[test]
+    fn slim_trees_are_not_filled_with_lightning() {
+        let kept = |style| {
+            let mut settings = Settings::default();
+
+            for (key, text) in [
+                ("enable_support", "1"),
+                ("support_type", "tree(auto)"),
+                ("support_style", style),
+                ("support_base_pattern", "lightning"),
+            ] {
+                settings.set(key, text).unwrap();
+            }
+
+            let meanings = settings.keep_to_supported();
+
+            (settings.choice("support_base_pattern").to_owned(), meanings)
+        };
+
+        assert_eq!(kept("tree_slim"), ("rectilinear".into(), vec![STRAIGHT]));
+        assert_eq!(kept("organic"), ("lightning".into(), vec![]));
     }
 
     #[test]

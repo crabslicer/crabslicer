@@ -17,7 +17,9 @@ use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, LayerHeights, RegionParams, SliceParams, SlicingMode, SurfaceParams,
     TopExpansion,
 };
-use crabslicer_supports::{BrimRoom, InterfacePattern, RaftParams, ShapeStyle, SupportParams, Threshold, TreeParams};
+use crabslicer_supports::{
+    BrimRoom, InterfacePattern, RaftParams, ShapeStyle, SupportParams, Threshold, TreeKind, TreeParams,
+};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
     VariableWidth, WallDirection, WallParams, WallSequence,
@@ -93,7 +95,9 @@ impl Plan {
         infill.check().map_err(toolpaths)?;
         let supports = settings.supports(&infill, &walls).map_err(toolpaths)?;
 
-        if let Some(SupportParams { tree: Some(tree), flow, .. }) = &supports {
+        if let Some(SupportParams { tree: Some(tree), flow, .. }) = &supports
+            && tree.kind == TreeKind::Organic
+        {
             check_branches(tree, flow.width().into())?;
         }
 
@@ -633,6 +637,9 @@ impl Settings {
         let bottom_layers = number("support_interface_bottom_layers");
         let least_height = number("min_layer_height");
 
+        let widths = [first_layer, "inner_wall_line_width", "line_width"];
+        let brim_width = widths.into_iter().map(of_nozzle).find(|&width| width > 0.0).unwrap_or(width);
+
         Ok(Some(SupportParams {
             tree: self.has_trees().then(|| self.trees()),
             raft: (raft_layers > 0).then(|| RaftParams {
@@ -651,6 +658,7 @@ impl Settings {
             angle: number("support_angle"),
             flow: line(width, infill.layer_height)?,
             first_layer_flow: line(first_layer_width, infill.first_layer_height)?,
+            brim_flow: line(brim_width, infill.first_layer_height)?,
             is_crossed: self.choice("support_base_pattern") == "rectilinear-grid",
             has_wall: self.count_of("tree_support_wall_count") > 0,
             first_layer_density: number("raft_first_layer_density"),
@@ -687,7 +695,7 @@ impl Settings {
             most_height: self.most_height().max(if least_height == 0.0 { 0.07 } else { least_height.max(0.01) }),
             layer_height: infill.layer_height,
             nozzle_diameter: number("nozzle_diameter"),
-            line_width: of_nozzle("line_width"),
+            line_width: self.amount_of("line_width", number("nozzle_diameter")),
             outer_wall: walls.flows.outer,
             inner_wall: walls.flows.inner,
             bridges: infill.bridges,
@@ -699,16 +707,42 @@ impl Settings {
     fn trees(&self) -> TreeParams {
         let number = |key: &str| self.number(key, 0);
 
+        let kind = match self.choice("support_style") {
+            "tree_slim" => TreeKind::Slim,
+            "tree_strong" => TreeKind::Strong,
+            "tree_hybrid" => TreeKind::Hybrid,
+            _ => TreeKind::Organic,
+        };
+
+        let of_branch = |key: &str| match kind {
+            TreeKind::Organic => number(&format!("tree_support_branch_{key}_organic")),
+            _ => number(&format!("tree_support_branch_{key}")),
+        };
+
+        // OrcaSlicer takes a percentage for millimetres in one of the places.
+        let line = match self.item("support_line_width", 0) {
+            Some(Item::Percent(percent)) => *percent,
+            _ => number("support_line_width"),
+        };
+
+        let base_pattern = self.choice("support_base_pattern");
+
         TreeParams {
-            angle: number("tree_support_branch_angle_organic"),
+            kind,
+            angle: of_branch("angle"),
             slow_angle: number("tree_support_angle_slow"),
-            branch_distance: number("tree_support_branch_distance_organic"),
-            branch_diameter: number("tree_support_branch_diameter_organic"),
+            branch_distance: of_branch("distance"),
+            branch_diameter: of_branch("diameter"),
             diameter_angle: number("tree_support_branch_diameter_angle"),
             tip_diameter: number("tree_support_tip_diameter"),
             tip_density: number("tree_support_top_rate"),
             walls: self.count_of("tree_support_wall_count"),
-            is_filled: !matches!(self.choice("support_base_pattern"), "default" | "hollow"),
+            is_filled: !matches!(base_pattern, "default" | "hollow"),
+            fills_wide_parts: base_pattern == "default",
+            brim_width: (!self.is("tree_support_auto_brim")).then(|| number("tree_support_brim_width")),
+            extra_wall_step: line / 2.0,
+            // Not the same as with a nozzle in single precision, which the other lines are worked out with.
+            line_width: self.amount_of("support_line_width", number("nozzle_diameter")),
             longest_bridge: number("max_bridge_length"),
             is_only_far: self.is("support_critical_regions_only"),
             resolution: number("resolution"),

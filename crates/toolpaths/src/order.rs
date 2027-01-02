@@ -37,35 +37,50 @@ pub fn order_by_distance(items: &[(Point, Point)], start: Option<Point>) -> Vec<
 /// As [`order_by_distance`], where not every item may be printed from its last point to its first.
 pub fn order_with_directions(
     items: &[(Point, Point)],
-    start: Point,
+    start: impl Into<Option<Point>>,
     is_reversible: impl Fn(usize) -> bool,
 ) -> Vec<(usize, bool)> {
+    let start = start.into();
+
     if items.len() < 2 {
-        let mut order = order_by_distance(items, Some(start));
+        let mut order = order_by_distance(items, start);
         order.iter_mut().for_each(|(item, is_reversed)| *is_reversed &= is_reversible(*item));
 
         return order;
     }
 
     if items.len() <= MOST_IN_BEST_ORDER {
-        return best_order(items, Some(start), is_reversible);
+        return best_order(items, start, is_reversible);
     }
 
     // An item is entered at its first point, or at its last when it may be reversed.
     let is_entry = |end: usize| end.is_multiple_of(2) || is_reversible(end / 2);
     let chains = Chains::new(items);
     let tree = PointTree::new(&chains.places);
-    let first = tree.closest([start.x as f64, start.y as f64], is_entry);
+    let first = start.and_then(|start| tree.closest([start.x as f64, start.y as f64], is_entry));
     let places = chains.places.clone();
-    let order = chains.join(items.len(), &tree, first);
+    let mut order = chains.join(items.len(), &tree, first);
+    let is_allowed = |order: &[(usize, bool)]| {
+        order.len() == items.len() && order.iter().all(|&(item, is_reversed)| !is_reversed || is_reversible(item))
+    };
 
-    if order.len() == items.len() && order.iter().all(|&(item, is_reversed)| !is_reversed || is_reversible(item)) {
+    if is_allowed(&order) {
         return order;
+    }
+
+    // With nowhere to start, the row may just as well go the other way.
+    if start.is_none() {
+        order.reverse();
+        order.iter_mut().for_each(|(_, is_reversed)| *is_reversed = !*is_reversed);
+
+        if is_allowed(&order) {
+            return order;
+        }
     }
 
     // Always the closest next, which leaves longer ways for last but never reverses what it may not.
     let mut is_taken = vec![false; items.len()];
-    let mut next = first;
+    let mut next = first.or(Some(0));
 
     std::iter::from_fn(|| {
         let entry = next?;
@@ -420,6 +435,19 @@ mod tests {
         assert_eq!(order_with_directions(&lines, Point::new(100, 20), |item| item == 2)[0], (2, true));
         assert_eq!(order_with_directions(&lines[..1], Point::new(99, 0), |_| false), [(0, false)]);
         assert_eq!(order_with_directions(&[], start, |_| true), []);
+    }
+
+    #[test]
+    fn a_row_without_a_start_goes_the_way_it_may() {
+        let row = |step: i64| -> Vec<_> {
+            (0..6).map(|index| (Point::new(index * step, 0), Point::new(index * step + step / 2, 0))).collect()
+        };
+
+        for step in [100, -100] {
+            let order = order_with_directions(&row(step), None, |_| false);
+
+            assert_eq!(order, (0..6).map(|item| (item, false)).collect::<Vec<_>>(), "{step}");
+        }
     }
 
     #[test]

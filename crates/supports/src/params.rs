@@ -51,13 +51,31 @@ pub struct BrimRoom {
     pub gap: f64,
 }
 
+/// How branches find their way down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeKind {
+    /// Smooth branches that come together wherever they can and are strong at the bottom.
+    Organic,
+
+    /// Thin branches, which start to lean right below what they hold, or close to the bed.
+    Slim,
+
+    /// Branches that stay upright close to the bed.
+    Strong,
+
+    /// As slim ones, but with walls and lines below what is wide and flat.
+    Hybrid,
+}
+
 /// How trees grow from what they hold down to the bed. Lengths are in millimetres, and angles in degrees.
 #[derive(Clone, Copy, Debug)]
 pub struct TreeParams {
+    pub kind: TreeKind,
+
     /// How far branches may lean.
     pub angle: f64,
 
-    /// How far they lean when nothing is in their way.
+    /// How far they lean when nothing is in their way. Only organic ones do.
     pub slow_angle: f64,
 
     /// Between lines that hold up a branch each.
@@ -66,9 +84,11 @@ pub struct TreeParams {
 
     /// How fast branches get wider on their way down.
     pub diameter_angle: f64,
+
+    /// Only of organic trees.
     pub tip_diameter: f64,
 
-    /// How close the tips are to each other, in percent.
+    /// How close the tips are to each other, in percent. Only of organic trees.
     pub tip_density: f64,
 
     /// Around each branch. With none, those that are wide enough get two.
@@ -76,6 +96,19 @@ pub struct TreeParams {
 
     /// Fills branches with lines, where they are hollow otherwise.
     pub is_filled: bool,
+
+    /// Hybrid trees fill what stands below wide overhangs, also where branches are hollow.
+    pub fills_wide_parts: bool,
+
+    /// How much wider branches are on the bed. Without it, they get wider there the higher they are. Organic ones have
+    /// their own way.
+    pub brim_width: Option<f64>,
+
+    /// A branch that moves further than this from one layer to the next gets a second wall. Not with organic trees.
+    pub extra_wall_step: f64,
+
+    /// How wide the lines of supports are if that is told, and otherwise zero.
+    pub line_width: f64,
 
     /// Bridges up to this length need no support.
     pub longest_bridge: f64,
@@ -95,6 +128,7 @@ impl Default for TreeParams {
     /// OrcaSlicer's own settings.
     fn default() -> Self {
         Self {
+            kind: TreeKind::Organic,
             angle: 40.0,
             slow_angle: 25.0,
             branch_distance: 1.0,
@@ -104,6 +138,10 @@ impl Default for TreeParams {
             tip_density: 30.0,
             walls: 0,
             is_filled: false,
+            fills_wide_parts: true,
+            brim_width: None,
+            extra_wall_step: 0.21,
+            line_width: 0.42,
             longest_bridge: 10.0,
             is_only_far: false,
             resolution: 0.01,
@@ -117,11 +155,16 @@ impl TreeParams {
         /// Anything smaller cannot be printed.
         const LEAST: f64 = 0.01;
 
+        /// With more branches than one in a tenth of a millimetre, there are too many of them to look at.
+        const LEAST_DISTANCE: f64 = 0.1;
+
         let lengths = [self.branch_distance, self.longest_bridge, self.resolution, self.least_feature];
+        let more_lengths = [self.brim_width.unwrap_or_default(), self.extra_wall_step, self.line_width];
         let is_diameter = |length: f64| (LEAST..=MAX_LENGTH).contains(&length);
 
         [self.angle, self.slow_angle, self.diameter_angle].into_iter().all(|angle| (0.0..=90.0).contains(&angle))
-            && lengths.into_iter().all(|length| (0.0..=MAX_LENGTH).contains(&length))
+            && lengths.into_iter().chain(more_lengths).all(|length| (0.0..=MAX_LENGTH).contains(&length))
+            && (self.kind == TreeKind::Organic || self.branch_distance >= LEAST_DISTANCE)
             && is_diameter(self.branch_diameter)
             && is_diameter(self.tip_diameter)
             && (1.0..=100.0).contains(&self.tip_density)
@@ -169,6 +212,9 @@ pub struct SupportParams {
 
     /// The same on the first layer.
     pub first_layer_flow: Flow,
+
+    /// The lines of a brim.
+    pub brim_flow: Flow,
 
     /// Lays the lines of every other layer across those of the one below it.
     pub is_crossed: bool,
@@ -335,6 +381,7 @@ impl SupportParams {
             angle: 0.0,
             flow: line,
             first_layer_flow: line,
+            brim_flow: line,
             is_crossed: false,
             has_wall: false,
             first_layer_density: 90.0,

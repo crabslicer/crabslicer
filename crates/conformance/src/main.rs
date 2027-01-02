@@ -41,7 +41,7 @@ use crabslicer_toolpaths::{InfillParams, find_fill_areas, make_infill, make_wall
 use cases::{Case, Job, Part, Stage};
 use gcode::{MadePart, gcode_numbers, lines_with_supports, named_gcode, part_lines};
 use infill::{infill_numbers, named_area, named_infill};
-use supports::{Supported, bed_line, named_lines, named_supports, support_lines};
+use supports::{Place, Supported, bed_line, named_lines, named_supports, size_around, size_line, support_lines};
 use walls::{NUMBERS, named_walls, wall_numbers};
 
 type Failure = Box<dyn std::error::Error>;
@@ -149,9 +149,10 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
                     let (middle, copy) = (gcode.position, part.copies.first().copied().unwrap_or_default());
                     let place = Point::new(middle.x + copy.x, middle.y + copy.y);
                     let around = |corner: &Point| Point::new(corner.x - place.x, corner.y - place.y);
-                    let bed: Vec<Point> = gcode.bed.iter().map(around).collect();
+                    let bed = gcode.bed.iter().map(around).collect();
+                    let place = Place { bed, size: size_around(&case.mesh, &case.params) };
 
-                    MadePart::new(&layers, heights(part), None, part, print, supports.as_ref(), &bed)
+                    MadePart::new(&layers, heights(part), None, part, print, supports.as_ref(), &place)
                 })
                 .collect::<Result<_, _>>()?;
 
@@ -160,7 +161,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             Ok(named_gcode(make_gcode(&objects, &print.infill, gcode, &CustomGcode::default(), &|| false)?))
         }
         Stage::Supports(settings) => {
-            let Supported { print, params, bed } = &**settings;
+            let Supported { print, params, place } = &**settings;
             let heights = even_heights(&print.infill, Some(params), layers.len());
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
@@ -174,7 +175,8 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
                 walls: &walls,
                 areas: &areas,
                 fills: &fills,
-                bed,
+                bed: &place.bed,
+                size: place.size,
             };
 
             let supports = find_support_areas(&model, params, &|| false)?;
@@ -491,14 +493,17 @@ fn encode(case: &Case) -> Vec<u8> {
 
     match &case.stage {
         Stage::Gcode(job) => {
-            bytes.extend(part_lines(&job.parts).into_bytes());
+            let size = size_line(size_around(&case.mesh, &case.params));
+            bytes.extend((part_lines(&job.parts) + &size.repeat(job.parts.len())).into_bytes());
 
             if let Some(supports) = &job.supports {
                 bytes.extend(lines_with_supports(&job.gcode, supports).into_bytes());
             }
         }
         Stage::Supports(settings) => {
-            bytes.extend(format!("{}{}", support_lines(&settings.params), bed_line(&settings.bed)).into_bytes())
+            let Supported { params, place, .. } = &**settings;
+            let lines = [support_lines(params), bed_line(&place.bed), size_line(place.size)].concat();
+            bytes.extend(lines.into_bytes());
         }
         _ => {}
     }

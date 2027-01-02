@@ -175,6 +175,7 @@ impl Style {
             bridge_angle: self.bridge_angle,
             anchor: self.anchor,
             longest_anchor: self.longest_anchor,
+            keeps_order: false,
             is_adjusted: bridge_density.is_none(),
             layer,
             middle: Point::default(),

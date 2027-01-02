@@ -27,7 +27,7 @@ pub(crate) fn thin_over(
     below: &[&SupportLayer],
     scale: Scale,
 ) -> Result<Vec<SupportLine>, ToolpathError> {
-    let Some(&SupportLine { is_dense, ref pieces }) = lines.first().filter(|_| !below.is_empty()) else {
+    let Some(&SupportLine { is_dense, ref pieces, .. }) = lines.first().filter(|_| !below.is_empty()) else {
         return Ok(lines);
     };
 
@@ -88,7 +88,7 @@ fn rejoin(mut all: Vec<Pieces>, ends: &[(Point, Point)], is_dense: bool) -> Vec<
         }
 
         if !pieces.is_empty() {
-            lines.push(SupportLine { is_dense, pieces });
+            lines.push(SupportLine { is_dense, is_loop: false, pieces });
         }
     }
 
@@ -96,7 +96,11 @@ fn rejoin(mut all: Vec<Pieces>, ends: &[(Point, Point)], is_dense: bool) -> Vec<
     for Pieces { flow, paths } in all {
         let left = paths.into_iter().filter(|path| path.len() > 1);
 
-        lines.extend(left.map(|path| SupportLine { is_dense, pieces: vec![SupportPiece { flow, path }] }));
+        lines.extend(left.map(|path| SupportLine {
+            is_dense,
+            is_loop: false,
+            pieces: vec![SupportPiece { flow, path }],
+        }));
     }
 
     lines

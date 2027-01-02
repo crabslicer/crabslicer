@@ -20,11 +20,19 @@ pub struct SupportFills {
     pub areas: Arc<[(Bounds, Region)]>,
 }
 
-/// Lines that belong together. Each may be in several pieces.
+/// Lines that belong together.
 pub struct Part {
-    pub lines: Vec<Vec<Line>>,
+    pub lines: Vec<Thread>,
     pub is_reversible: bool,
     pub keeps_order: bool,
+}
+
+/// A line, maybe in several pieces.
+pub struct Thread {
+    pub pieces: Vec<Line>,
+
+    /// It ends where it starts, and may start anywhere.
+    pub is_loop: bool,
 }
 
 impl SupportFills {
@@ -41,11 +49,11 @@ impl SupportFills {
                 .lines
                 .iter()
                 .map(|line| {
-                    let pieces = line.pieces.iter();
+                    let pieces = line.pieces.iter().map(|piece| {
+                        Line::new(role(line.is_dense), simplify_path(&piece.path, tolerance), &piece.flow)
+                    });
 
-                    pieces
-                        .map(|piece| Line::new(role(line.is_dense), simplify_path(&piece.path, tolerance), &piece.flow))
-                        .collect()
+                    Thread { pieces: pieces.collect(), is_loop: line.is_loop }
                 })
                 .collect(),
             is_reversible: part.is_reversible,
@@ -74,8 +82,12 @@ pub fn stays_inside(areas: &[(Bounds, Region)], way: [Point; 2]) -> Result<bool,
 }
 
 /// What the lines of the lowest layer of supports cover, each a little wider by `more` units. OrcaSlicer takes that for
-/// what is on the bed, even if it is higher up.
+/// what is on the bed, even if it is higher up. Trees that are not organic know what they cover.
 pub fn covered(supports: &[PrintedSupport], more: f32, scale: Scale) -> Result<Vec<Polygon>, ClipError> {
+    if let Some(outline) = supports.first().and_then(|support| support.outline.as_ref()) {
+        return Ok(outline.iter().map(|region| region.outline.clone()).collect());
+    }
+
     let mut covered = Vec::new();
     let lines = supports.first().into_iter().flat_map(|support| &support.parts).flat_map(|part| &part.lines);
 

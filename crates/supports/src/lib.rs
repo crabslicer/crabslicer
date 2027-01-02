@@ -8,6 +8,7 @@
 mod areas;
 mod bridges;
 mod contacts;
+mod dropped;
 mod interfaces;
 mod lines;
 mod overhangs;
@@ -24,8 +25,9 @@ use crabslicer_slicing::{LayerHeights, Surface};
 use crabslicer_toolpaths::{FillArea, Infill, LayerWalls, ToolpathError};
 
 pub use areas::{SupportAreas, find_support_areas};
+pub use dropped::{BranchArea, BranchLayer, BranchPart};
 pub use lines::{PrintedSupport, SupportLine, SupportPart, SupportPiece, draw_supports};
-pub use params::{BrimRoom, InterfacePattern, RaftParams, SupportParams, Threshold, TreeParams};
+pub use params::{BrimRoom, InterfacePattern, RaftParams, SupportParams, Threshold, TreeKind, TreeParams};
 pub use shapes::{ShapeParams, ShapeStyle, SupportShapes};
 
 /// Heights closer than this many millimetres are the same.
@@ -46,6 +48,9 @@ pub struct Model<'a> {
 
     /// The outline of the bed, which trees stay on. With none, there is room everywhere.
     pub bed: &'a [Point],
+
+    /// How wide and deep the model is around the origin, in units. Only trees that are not organic need it.
+    pub size: [i64; 2],
 }
 
 impl Model<'_> {

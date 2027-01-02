@@ -203,8 +203,9 @@ impl Made {
             Some(params) => {
                 let (layers, surfaces, walls) = (&layers[..], &surfaces[..], &walls[..]);
                 let bed = &plan.bed_around(&copies)[..];
+                let size = [model.size[0], model.size[1]].map(scaled);
                 let model =
-                    Supported { heights: &heights, layers, surfaces, walls, areas: &areas, fills: &infill, bed };
+                    Supported { heights: &heights, layers, surfaces, walls, areas: &areas, fills: &infill, bed, size };
                 let areas = find_support_areas(&model, params, &step(filled, 0.95, SUPPORT_STEPS)).map_err(words)?;
 
                 draw_supports(&model, areas, params, &step(0.95, 1.0, 1)).map_err(words)?
