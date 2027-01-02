@@ -4,14 +4,14 @@
 
 //! The lines that supports are printed with.
 
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use crabslicer_clipper::{Corner, FillRule, offset_polygons, offset_polygons_to_regions, offset_to_regions, unite};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_toolpaths::{Flow, SupportFilling, SupportPattern, ToolpathError, shorten};
 
-use crate::interfaces::{Interface, fit_first_layer, split_interfaces};
-use crate::params::{Densities, Sizes};
+use crate::interfaces::{Interface, RaftLayer, fit_first_layer, make_raft, split_interfaces};
+use crate::params::{Densities, RaftHeights, Sizes};
 use crate::thinning::thin_over;
 use crate::trees::draw_walls;
 use crate::{CLOSE, EPSILON, InterfacePattern, Model, ShapeStyle, SupportAreas, SupportLayer, SupportParams};
@@ -38,7 +38,7 @@ pub struct PrintedSupport {
     /// Those that are higher come first.
     pub parts: Vec<SupportPart>,
 
-    /// What the support covers.
+    /// What the support covers. As in OrcaSlicer, this is not known of a raft below its contact.
     pub areas: Vec<Region>,
 }
 
@@ -77,8 +77,7 @@ pub fn draw_supports(
     params: &SupportParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<PrintedSupport>, ToolpathError> {
-    params.check()?;
-    model.check()?;
+    model.check(params)?;
 
     // Trees without dense layers have no contacts.
     let is_empty = match params.tree {
@@ -95,25 +94,41 @@ pub fn draw_supports(
         layers.retain(|layer| layer.height > EPSILON);
     }
 
+    let sizes = Sizes::new(params, model)?;
     let densities = Densities::new(params);
     let mut interfaces = split_interfaces(&mut areas, params, &densities)?;
-    fit_first_layer(model, params, &mut areas, &mut interfaces)?;
+    let raft = make_raft(params, &sizes, &areas, &interfaces)?;
 
-    let mut lists = Lists::new(areas, interfaces);
+    if raft.is_empty() {
+        fit_first_layer(model, params, &sizes, &mut areas, &mut interfaces)?;
+    }
+
+    let mut lists = Lists::new(areas, interfaces, raft);
     let printed = lists.align();
 
     if params.tree.is_some() && !model.bed.is_empty() {
         lists.stay_on(&Polygon::new(model.bed.to_vec()))?;
     }
 
-    let drawing = Drawing::new(model, params, densities)?;
+    let drawing = Drawing::new(params, &sizes, densities);
+
+    // OrcaSlicer counts on all layers of the raft being printed, and so leaves out others where one of them is empty.
+    let raft_count = lists.raft.len().min(printed.len());
+
+    let raft = for_each(raft_count, |index| {
+        let Printed { top, height, interface } = printed[index];
+
+        Ok(PrintedSupport { top, height, parts: drawing.draw_raft(&lists, index, top, interface)?, areas: Vec::new() })
+    })?;
+
+    let printed = &printed[raft_count..];
 
     let drawn = for_each(printed.len(), |index| {
         if is_cancelled() {
             return Err(ToolpathError::Cancelled);
         }
 
-        drawing.draw(&lists, &printed[index], index)
+        drawing.draw(&lists, &printed[index], raft_count + index)
     })?;
 
     let mut layers = Vec::with_capacity(drawn.len());
@@ -135,7 +150,7 @@ pub fn draw_supports(
         layers.push((parts, areas));
     }
 
-    for_each(layers.len(), |index| {
+    let others = for_each(layers.len(), |index| {
         if is_cancelled() {
             return Err(ToolpathError::Cancelled);
         }
@@ -158,7 +173,9 @@ pub fn draw_supports(
         }
 
         Ok(PrintedSupport { top, height, parts, areas: areas.clone() })
-    })
+    })?;
+
+    Ok(raft.into_iter().chain(others).collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,14 +204,17 @@ struct Printed {
 struct Lists {
     layers: [Vec<SupportLayer>; 4],
     are_bottom: Vec<bool>,
+
+    /// Below its contact.
+    raft: Vec<RaftLayer>,
 }
 
 impl Lists {
-    fn new(areas: SupportAreas, interfaces: Vec<Interface>) -> Self {
+    fn new(areas: SupportAreas, interfaces: Vec<Interface>, raft: Vec<RaftLayer>) -> Self {
         let are_bottom = interfaces.iter().map(|interface| interface.is_bottom).collect();
         let interfaces = interfaces.into_iter().map(|interface| interface.layer).collect();
 
-        Self { layers: [areas.bottom_contacts, areas.top_contacts, interfaces, areas.between], are_bottom }
+        Self { layers: [areas.bottom_contacts, areas.top_contacts, interfaces, areas.between], are_bottom, raft }
     }
 
     fn of(&self, kind: Kind) -> &[SupportLayer] {
@@ -205,6 +225,13 @@ impl Lists {
         &mut self.layers[kind as usize][index]
     }
 
+    fn at(&self, (kind, index): (Option<Kind>, usize)) -> &SupportLayer {
+        match kind {
+            Some(kind) => &self.of(kind)[index],
+            None => &self.raft[index].layer,
+        }
+    }
+
     /// The first layer of a kind that is as high or higher.
     fn first_from(&self, kind: Kind, top: f64) -> usize {
         self.of(kind).partition_point(|layer| layer.top < top - EPSILON)
@@ -212,30 +239,43 @@ impl Lists {
 
     /// Gives layers that are all but as high as each other the same top, and tells which there are to print.
     fn align(&mut self) -> Vec<Printed> {
-        let mut all: Vec<(Kind, usize)> =
-            Kind::ALL.into_iter().flat_map(|kind| (0..self.of(kind).len()).map(move |index| (kind, index))).collect();
+        /// Of the raft, or of one of the other lists.
+        type Place = (Option<Kind>, usize);
 
-        all.sort_by(|&a, &b| compare(&self.of(a.0)[a.1], &self.of(b.0)[b.1]));
+        let of_raft = (0..self.raft.len()).map(|index| (None, index));
+
+        let others =
+            Kind::ALL.into_iter().flat_map(|kind| (0..self.of(kind).len()).map(move |index| (Some(kind), index)));
+
+        let mut all: Vec<Place> = of_raft.chain(others).collect();
+        all.sort_by(|&a, &b| compare(self.at(a), self.at(b)));
 
         let mut printed: Vec<Printed> = Vec::new();
         let mut next_interface = 0;
         let mut rest = &all[..];
 
-        while let Some(&(kind, index)) = rest.first() {
-            let lowest = self.of(kind)[index].top;
-            let count = rest.iter().take_while(|&&(kind, index)| self.of(kind)[index].top <= lowest + EPSILON).count();
+        while let Some(&place) = rest.first() {
+            let lowest = self.at(place).top;
+            let count = rest.iter().take_while(|&&place| self.at(place).top <= lowest + EPSILON).count();
             let (group, others) = rest.split_at(count);
             rest = others;
 
-            let (kind, index) = group[count - 1];
-            let top = 0.5 * (lowest + self.of(kind)[index].top);
+            let top = 0.5 * (lowest + self.at(group[count - 1]).top);
             let mut height = f64::MAX;
             let mut is_empty = true;
             let mut dense = 0;
             let mut contact_bottom = None;
 
             for &(kind, index) in group {
-                let layer = self.layer_mut(kind, index);
+                let (layer, is_dense) = match kind {
+                    Some(kind) => (self.layer_mut(kind, index), kind != Kind::Base),
+                    None => {
+                        let RaftLayer { layer, is_dense, .. } = &mut self.raft[index];
+
+                        (layer, *is_dense)
+                    }
+                };
+
                 layer.top = top;
                 height = height.min(layer.height);
 
@@ -244,9 +284,9 @@ impl Lists {
                 }
 
                 is_empty = false;
-                dense += usize::from(kind != Kind::Base);
+                dense += usize::from(is_dense);
 
-                if kind == Kind::TopContact {
+                if kind == Some(Kind::TopContact) {
                     contact_bottom = Some(layer.bottom);
                 }
             }
@@ -277,7 +317,9 @@ impl Lists {
     }
 
     fn stay_on(&mut self, bed: &Polygon) -> Result<(), ToolpathError> {
-        for layer in self.layers.iter_mut().flatten() {
+        let raft = self.raft.iter_mut().map(|raft| &mut raft.layer);
+
+        for layer in self.layers.iter_mut().flatten().chain(raft) {
             layer.areas = intersect(&layer.areas, std::slice::from_ref(bed))?;
         }
 
@@ -387,11 +429,40 @@ struct Drawing<'a> {
     /// The direction of the lines, and the one across it, in radians.
     angle: f32,
     across: f32,
+
+    raft: RaftHeights,
+    raft_pattern: SupportPattern,
+    raft_angles: RaftAngles,
+}
+
+/// The directions of the lines of a raft, in radians.
+#[derive(Clone, Copy)]
+struct RaftAngles {
+    first: f32,
+    base: f32,
+
+    /// Dense layers turn from here to both sides in turns.
+    dense: f32,
+}
+
+impl RaftAngles {
+    fn new(raft: &RaftHeights, angle: f32, across: f32) -> Self {
+        let turned = |angle: f32| (f64::from(angle) + 0.5 * std::f64::consts::PI) as f32;
+
+        match (raft.base_layers, raft.dense_layers) {
+            // So that the first layer of the model is laid across the contact.
+            (2.., dense) if dense % 2 == 0 => Self { first: across, base: angle, dense: across + FRAC_PI_2 },
+            (2.., _) => Self { first: across, base: angle, dense: across },
+            (1, _) => Self { first: angle, base: 0.0, dense: turned(across) },
+            (0, _) => Self { first: FRAC_PI_2, base: 0.0, dense: FRAC_PI_2 },
+        }
+    }
 }
 
 impl<'a> Drawing<'a> {
-    fn new(model: &Model, params: &'a SupportParams, densities: Densities) -> Result<Self, ToolpathError> {
-        let sizes = Sizes::new(params, model)?;
+    fn new(params: &'a SupportParams, sizes: &Sizes, densities: Densities) -> Self {
+        let pattern_for =
+            |density: f64| if density > MOST_FOR_SPARSE { SupportPattern::Rectilinear } else { SupportPattern::Sparse };
 
         let (density, is_touching) = if params.top_interface_layers > 0 {
             (densities.top, sizes.touches_above)
@@ -399,41 +470,125 @@ impl<'a> Drawing<'a> {
             (densities.bottom, sizes.touches_below)
         };
 
-        let lines = if density > MOST_FOR_SPARSE { SupportPattern::Rectilinear } else { SupportPattern::Sparse };
-
         let contact_pattern = match params.interface_pattern {
             InterfacePattern::Grid => SupportPattern::Grid,
             InterfacePattern::Interlaced => SupportPattern::Rectilinear,
             InterfacePattern::Concentric => SupportPattern::Concentric,
             InterfacePattern::Auto if is_touching => SupportPattern::Concentric,
-            InterfacePattern::Auto | InterfacePattern::Rectilinear => lines,
+            InterfacePattern::Auto | InterfacePattern::Rectilinear => pattern_for(density),
         };
 
-        let base_pattern = if densities.base > MOST_FOR_SPARSE || params.has_wall_everywhere() {
-            SupportPattern::Rectilinear
-        } else {
-            SupportPattern::Sparse
-        };
+        let base_pattern =
+            if params.has_wall_everywhere() { SupportPattern::Rectilinear } else { pattern_for(densities.base) };
 
         let radians = |degrees: f64| PI * degrees as f32 / 180.0;
+        let (angle, across) = (radians(params.angle), radians(params.angle + 90.0));
 
-        Ok(Self {
+        Self {
             params,
             densities,
             contact_pattern,
             base_pattern,
-            angle: radians(params.angle),
-            across: radians(params.angle + 90.0),
-        })
+            angle,
+            across,
+            raft: sizes.raft,
+            raft_pattern: pattern_for(densities.raft),
+            raft_angles: RaftAngles::new(&sizes.raft, angle, across),
+        }
+    }
+
+    fn raft_angle(&self, interface: usize) -> f32 {
+        self.raft_angles.dense + if interface % 2 == 1 { -FRAC_PI_4 } else { FRAC_PI_4 }
+    }
+
+    /// The lines of a layer of a raft below its contact.
+    fn draw_raft(
+        &self,
+        lists: &Lists,
+        index: usize,
+        top: f64,
+        interface: usize,
+    ) -> Result<Vec<SupportPart>, ToolpathError> {
+        let RaftLayer { layer, is_dense, columns } = &lists.raft[index];
+        let flow = self.params.flow.with_height(layer.height as f32)?;
+        let spacing = self.params.flow.spacing();
+
+        if index == 0 {
+            let flow = self.params.first_layer_flow;
+
+            let look = Look {
+                pattern: self.raft_pattern,
+                density: self.params.first_layer_density * 0.01,
+                angle: self.raft_angles.first,
+                flow,
+                spacing: flow.spacing(),
+                is_dense: false,
+            };
+
+            return self.fill_regions(&self.regions_in(&layer.areas, flow, true)?, &look, true, true);
+        }
+
+        // Trees have been drawn on the bed with the raft, and go through the rest of it.
+        let trees = lists.of(Kind::Base).get(index).filter(|trees| (trees.top - top).abs() < EPSILON);
+        let trees = trees.map_or(&[][..], |trees| &trees.areas);
+
+        let without_trees = |areas: &[Polygon]| {
+            if trees.is_empty() { Ok(areas.to_vec()) } else { subtract(areas, trees) }
+        };
+
+        let base = if *is_dense { columns } else { &layer.areas };
+        let mut parts = Vec::new();
+
+        if !base.is_empty() {
+            let look = Look {
+                pattern: self.base_pattern,
+                density: self.densities.base,
+                angle: self.raft_angles.base,
+                flow,
+                spacing,
+                is_dense: false,
+            };
+
+            let has_wall = self.has_wall();
+            let regions = self.regions_in(&without_trees(base)?, flow, has_wall)?;
+
+            parts.append(&mut self.fill_regions(&regions, &look, has_wall, false)?);
+        }
+
+        if !trees.is_empty() {
+            let walls = self.params.tree.map_or(0, |tree| tree.walls);
+
+            parts.append(&mut draw_walls(self.regions_in(trees, flow, true)?, flow, walls, self.params.scale)?);
+        }
+
+        if *is_dense {
+            let look = Look {
+                pattern: self.raft_pattern,
+                density: self.densities.raft,
+                angle: self.raft_angle(interface),
+                flow,
+                spacing,
+                is_dense: true,
+            };
+
+            let regions = self.regions_in(&without_trees(&layer.areas)?, flow, false)?;
+
+            parts.append(&mut self.fill_regions(&regions, &look, false, false)?);
+        }
+
+        Ok(parts)
+    }
+
+    /// Whether there is a wall around the lines on any layer. Trees always have one.
+    fn has_wall(&self) -> bool {
+        self.params.has_wall || self.params.tree.is_some()
     }
 
     fn interface_angle(&self, interface: usize) -> f32 {
-        const EIGHTH_TURN: f32 = std::f32::consts::FRAC_PI_4;
-
         match self.params.interface_pattern {
-            InterfacePattern::Rectilinear if self.params.style == ShapeStyle::Snug => self.across - EIGHTH_TURN,
-            InterfacePattern::Interlaced if interface % 2 == 1 => self.across + EIGHTH_TURN,
-            InterfacePattern::Interlaced => self.across - EIGHTH_TURN,
+            InterfacePattern::Rectilinear if self.params.style == ShapeStyle::Snug => self.across - FRAC_PI_4,
+            InterfacePattern::Interlaced if interface % 2 == 1 => self.across + FRAC_PI_4,
+            InterfacePattern::Interlaced => self.across - FRAC_PI_4,
             InterfacePattern::Grid => self.angle,
             _ => self.across,
         }
@@ -458,14 +613,24 @@ impl<'a> Drawing<'a> {
             None => false,
         };
 
-        self.merge(&mut slots, interface_is_bottom)?;
+        let is_contact_of_raft = self.raft.count() > 0
+            && slots[Kind::TopContact as usize].source.is_some()
+            && (slots[Kind::TopContact as usize].layer.top - self.raft.top).abs() < EPSILON;
+
+        self.merge(&mut slots, interface_is_bottom, is_contact_of_raft)?;
 
         let has_top = self.params.top_interface_layers > 0;
         let has_bottom = self.params.bottom_interface_layers > 0;
         let [bottom, top, interface, base] = &mut slots;
         let direction = self.interface_angle(printed.interface);
 
-        self.fill_dense(top, has_top.then_some((self.densities.top, direction)), index)?;
+        if is_contact_of_raft {
+            let pattern = if has_top { self.contact_pattern } else { self.raft_pattern };
+
+            self.fill_contact(top, pattern, Some((self.densities.raft, self.raft_angle(printed.interface))), index)?;
+        } else {
+            self.fill_dense(top, has_top.then_some((self.densities.top, direction)), index)?;
+        }
 
         if self.params.tree.is_none() {
             self.fill_dense(bottom, has_bottom.then_some((self.densities.bottom, direction)), index)?;
@@ -485,13 +650,20 @@ impl<'a> Drawing<'a> {
         Ok((slots, areas))
     }
 
-    /// Makes one of what is printed in the same way, and keeps the rest apart.
-    fn merge(&self, slots: &mut [Slot; 4], interface_is_bottom: bool) -> Result<(), ToolpathError> {
+    /// Makes one of what is printed in the same way, and keeps the rest apart, as the contact of a raft.
+    fn merge(
+        &self,
+        slots: &mut [Slot; 4],
+        interface_is_bottom: bool,
+        is_contact_of_raft: bool,
+    ) -> Result<(), ToolpathError> {
         let has_top = self.params.top_interface_layers > 0;
         let has_bottom = self.params.bottom_interface_layers > 0;
         let [bottom, top, interface, base] = slots;
 
-        if has_top {
+        if is_contact_of_raft {
+            // It has lines of its own.
+        } else if has_top {
             if top.can_merge(interface) {
                 top.merge(interface)?;
             }
@@ -512,7 +684,7 @@ impl<'a> Drawing<'a> {
             } else if base.is_empty() && !bottom.is_empty() && !bottom.layer.is_bridge {
                 *base = std::mem::take(bottom);
             }
-        } else if bottom.can_merge(top) {
+        } else if bottom.can_merge(top) && !is_contact_of_raft {
             if has_top {
                 top.merge(bottom)?;
             } else {
@@ -531,6 +703,16 @@ impl<'a> Drawing<'a> {
 
     /// Fills a contact or an interface. Where no dense layers are wanted, it is filled as the others are.
     fn fill_dense(&self, slot: &mut Slot, wanted: Option<(f64, f32)>, index: usize) -> Result<(), ToolpathError> {
+        self.fill_contact(slot, self.contact_pattern, wanted, index)
+    }
+
+    fn fill_contact(
+        &self,
+        slot: &mut Slot,
+        pattern: SupportPattern,
+        wanted: Option<(f64, f32)>,
+        index: usize,
+    ) -> Result<(), ToolpathError> {
         if slot.is_empty() || slot.to_fill().is_empty() {
             return Ok(());
         }
@@ -539,14 +721,8 @@ impl<'a> Drawing<'a> {
         let flow = if slot.layer.is_bridge { Flow::bridge(height)? } else { self.params.flow.with_height(height)? };
         let (density, angle) = wanted.unwrap_or((self.densities.base, self.base_angle(index)));
 
-        let look = Look {
-            pattern: self.contact_pattern,
-            density,
-            angle,
-            flow,
-            spacing: self.params.flow.spacing(),
-            is_dense: wanted.is_some(),
-        };
+        let look =
+            Look { pattern, density, angle, flow, spacing: self.params.flow.spacing(), is_dense: wanted.is_some() };
 
         let regions = offset_polygons_to_regions(slot.to_fill(), SAFETY_OFFSET, Corner::default())?;
         let mut lines = Vec::new();
@@ -590,42 +766,58 @@ impl<'a> Drawing<'a> {
         };
 
         let hollow = self.params.tree.filter(|tree| !is_on_bed && !tree.is_filled);
-        let has_wall = is_on_bed || self.params.has_wall || self.params.tree.is_some();
-        let width = look.flow.scaled_width(self.params.scale) as f64;
+        let has_wall = is_on_bed || self.has_wall();
+        let regions = self.regions_in(slot.to_fill(), look.flow, has_wall)?;
+
+        // On the bed, the wall comes first.
+        slot.parts = match hollow {
+            Some(tree) => draw_walls(regions, look.flow, tree.walls, self.params.scale)?,
+            None => self.fill_regions(&regions, &look, has_wall, is_on_bed)?,
+        };
+
+        Ok(())
+    }
+
+    /// Where the middle of a line can be.
+    fn regions_in(&self, areas: &[Polygon], flow: Flow, has_wall: bool) -> Result<Vec<Region>, ToolpathError> {
+        let width = flow.scaled_width(self.params.scale) as f64;
         let inwards = if has_wall { (f64::from(CLOSE) + 0.5 * width) as f32 } else { CLOSE };
-        let grown = offset_polygons(slot.to_fill(), CLOSE, Corner::default())?;
-        let regions = offset_polygons_to_regions(&grown, -inwards, Corner::default())?;
+        let grown = offset_polygons(areas, CLOSE, Corner::default())?;
 
-        if let Some(tree) = hollow {
-            slot.parts = draw_walls(regions, look.flow, tree.walls, self.params.scale)?;
+        Ok(offset_polygons_to_regions(&grown, -inwards, Corner::default())?)
+    }
 
-            return Ok(());
-        }
-
+    fn fill_regions(
+        &self,
+        regions: &[Region],
+        look: &Look,
+        has_wall: bool,
+        keeps_order: bool,
+    ) -> Result<Vec<SupportPart>, ToolpathError> {
+        let mut parts = Vec::new();
         let mut free = Vec::new();
 
         for region in regions {
             let mut lines = Vec::new();
 
             if has_wall {
-                self.fill_with_wall(&region, &look, &mut lines)?;
+                self.fill_with_wall(region, look, &mut lines)?;
             } else {
-                self.fill(&region, &look, &mut lines)?;
+                self.fill(region, look, &mut lines)?;
             }
 
-            // On the bed, the wall comes first.
-            if is_on_bed && !lines.is_empty() {
-                slot.parts.push(SupportPart { lines, is_reversible: false, keeps_order: true });
+            if keeps_order && !lines.is_empty() {
+                parts.push(SupportPart { lines, is_reversible: false, keeps_order: true });
             } else {
                 free.append(&mut lines);
             }
         }
 
         if !free.is_empty() {
-            slot.parts.push(SupportPart { lines: free, is_reversible: true, keeps_order: false });
+            parts.push(SupportPart { lines: free, is_reversible: true, keeps_order: false });
         }
 
-        Ok(())
+        Ok(parts)
     }
 
     fn fill_with_wall(&self, region: &Region, look: &Look, lines: &mut Vec<SupportLine>) -> Result<(), ToolpathError> {

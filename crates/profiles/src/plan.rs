@@ -17,7 +17,7 @@ use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, LayerHeights, RegionParams, SliceParams, SlicingMode, SurfaceParams,
     TopExpansion,
 };
-use crabslicer_supports::{BrimRoom, InterfacePattern, ShapeStyle, SupportParams, Threshold, TreeParams};
+use crabslicer_supports::{BrimRoom, InterfacePattern, RaftParams, ShapeStyle, SupportParams, Threshold, TreeParams};
 use crabslicer_toolpaths::{
     BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
     VariableWidth, WallDirection, WallParams, WallSequence,
@@ -112,14 +112,17 @@ impl Plan {
         })
     }
 
-    /// The layers of a model of this height, in millimetres.
+    /// The layers of a model of this height, in millimetres. They begin above the raft.
     pub fn layer_heights(&self, model: f64) -> LayerHeights {
         let least = match self.settings.number("min_layer_height", 0) {
             0.0 => 0.07,
             least => least.max(0.01),
         };
 
-        LayerHeights::new(self.infill.first_layer_height, self.infill.layer_height, least, model)
+        match self.supports.filter(|supports| supports.raft.is_some()) {
+            Some(supports) => LayerHeights::on_raft(self.infill.layer_height, least, model, supports.model_bottom()),
+            None => LayerHeights::new(self.infill.first_layer_height, self.infill.layer_height, least, model),
+        }
     }
 
     /// The bed as an object sees it that is printed in these places. All copies get the supports of the first one.
@@ -159,7 +162,8 @@ impl Plan {
 
         let area = |solid: &Solid| {
             let on_bed = solid.supports.iter().take(1).filter(|support| support.top < highest);
-            let first = solid.layers.iter().take(1).flatten().chain(on_bed.flat_map(|support| &support.areas));
+            let layers = solid.layers.iter().zip(solid.heights.tops()).take(1).filter(|(_, top)| **top < highest);
+            let first = layers.flat_map(|(layer, _)| layer).chain(on_bed.flat_map(|support| &support.areas));
 
             first.map(Region::area).sum::<f64>() * solid.copies.len() as f64
         };
@@ -442,6 +446,7 @@ impl Settings {
             bridge_density: self.number("bridge_density", 0),
             internal_bridge_density: self.number("internal_bridge_density", 0),
             is_vase: false,
+            raft_layers: self.raft_layers(),
         })
     }
 
@@ -459,11 +464,16 @@ impl Settings {
             top_width: first.unwrap_or(infill.widths.top) as f32,
         };
 
+        // On a raft, no layer of the model is the first one.
+        let has_raft = infill.raft_layers > 0;
+        let first_layer_width = infill.widths.first_layer.filter(|_| !has_raft);
+        let first_layer_flows = if has_raft { &walls.flows } else { &walls.first_layer_flows };
+
         SurfaceParams {
             scale: infill.scale,
             outer_wall_width: infill.widths.outer_wall as f32,
             inner_wall_width: infill.widths.inner_wall as f32,
-            first_layer_width: infill.widths.first_layer.map(|width| width as f32),
+            first_layer_width: first_layer_width.map(|width| width as f32),
             walls: infill.walls,
             is_fully_supported: self.has_supports()
                 && self.number("support_top_z_distance", 0) == 0.0
@@ -488,7 +498,7 @@ impl Settings {
                 },
                 has_one_wall: self.is("only_one_wall_top"),
                 lines: lines(&walls.flows, None),
-                first_layer_lines: lines(&walls.first_layer_flows, infill.widths.first_layer),
+                first_layer_lines: lines(first_layer_flows, first_layer_width),
             }),
         }
     }
@@ -557,11 +567,20 @@ impl Settings {
                 spread: self.number("wall_distribution_count", 0) as i32,
             }),
             vase_bottom_layers: None,
+            raft_layers: infill.raft_layers,
         })
     }
 
     pub(crate) fn has_supports(&self) -> bool {
         self.is("enable_support") || self.count_of("enforce_support_layers") > 0
+    }
+
+    pub(crate) fn raft_layers(&self) -> usize {
+        self.count_of("raft_layers") as usize
+    }
+
+    pub(crate) fn has_supports_or_raft(&self) -> bool {
+        self.has_supports() || self.raft_layers() > 0
     }
 
     pub(crate) fn has_trees(&self) -> bool {
@@ -598,7 +617,9 @@ impl Settings {
     }
 
     fn supports(&self, infill: &InfillParams, walls: &WallParams) -> Result<Option<SupportParams>, ToolpathError> {
-        if !self.has_supports() {
+        let raft_layers = self.count_of("raft_layers");
+
+        if !self.has_supports_or_raft() {
             return Ok(None);
         }
 
@@ -614,6 +635,13 @@ impl Settings {
 
         Ok(Some(SupportParams {
             tree: self.has_trees().then(|| self.trees()),
+            raft: (raft_layers > 0).then(|| RaftParams {
+                layers: raft_layers,
+                first_layer_height: infill.first_layer_height,
+                gap: number("raft_contact_distance"),
+                expansion: number("raft_expansion"),
+                is_alone: !self.has_supports(),
+            }),
             scale: infill.scale,
             style: match self.choice("support_style") {
                 "snug" => ShapeStyle::Snug,
@@ -692,6 +720,7 @@ impl Settings {
     fn brim_room(&self) -> Option<BrimRoom> {
         let kind = self.choice("brim_type");
         let has_brim = kind == "auto_brim" || kind != "no_brim" && self.number("brim_width", 0) > 0.0;
+        let has_brim = has_brim && self.raft_layers() == 0;
 
         has_brim.then(|| BrimRoom {
             is_outside: matches!(kind, "outer_only" | "outer_and_inner" | "leading_edge_only"),
@@ -786,7 +815,7 @@ impl Settings {
             position: Point::new(middle(0), middle(1)),
             resolution: number("resolution"),
             bed: self.corners("printable_area"),
-            has_tree_supports: self.has_supports() && self.has_trees(),
+            has_tree_supports: self.has_supports_or_raft() && self.has_trees(),
             is_precise: self.is("high_precision_gcode"),
             is_filament_absolute: !self.is("use_relative_e_distances"),
             survives_power_loss: survives,
@@ -798,6 +827,8 @@ impl Settings {
         let width = number("brim_width");
 
         let kind = match self.choice("brim_type") {
+            // That of a raft is its own.
+            _ if self.raft_layers() > 0 => BrimKind::None,
             "auto_brim" => BrimKind::Auto(self.auto_brim()),
             _ if width <= 0.0 => BrimKind::None,
 

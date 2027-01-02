@@ -191,7 +191,7 @@ pub fn make_gcode(
     let skirt_flow = Flow::new(skirt_width, print.first_layer_height as f32)?;
     let SkirtLines { loops: skirt, .. } = make_skirt(&solids, brims.corners(), &skirt_flow, params, print.scale)?;
 
-    let mut printer = Printer::new(print.scale, params, custom);
+    let mut printer = Printer::new(print, params, custom);
     let start = printer.start();
     let mut texts = Vec::with_capacity(layers.len());
 
@@ -205,7 +205,10 @@ pub fn make_gcode(
             printer.print_layer((number, layer), &objects, (&skirt, skirt_width, skirt_heights[number]), brims)?;
         }
 
-        let is_finished = layer.has_model() || number + 1 == layers.len();
+        // Supports are cooled together with the model above them, and those of a raft by themselves.
+        let is_cooled = layer.has_model() || layer.is_of_raft(print.raft_layers);
+        let is_finished = (layer.is_printed && is_cooled) || number + 1 == layers.len();
+
         texts.push(if is_finished { printer.finish_layer() } else { String::new() });
     }
 
@@ -511,6 +514,12 @@ struct Printer<'a> {
     layer: usize,
     is_first: bool,
 
+    /// Those of a model come after this many of its raft.
+    raft_layers: usize,
+
+    /// What is printed is the first layer of a model on a raft.
+    is_on_raft: bool,
+
     /// Whether what differs after the first layer has been told.
     is_past_first: bool,
 
@@ -548,8 +557,9 @@ struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    fn new(scale: Scale, params: &'a GcodeParams, custom: &'a CustomGcode) -> Self {
+    fn new(print: &InfillParams, params: &'a GcodeParams, custom: &'a CustomGcode) -> Self {
         let filament = &params.filament;
+        let scale = print.scale;
 
         Self {
             params,
@@ -562,6 +572,8 @@ impl<'a> Printer<'a> {
             number: 0,
             layer: 0,
             is_first: true,
+            raft_layers: print.raft_layers,
+            is_on_raft: false,
             is_past_first: false,
             waiting: (String::new(), 0),
             support_areas: Arc::new([]),
@@ -673,10 +685,12 @@ impl<'a> Printer<'a> {
         brims: Option<(&Brims, &Flow)>,
     ) -> Result<(), GcodeError> {
         let first = layer.first().unwrap_or_default();
-        let count = |index: usize| layer.of_solids[index].count(objects[index].solid.supports);
+        let raft_layers = self.raft_layers;
+        let count = |index: usize| layer.of_solids[index].count(objects[index].solid.supports, raft_layers);
 
         self.number = number;
         (self.layer, self.is_first) = count(first);
+        self.is_on_raft = false;
         self.waiting.1 = self.layer;
         self.writer.is_first_layer = self.is_first;
         self.go_to_layer(layer.top);
@@ -737,10 +751,12 @@ impl<'a> Printer<'a> {
                 && let (Some(fills), Some(support)) = (support, layer.of_solids[index].support)
             {
                 (self.layer, self.is_first) = count_support(support, object.solid.supports);
+                self.is_on_raft = false;
                 self.print_supports(fills);
             }
 
             (self.layer, self.is_first) = count(index);
+            self.is_on_raft = self.raft_layers > 0 && layer.of_solids[index].layer == Some(0);
 
             let order = if visit.islands.is_empty() { self.order_islands(islands, regions) } else { visit.islands };
             let below = if order.is_empty() { None } else { self.outlines_below(index, object) };
@@ -830,7 +846,9 @@ impl<'a> Printer<'a> {
 
     /// Taken out of `below`, where it is put back for the next copy.
     fn outlines_below(&mut self, index: usize, object: &Ready) -> Option<(usize, OutlineTree)> {
-        if self.layer == 0 || !self.params.cooling.knows_overhangs || self.params.cooling.overhang_overlap.is_none() {
+        let layer = self.layer_of_model();
+
+        if layer == 0 || !self.params.cooling.knows_overhangs || self.params.cooling.overhang_overlap.is_none() {
             return None;
         }
 
@@ -838,9 +856,14 @@ impl<'a> Printer<'a> {
             self.below.resize_with(index + 1, || None);
         }
 
-        let known = self.below[index].take().filter(|(layer, _)| *layer == self.layer);
+        let known = self.below[index].take().filter(|(known, _)| *known == layer);
 
-        known.or_else(|| Some((self.layer, OutlineTree::new(&object.solid.layers[self.layer - 1], self.scale))))
+        known.or_else(|| Some((layer, OutlineTree::new(&object.solid.layers[layer - 1], self.scale))))
+    }
+
+    /// Counted from the lowest of the model, if that is what is printed.
+    fn layer_of_model(&self) -> usize {
+        self.layer.saturating_sub(self.raft_layers)
     }
 
     /// The closest first, and what is inside none of them last.
@@ -863,7 +886,7 @@ impl<'a> Printer<'a> {
         for ring in walls.iter().copied().flatten() {
             if ring.is_closed {
                 let mut ring = ring.clone();
-                object.seams.open(self.layer, &mut ring);
+                object.seams.open(self.layer_of_model(), &mut ring);
                 self.print_loop(&ring, below);
             } else {
                 self.print_open_wall(&ring.lines, None, below);
@@ -1335,13 +1358,15 @@ impl<'a> Printer<'a> {
             speed = max_volume / volume;
         }
 
-        if self.is_first {
+        // Those on a raft count from its top.
+        let layer = self.layer_of_model();
+
+        if self.is_first || self.is_on_raft {
             if role != Role::Bottom {
                 speed = first;
             }
-        } else if speeds.slow_layers > 1 && self.layer > 0 && self.layer < speeds.slow_layers as usize && first < speed
-        {
-            let share = self.layer as f64 / f64::from(speeds.slow_layers);
+        } else if speeds.slow_layers > 1 && layer > 0 && layer < speeds.slow_layers as usize && first < speed {
+            let share = layer as f64 / f64::from(speeds.slow_layers);
             speed = speed.min((1.0 - share) * first + share * speed);
         }
 

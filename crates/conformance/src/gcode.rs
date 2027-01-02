@@ -11,8 +11,8 @@ use crabslicer_gcode::{
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, find_surfaces};
 use crabslicer_supports::{
-    BrimRoom, InterfacePattern, Model, PrintedSupport, ShapeStyle, SupportParams, Threshold, TreeParams, draw_supports,
-    find_support_areas,
+    BrimRoom, InterfacePattern, Model, PrintedSupport, RaftParams, ShapeStyle, SupportParams, Threshold, TreeParams,
+    draw_supports, find_support_areas,
 };
 use crabslicer_toolpaths::{
     Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
@@ -21,7 +21,7 @@ use crabslicer_toolpaths::{
 
 use crate::cases::Part;
 use crate::infill::{Print, infill_numbers};
-use crate::supports::{support_lines, supports_for};
+use crate::supports::{on_raft, support_lines, supports_for};
 use crate::{Failure, Layers};
 
 /// A part with its lines.
@@ -730,6 +730,45 @@ pub fn printed_with_supports(
         with_trees(based_on("gcode, on the bed"), TreeParams { longest_bridge: 0.0, ..tree });
     print.surfaces.is_fully_supported = true;
     add("gcode, trees, touching", (print, params, SupportParams { top_gap: 0.0, is_on_bed_only: true, ..supports }));
+
+    // A raft is its own brim.
+    let with_raft = |(print, mut params, supports): (Print, GcodeParams, SupportParams), raft: RaftParams| {
+        let (print, supports) = on_raft(print, SupportParams { brim: None, ..supports }, raft);
+        params.brim.kind = BrimKind::None;
+
+        (print, params, supports)
+    };
+
+    let raft = RaftParams { layers: 3, first_layer_height: 0.2, gap: 0.1, expansion: 1.5, is_alone: false };
+    let alone = RaftParams { is_alone: true, ..raft };
+
+    add("gcode, raft", with_raft(based_on("gcode"), alone));
+
+    let (print, mut params, supports) = with_raft(based_on("gcode, modern, turned"), RaftParams { layers: 2, ..raft });
+    params.speeds = Speeds { slow_layers: 5, support: 150.0, support_interface: 70.0, ..params.speeds };
+    params.cooling = Cooling { support_interface_fan: Some(90), fan_min: 20.0, ..params.cooling };
+    add("gcode, raft, supports, fast", (print, params, supports));
+
+    let (print, mut params, supports) = with_raft(based_on("gcode, modern"), RaftParams { layers: 5, ..alone });
+    params.skirt = Skirt { loops: 2, height: 4, most_layer_height: 0.2, ..params.skirt };
+    add("gcode, high raft, skirt", (print, params, supports));
+
+    let (print, mut params, supports) = with_raft(based_on("gcode, sloped lift"), RaftParams { layers: 1, ..alone });
+    params.speeds.slow_layers = 3;
+    params.skirt.loops = 0;
+    add("gcode, raft of one layer", (print, params, supports));
+
+    let (print, mut params, supports) = with_raft(based_on("gcode, on the bed"), RaftParams { gap: 0.3, ..raft });
+    params.speeds.slow_layers = 2;
+    params.cooling.support_interface_fan = Some(100);
+
+    let of_model = SupportParams { has_own_heights: false, ..supports };
+    add("gcode, raft, supports, other heights", (print, params, of_model));
+
+    let (print, params, supports) =
+        with_raft(with_trees(based_on("gcode, brim"), tree), RaftParams { layers: 2, ..raft });
+
+    add("gcode, raft, trees", (print, params, supports));
 
     cases
 }

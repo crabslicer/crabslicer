@@ -58,7 +58,6 @@ const RULES: &[Rule] = &[
     rule("detect_thin_wall", &["0"], "0", THIN),
     rule("gap_infill_speed", &["0"], "0", "Gaps narrower than a line stay open, in solid areas and between classic walls"),
     rule("gap_fill_target", &["nowhere"], "nowhere", ""),
-    rule("raft_layers", &["0"], "0", "No raft is made"),
     rule("brim_type", BRIMS, "no_brim", "Brim ears are not made where they were painted"),
     rule("draft_shield", &["disabled"], "disabled", "No draft shield is made"),
     rule("skirt_type", &["combined"], "combined", ""),
@@ -141,7 +140,7 @@ const RULES: &[Rule] = &[
     rule("extruder_offset", &["0x0"], "0x0", ""),
 ];
 
-/// Only for prints with supports.
+/// Only for prints with supports or a raft.
 #[rustfmt::skip]
 const SUPPORT_RULES: &[Rule] = &[
     rule("support_base_pattern", &["default", "rectilinear", "rectilinear-grid", "hollow", "lightning"], "rectilinear", STRAIGHT),
@@ -162,7 +161,7 @@ impl Settings {
         let mut meanings = Vec::new();
         let has_arachne_walls = self.choice("wall_generator") == "arachne";
 
-        let (of_supports, of_kind) = match (self.has_supports(), self.has_trees()) {
+        let (of_supports, of_kind) = match (self.has_supports_or_raft(), self.has_trees()) {
             (false, _) => (&[][..], &[][..]),
             (true, false) => (SUPPORT_RULES, STRAIGHT_RULES),
             (true, true) => (SUPPORT_RULES, TREE_RULES),
@@ -220,7 +219,7 @@ mod tests {
         let mut settings = Settings::default();
 
         for (key, text) in [
-            ("raft_layers", "2"),
+            ("spiral_mode", "1"),
             ("xy_hole_compensation", "0.1"),
             ("xy_contour_compensation", "0.1"),
             ("z_hop_types", "Auto Lift,Spiral Lift"),

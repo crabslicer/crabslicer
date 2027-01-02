@@ -172,6 +172,10 @@ pub struct WallParams {
 
     /// Vase mode: above this many layers only the largest island is kept.
     pub vase_bottom_layers: Option<usize>,
+
+    /// Layers of a raft below the model, which count where every other layer is different. With any, no layer of the
+    /// model lies on the bed.
+    pub raft_layers: usize,
 }
 
 impl WallParams {
@@ -204,6 +208,7 @@ impl WallParams {
             starts_outside_on_first_layer: false,
             variable_width: Some(VariableWidth::default()),
             vase_bottom_layers: None,
+            raft_layers: 0,
         })
     }
 
@@ -418,7 +423,11 @@ impl Steep {
 }
 
 pub(crate) struct Layer<'a> {
+    /// Of those of the model.
     pub index: usize,
+
+    /// Of all that are printed, with the raft.
+    pub number: usize,
     pub near: Neighbours<'a>,
     pub params: &'a WallParams,
     pub is_cancelled: &'a (dyn Fn() -> bool + Sync),
@@ -437,7 +446,8 @@ impl<'a> Layer<'a> {
         params: &'a WallParams,
         is_cancelled: &'a (dyn Fn() -> bool + Sync),
     ) -> Result<Self, ToolpathError> {
-        let flows = if index == 0 { params.first_layer_flows } else { params.flows };
+        let number = index + params.raft_layers;
+        let flows = if number == 0 { params.first_layer_flows } else { params.flows };
         let scale = params.scale;
 
         let sizes = Sizes {
@@ -459,7 +469,7 @@ impl<'a> Layer<'a> {
             _ => Vec::new(),
         };
 
-        Ok(Self { index, near, params, is_cancelled, flows, narrow, sizes, support })
+        Ok(Self { index, number, near, params, is_cancelled, flows, narrow, sizes, support })
     }
 
     fn make(&self, regions: &[Region]) -> Result<LayerWalls, ToolpathError> {
@@ -493,7 +503,10 @@ impl<'a> Layer<'a> {
         let has_infill = infill_density >= 1.0;
         let mut count = walls as usize;
 
-        if self.params.has_alternate_extra_wall && self.index % 2 == 1 && !self.params.is_vase(self.index) && has_infill
+        if self.params.has_alternate_extra_wall
+            && self.number % 2 == 1
+            && !self.params.is_vase(self.index)
+            && has_infill
         {
             count += 1;
         }
@@ -828,7 +841,7 @@ impl<'a> Layer<'a> {
         };
 
         let polygon = &ring.polygon;
-        let reversal = self.params.overhang_reversal.filter(|_| self.index % 2 == 1);
+        let reversal = self.params.overhang_reversal.filter(|_| self.index > 0 && self.number % 2 == 1);
 
         if !self.params.finds_overhangs || self.index == 0 {
             if reversal.is_some() {
@@ -917,14 +930,14 @@ impl<'a> Layer<'a> {
     }
 
     pub(crate) fn is_first_from_outside(&self) -> bool {
-        self.index == 0 && self.params.starts_outside_on_first_layer
+        self.number == 0 && self.params.starts_outside_on_first_layer
     }
 
     /// Loops come from the inside out. Those that are only the two sides of a thin wall stay so.
     fn put_in_sequence(&self, island: &mut Vec<WallLoop>, is_thin: bool) {
         if self.params.sequence == WallSequence::OuterInner || self.is_first_from_outside() {
             island.reverse();
-        } else if self.params.sequence == WallSequence::InnerOuterInner && self.index > 0 && !is_thin {
+        } else if self.params.sequence == WallSequence::InnerOuterInner && self.number > 0 && !is_thin {
             island.reverse();
 
             if island.len() > 2 {
@@ -959,7 +972,7 @@ impl<'a> Layer<'a> {
             let whole = (inset + solid_spacing / 2) as f64 * scale.mm_per_unit();
             let of_whole = |percent| scale.scaled(Length::Percent(percent).of(whole)) as i64;
 
-            if self.index == 0 || self.near.above.is_none() {
+            if self.number == 0 || self.near.above.is_none() {
                 overlap = of_whole(self.params.top_bottom_infill_overlap);
             } else {
                 overlap = of_whole(self.params.infill_overlap);

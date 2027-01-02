@@ -507,7 +507,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
                 layer->lslices_bboxes.emplace_back(get_extents(island));
         }
 
-        if (object->has_support() && object->m_layers.size() > 1)
+        if ((object->has_support() && object->m_layers.size() > 1) || object->has_raft())
             make_supports(*object, nullptr);
 
         for (Layer *layer : object->m_layers) {

@@ -164,16 +164,20 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     print_object.m_shared_regions->all_regions.emplace_back(new PrintRegion(region, 0, 0));
     const PrintRegion &print_region = *print_object.m_shared_regions->all_regions.front();
 
+    // How high the model is makes no difference to what is below it.
+    SlicingParameters slicing = SlicingParameters::create_from_config(settings.print, object, 1., { 0 }, Vec3d::Ones());
+    print_object.m_slicing_params = slicing;
     double top = 0.;
 
     for (size_t i = 0; i < layers.size(); ++ i) {
         double bottom = top;
 
         top = !heights.empty() ? heights.at(2 * i + 1) :
-              bottom + (i == 0 ? settings.print.initial_layer_print_height.value : object.layer_height.value);
+              bottom + (i == 0 && !slicing.has_raft() ? first_layer_height : object.layer_height.value);
 
         // As new_layers() does.
-        Layer *layer  = new Layer(i, &print_object, top - bottom, top, 0.5 * (bottom + top));
+        Layer *layer  = new Layer(slicing.raft_layers() + i, &print_object, top - bottom,
+                                  top + slicing.object_print_z_min, 0.5 * (bottom + top));
         Layer *below  = i == 0 ? nullptr : print_object.m_layers.back();
         layer->lslices     = layers[i];
         layer->lower_layer = below;

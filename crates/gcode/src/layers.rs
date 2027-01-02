@@ -20,11 +20,11 @@ pub struct Own {
 }
 
 impl Own {
-    /// How OrcaSlicer counts the layer, and whether it lies on the bed. One that is only of supports counts among
-    /// those, so that their first one may be high up.
-    pub fn count(self, supports: &[PrintedSupport]) -> (usize, bool) {
+    /// How OrcaSlicer counts the layer, and whether it lies on the bed. Those of the model come after those of its
+    /// raft. One that is only of supports counts among those, so that their first one may be high up.
+    pub fn count(self, supports: &[PrintedSupport], raft_layers: usize) -> (usize, bool) {
         match (self.layer, self.support) {
-            (Some(layer), _) => (layer, layer == 0),
+            (Some(layer), _) => (layer + raft_layers, layer + raft_layers == 0),
             (None, Some(support)) => count_support(support, supports),
             (None, None) => (0, false),
         }
@@ -61,6 +61,11 @@ impl PrintedLayer {
     /// Whether any model is in it, and not only supports.
     pub fn has_model(&self) -> bool {
         self.of_solids.iter().any(|own| own.layer.is_some())
+    }
+
+    /// Whether it is a layer of a raft, as the first object with supports in it has it.
+    pub fn is_of_raft(&self, raft_layers: usize) -> bool {
+        self.of_solids.iter().find_map(|own| own.support).is_some_and(|support| support < raft_layers)
     }
 
     /// The model that says how the layer as a whole is printed: the first one in it, or else the first with supports.
@@ -270,10 +275,10 @@ mod tests {
     fn only_what_is_on_the_bed_is_a_first_layer() {
         let supports = [support(0.5, 0.2), support(0.7, 0.2)];
 
-        assert_eq!(own(Some(0), None).count(&[]), (0, true));
-        assert_eq!(own(Some(3), Some(0)).count(&supports), (3, false));
-        assert_eq!(own(None, Some(0)).count(&supports), (0, false));
-        assert_eq!(own(None, Some(0)).count(&[support(0.3, 0.3)]), (0, true));
+        assert_eq!(own(Some(0), None).count(&[], 0), (0, true));
+        assert_eq!(own(Some(3), Some(0)).count(&supports, 0), (3, false));
+        assert_eq!(own(None, Some(0)).count(&supports, 0), (0, false));
+        assert_eq!(own(None, Some(0)).count(&[support(0.3, 0.3)], 0), (0, true));
     }
 
     #[test]

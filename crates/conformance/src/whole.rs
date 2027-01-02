@@ -39,8 +39,8 @@ pub struct Task {
     has_several: bool,
 }
 
-/// Prints on every printer, each with another process and filament that go with it. Every third one has several objects, and every
-/// third one supports.
+/// Prints on every printer, each with another process and filament that go with it. Every third one has several objects, every third
+/// one supports, and every fifth one a raft.
 pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
     let brands = read_brands(folder)?;
     let mut tasks = Vec::new();
@@ -75,6 +75,12 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
                 if number / 3 % 10 == 9 {
                     settings.set("support_type", "normal(manual)")?;
                 }
+            }
+
+            if number % 5 == 3 {
+                settings.set("raft_layers", ["3", "1", "2", "6"][number / 5 % 4])?;
+                settings.set("raft_contact_distance", ["0.1", "0.25", "0"][number / 5 % 3])?;
+                settings.set("slow_down_layers", ["0", "4"][number / 5 % 2])?;
             }
 
             tasks.push(Task {
@@ -138,7 +144,7 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     // Those that are not as high are as if the model ended on top of their last layer.
     let heights_of = |part: &Part| match part.layers.len() {
         count if count == layers.len() => heights.clone(),
-        count => plan.layer_heights(heights.top(count - 1)),
+        count => plan.layer_heights(heights.top_in_model(count - 1)),
     };
 
     let model_height = |part: &Part| (part.layers.len() == layers.len()).then(|| (high - low).into());
@@ -227,9 +233,20 @@ pub fn texts_of(settings: &Settings) -> impl Iterator<Item = (&str, String)> {
     settings.map(|(own, value)| (own.key, escaped(&value.to_text(own))))
 }
 
+/// A setting as the original is to read it. With as many digits as it would write, the corners of a round bed move.
+fn exact_text(settings: &Settings, key: &str, text: String) -> String {
+    if key != "printable_area" {
+        return text;
+    }
+
+    settings.points(key).iter().map(|[x, y]| format!("{x}x{y}")).collect::<Vec<_>>().join(",")
+}
+
 /// What reference/slice_mesh.cpp reads after the numbers.
 fn settings_and_texts(settings: &Settings, custom: &CustomGcode, layers: usize, asks_for_places: bool) -> String {
-    let mut lines: String = texts_of(settings).map(|(key, text)| format!("setting\t{key}\t{text}\n")).collect();
+    let mut lines: String = texts_of(settings)
+        .map(|(key, text)| format!("setting\t{key}\t{}\n", exact_text(settings, key, text)))
+        .collect();
 
     // The original fills these in once more, unless they are in quotation marks.
     let quoted = |key: &str, text: &str| match settings.text(key) {

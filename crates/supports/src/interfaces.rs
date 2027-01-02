@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.5.5: SupportCommon.cpp (generate_interface_layers and, without a raft, generate_raft_base).
+// Ported from OrcaSlicer 2.5.5: SupportCommon.cpp (generate_interface_layers and generate_raft_base).
 
-//! Dense layers next to those that touch the model, and the first layer on the bed.
+//! Dense layers next to those that touch the model, the first layer on the bed and the raft.
 
 use crabslicer_clipper::{ClipError, Corner, offset, offset_polygon, offset_polygons, offset_polygons_twice};
 use crabslicer_geometry::{Polygon, Region};
 use crabslicer_toolpaths::ToolpathError;
 
-use crate::params::Densities;
+use crate::params::{Densities, Sizes};
 use crate::smooth::smooth_outward;
 use crate::{
     BrimRoom, CLOSE, EPSILON, Model, ShapeStyle, SupportAreas, SupportLayer, SupportParams, for_each, grow, intersect,
@@ -127,14 +127,101 @@ fn made_regular(areas: Vec<Polygon>, params: &SupportParams, density: f64) -> Re
     Ok(smooth_outward(closed, distance as i64, params.scale))
 }
 
+/// A layer of a raft below its contact.
+#[derive(Clone, Debug)]
+pub(crate) struct RaftLayer {
+    pub layer: SupportLayer,
+
+    /// It is one of the dense layers, below which are those of the base.
+    pub is_dense: bool,
+
+    /// What supports stand on in a dense layer. It is filled as they are.
+    pub columns: Vec<Polygon>,
+}
+
+/// The layers of a raft below its contact, from the bed up. They hold the contact and the supports that stand on them.
+pub(crate) fn make_raft(
+    params: &SupportParams,
+    sizes: &Sizes,
+    areas: &SupportAreas,
+    interfaces: &[Interface],
+) -> Result<Vec<RaftLayer>, ToolpathError> {
+    /// How much wider it is than what it holds, in millimetres.
+    const MARGIN: f64 = 0.5;
+
+    let raft = &sizes.raft;
+
+    if !raft.is_thick() {
+        return Ok(Vec::new());
+    }
+
+    let margin = params.scaled(MARGIN);
+    let is_on_raft = |layer: &&SupportLayer| layer.printed_bottom() <= raft.dense_top + EPSILON;
+
+    let contact = areas.top_contacts.first().filter(|contact| contact.top <= raft.top + EPSILON);
+    let interface = interfaces.first().map(|interface| &interface.layer).filter(is_on_raft);
+    let mut dense = Vec::new();
+
+    for layer in [contact, interface].into_iter().flatten().filter(|layer| !layer.areas.is_empty()) {
+        dense.extend(grow(&layer.areas, margin)?);
+    }
+
+    let (mut base, mut columns, mut first) = (Vec::new(), Vec::new(), Vec::new());
+
+    match areas.between.first().filter(is_on_raft) {
+        Some(layer) if layer.printed_bottom() > raft.dense_top - EPSILON => {
+            base.clone_from(&layer.areas);
+            columns = if dense.is_empty() { base.clone() } else { subtract(&base, &dense)? };
+        }
+
+        // Trees go through the raft.
+        Some(layer) => first.clone_from(&layer.areas),
+        None => {}
+    }
+
+    if !dense.is_empty() {
+        base = unite(&[&base[..], &dense].concat())?;
+    }
+
+    first = unite(&[&first[..], &base].concat())?;
+    let expansion = (params.scaled(params.first_layer_expansion) - margin).max(0.0);
+
+    if expansion > 0.0 {
+        first = offset_polygons(&first, expansion, Corner::default())?;
+    }
+
+    let mut layers: Vec<RaftLayer> = Vec::new();
+
+    for index in 0..raft.count() - 1 {
+        let bottom = layers.last().map_or(0.0, |below| below.layer.top);
+        let height = if index == 0 { sizes.first_layer } else { raft.height };
+        let is_dense = index >= raft.base_layers;
+
+        let areas = match index {
+            0 => first.clone(),
+            _ if is_dense => dense.clone(),
+            _ => base.clone(),
+        };
+
+        layers.push(RaftLayer {
+            layer: SupportLayer { top: bottom + height, bottom, height, areas, ..SupportLayer::default() },
+            is_dense,
+            columns: if is_dense { columns.clone() } else { Vec::new() },
+        });
+    }
+
+    Ok(layers)
+}
+
 /// Makes the support wider on the bed, and keeps its first layer away from the model and its brim.
 pub(crate) fn fit_first_layer(
     model: &Model,
     params: &SupportParams,
+    sizes: &Sizes,
     areas: &mut SupportAreas,
     interfaces: &mut [Interface],
 ) -> Result<(), ToolpathError> {
-    let first = model.top(0);
+    let first = sizes.first_layer;
     let is_on_bed = |layer: &&mut SupportLayer| layer.printed_bottom() <= EPSILON;
 
     let mut contact = areas.top_contacts.first_mut().filter(|contact| contact.top <= first + EPSILON);

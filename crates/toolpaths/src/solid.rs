@@ -225,7 +225,7 @@ pub(crate) fn add_shells(
     if params.bottom_layers > 0 {
         let is_near = |other: usize| {
             other + params.bottom_layers as usize > layer
-                || heights.range(layer)[0] - heights.range(other)[0] < params.bottom_thickness - EPSILON
+                || heights.bottom(layer) - heights.bottom(other) < params.bottom_thickness - EPSILON
         };
 
         let near = (0..layer).rev().take_while(|&other| is_near(other)).count();

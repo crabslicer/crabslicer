@@ -7,7 +7,8 @@ use crabslicer_gcode::{CustomGcode, Gcode, GcodeParams, Object, Solid, make_gcod
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
 use crabslicer_supports::{
-    Model, PrintedSupport, SupportLine, SupportParams, SupportPart, SupportPiece, draw_supports, find_support_areas,
+    Model, PrintedSupport, RaftParams, SupportLine, SupportParams, SupportPart, SupportPiece, draw_supports,
+    find_support_areas,
 };
 use crabslicer_toolpaths::{Flow, InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
 
@@ -43,14 +44,27 @@ fn print(params: &GcodeParams, supports: Option<&SupportParams>, copies: &[Point
         })
     };
 
-    print_with(params, draw, copies)
+    print_on_raft(params, supports, draw, copies)
 }
 
 fn print_with(params: &GcodeParams, draw: impl Fn(&Model) -> Vec<PrintedSupport>, copies: &[Point]) -> Gcode {
+    print_on_raft(params, None, draw, copies)
+}
+
+/// With the raft that the supports have, if any.
+fn print_on_raft(
+    params: &GcodeParams,
+    supports: Option<&SupportParams>,
+    draw: impl Fn(&Model) -> Vec<PrintedSupport>,
+    copies: &[Point],
+) -> Gcode {
+    let raft_layers = supports.and_then(|supports| supports.raft).map_or(0, |raft| raft.layers as usize);
+    let model_bottom = supports.map_or(0.0, SupportParams::model_bottom);
+
     let layers = overhang();
-    let heights = LayerHeights::even(0.2, 0.2, layers.len());
-    let print = InfillParams::usual(0.4, 0.2);
-    let walls = WallParams::usual(0.4, 0.2).unwrap();
+    let heights = LayerHeights::even(0.2, 0.2, layers.len()).raised(model_bottom);
+    let print = InfillParams { raft_layers, ..InfillParams::usual(0.4, 0.2) };
+    let walls = WallParams { raft_layers, ..WallParams::usual(0.4, 0.2).unwrap() };
 
     let surfaces = find_surfaces(&layers, &SurfaceParams::default(), &|| false).unwrap();
     let walls = make_walls(&layers, &walls, &|| false).unwrap();
@@ -243,4 +257,47 @@ fn the_fan_can_be_faster_next_to_the_model() {
 
     assert!(text.contains("M106 S255\n"));
     assert!(!text.contains("_SUPP_INTERFACE_FAN_START"));
+}
+
+#[test]
+fn a_raft_is_printed_below_the_model() {
+    let raft = RaftParams { layers: 3, first_layer_height: 0.2, gap: 0.1, expansion: 1.5, is_alone: true };
+    let supports = SupportParams { raft: Some(raft), ..usual() };
+    let gcode = print(&without_skirt(), Some(&supports), &[Point::default()]);
+    let has = |layer: usize, role: &str| gcode.layers[layer].contains(&format!(";TYPE:{role}\n"));
+
+    assert_eq!(gcode.layers.len(), 3 + overhang().len());
+
+    assert!(has(0, "Support"));
+    assert!(gcode.layers[..3].iter().all(|layer| layer.lines().any(is_printed)));
+    assert!((0..3).all(|layer| !has(layer, "Outer wall")));
+
+    for layer in 3..gcode.layers.len() {
+        assert!(has(layer, "Outer wall"));
+        assert!(!has(layer, "Support") && !has(layer, "Support interface"));
+    }
+}
+
+#[test]
+fn the_first_layer_of_a_model_is_slow_on_a_raft_too() {
+    let raft = RaftParams { layers: 3, first_layer_height: 0.2, gap: 0.1, expansion: 1.5, is_alone: true };
+    let supports = SupportParams { raft: Some(raft), ..usual() };
+
+    let mut params = without_skirt();
+    params.speeds.first_layer = 10.0;
+    params.speeds.slow_layers = 0;
+    params.cooling.slows_down = false;
+
+    let gcode = print(&params, Some(&supports), &[Point::default()]);
+
+    // The fastest that an outer wall is printed.
+    let speed = |layer: usize| {
+        let (_, walls) = gcode.layers[layer].split_once(";TYPE:Outer wall\n").unwrap();
+        let walls = walls.split(";TYPE:").next().unwrap();
+        let speeds = walls.lines().filter(|line| line.starts_with("G1 F")).filter_map(|line| word(line, 'F'));
+
+        speeds.fold(0.0, f64::max)
+    };
+
+    assert!(speed(3) < speed(4), "{} {}", speed(3), speed(4));
 }

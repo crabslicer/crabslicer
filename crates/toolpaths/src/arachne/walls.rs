@@ -55,7 +55,7 @@ impl Layer<'_> {
             scale,
             nozzle_diameter: params.nozzle_diameter,
             layer_height: self.flows.outer.height().into(),
-            is_first_layer: self.index == 0,
+            is_first_layer: self.number == 0,
             is_outside: self.index == 0 || self.near.above.is_none(),
         };
 
@@ -194,7 +194,7 @@ impl Layer<'_> {
     /// The lines in the order they are printed: each one after those it has to come after, and close to the one before.
     fn ordered(&self, mut insets: Vec<Vec<Line>>, is_precise: bool) -> Vec<Line> {
         let sequence = self.params.sequence;
-        let is_sandwich = sequence == WallSequence::InnerOuterInner && self.index > 0;
+        let is_sandwich = sequence == WallSequence::InnerOuterInner && self.number > 0;
         let is_outer_first = sequence == WallSequence::OuterInner || is_sandwich || self.is_first_from_outside();
 
         if !is_outer_first {
@@ -427,7 +427,7 @@ impl Layer<'_> {
             _ => (WallKind::Inner, self.flows.inner),
         };
 
-        let reversal = self.params.overhang_reversal.filter(|_| self.index % 2 == 1);
+        let reversal = self.params.overhang_reversal.filter(|_| self.index > 0 && self.number % 2 == 1);
         let points = line.points();
         let widths: Vec<i64> = line.junctions.iter().map(|junction| junction.width).collect();
 

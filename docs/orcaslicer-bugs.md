@@ -30,6 +30,7 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [18](#18-micrometres-become-nanometres) | Micrometres become nanometres | Read | Kept |
 | [19](#19-branches-are-pushed-away-by-the-square) | Branches are pushed away by the square | Read | Kept |
 | [20](#20-areas-are-simplified-and-thrown-away) | Areas are simplified and thrown away | Read | Kept |
+| [21](#21-a-raft-turns-the-lines-that-bridges-hold-on-to) | A raft turns the lines that bridges hold on to | Read | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -221,6 +222,18 @@ move by 0.1 mm.
 "is VERY important for performance".
 
 - **Fix:** `increased = polygons_simplify(...)`.
+
+### 21. A raft turns the lines that bridges hold on to
+
+`Fill/Fill.cpp`, `Layer::generate_sparse_infill_polylines_for_anchoring()`
+
+To find the direction of a bridge over sparse infill, the lines of that infill are made once before they are printed.
+This function counts layers from the first one of the model (`this->id() - ...get_layer(0)->id()`), but
+`Layer::make_fills()`, which makes the lines that are printed, counts from the first layer of the raft (`this->id()`).
+Patterns that turn in every other layer are then turned the wrong way.
+
+- **When:** the raft has an odd number of layers.
+- **Fix:** count in the same way in both.
 
 ## Harmless
 

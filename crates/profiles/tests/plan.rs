@@ -100,6 +100,28 @@ fn supports_are_made_where_the_profile_asks_for_them() {
 }
 
 #[test]
+fn a_raft_lifts_the_model_with_and_without_supports() {
+    let raft = ("raft_layers", "3");
+
+    for (is_enabled, is_alone) in [("0", true), ("1", false)] {
+        let plan = with_settings(&[raft, ("enable_support", is_enabled), ("brim_type", "outer_only")]);
+        let supports = plan.supports.unwrap();
+        let heights = plan.layer_heights(10.0);
+
+        assert_eq!(supports.raft.map(|raft| (raft.layers, raft.is_alone)), Some((3, is_alone)));
+        assert_eq!((plan.infill.raft_layers, plan.walls.raft_layers), (3, 3));
+        assert_eq!(heights.bottom(0), supports.model_bottom());
+
+        // What is not on the bed needs no other first layer, and no brim.
+        assert!((heights.height(0) - 0.2).abs() < 1e-9);
+        assert_eq!(plan.gcode.brim.kind, BrimKind::None);
+        assert!(!plan.changes.iter().any(|change| change.contains("raft")));
+    }
+
+    assert_eq!(with_settings(&[("enable_support", "0")]).layer_heights(10.0).bottom(0), 0.0);
+}
+
+#[test]
 fn trees_are_made_where_the_profile_asks_for_them() {
     let trees = [("enable_support", "1"), ("support_type", "tree(auto)"), ("support_base_pattern", "default")];
     let tree = |plan: &Plan| plan.supports.unwrap().tree;

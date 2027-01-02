@@ -100,8 +100,11 @@ impl<'a> Volumes<'a> {
         layers: usize,
         is_cancelled: &'a (dyn Fn() -> bool + Sync),
     ) -> Result<Self, ToolpathError> {
-        let outlines = for_each(model.layers.len(), |layer| {
-            Ok(simplified(&polygons(&model.layers[layer]), settings.resolution as f64)?)
+        let below = settings.layers_below_model();
+
+        let outlines = for_each(below + model.layers.len(), |layer| match layer.checked_sub(below) {
+            Some(layer) => Ok(simplified(&polygons(&model.layers[layer]), settings.resolution as f64)?),
+            None => Ok(Vec::new()),
         })?;
 
         let mut volumes = Self {

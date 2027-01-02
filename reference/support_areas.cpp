@@ -91,8 +91,9 @@ static void print(const ExtrusionEntitiesPtr &entities)
 
 static void generate(PrintObject &object, const char *heading)
 {
-    object.m_slicing_params = SlicingParameters::create_from_config(object.print()->config(), object.config(),
-        object.m_layers.back()->print_z, { 0 }, Vec3d::Ones());
+    double height = object.m_layers.back()->print_z - object.m_slicing_params.object_print_z_min;
+    object.m_slicing_params = SlicingParameters::create_from_config(object.print()->config(), object.config(), height,
+                                                                    { 0 }, Vec3d::Ones());
 
     if (is_tree(object.config().support_type)) {
         make_organic_supports(object, heading);

@@ -54,7 +54,7 @@ impl Style {
     /// `None` when the area is left empty.
     fn new(area: &FillArea, layer: usize, params: &InfillParams) -> Option<Self> {
         let is_sparse = area.kind == FillKind::Sparse;
-        let is_bridge = layer > 0 && matches!(area.kind, FillKind::Bridge | FillKind::InternalBridge);
+        let is_bridge = !params.is_on_bed(layer) && matches!(area.kind, FillKind::Bridge | FillKind::InternalBridge);
 
         let kind = match area.kind {
             FillKind::Bridge if !is_bridge => FillKind::Bottom,
@@ -227,11 +227,12 @@ fn group_areas(areas: &[FillArea], layer: usize, params: &InfillParams) -> Resul
 }
 
 fn fill_layer(areas: &[FillArea], place: (usize, f64), params: &InfillParams) -> Result<Vec<Infill>, ToolpathError> {
+    let number = place.0 + params.raft_layers;
     let mut infill = Vec::new();
 
     for Group { style, regions } in group_areas(areas, place.0, params)? {
         for region in regions {
-            let Filled { mut paths, spacing } = style.fill(&region, place, params)?;
+            let Filled { mut paths, spacing } = style.fill(&region, (number, place.1), params)?;
 
             if paths.is_empty() {
                 continue;
@@ -256,6 +257,9 @@ fn fill_layer(areas: &[FillArea], place: (usize, f64), params: &InfillParams) ->
 }
 
 /// The sparse lines of a layer only, for bridges to rest on.
+///
+/// As in OrcaSlicer, layers of a raft do not count here. With an odd number of them, the lines that are printed go the
+/// other way.
 pub(super) fn sparse_lines(
     areas: &[FillArea],
     place: (usize, f64),

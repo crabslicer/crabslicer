@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Partly ported from OrcaSlicer 2.5.5: test_support_material.cpp.
+// Partly ported from OrcaSlicer 2.5.5: test_support_material.cpp, test_tree_support.cpp.
 
 //! Supports with the branches of a tree.
 
@@ -98,6 +98,25 @@ fn branches_reach_from_the_bed_to_the_gap_below_a_roof() {
     let middle = supports.between.iter().find(|layer| layer.top > 4.0).unwrap();
 
     assert!((1.0..100.0).contains(&area(middle)), "{}", area(middle));
+}
+
+#[test]
+fn every_layer_below_a_low_overhang_is_printed() {
+    // Single tips hold the short overhang, and a whole area the long one.
+    for reach in [0.5, 2.0] {
+        let plate = [[-reach, 10.0 + reach], [-reach, 10.0 + reach], [0.8, 2.8]];
+        let blocks = [[[0.0, 10.0], [0.0, 10.0], [0.0, 1.0]], plate];
+        let tree = TreeParams { branch_diameter: 2.0, tip_diameter: 2.0, ..TreeParams::default() };
+
+        let params =
+            SupportParams { top_gap: 0.2, top_interface_layers: 2, leaves_out_small: false, ..with_tree(tree) };
+
+        let layers = lines(&blocks, &params);
+
+        // There are 0.8 mm below the plate, and the gap takes one layer of 0.2 mm.
+        assert_eq!(layers.len(), 3, "{reach}");
+        assert!(layers.iter().all(|layer| lines_of(layer).count() > 0), "{reach}");
+    }
 }
 
 #[test]

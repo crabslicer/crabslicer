@@ -4,6 +4,7 @@
 
 mod areas;
 mod lines;
+mod rafts;
 mod trees;
 
 use crabslicer_geometry::{Point, Polygon, Region};
@@ -44,7 +45,8 @@ fn with_model<T>(
     make: impl FnOnce(&Model) -> T,
 ) -> T {
     let layers = layers_of(blocks, heights);
-    let infill = InfillParams { first_layer_height: heights.top(0), ..InfillParams::usual(0.4, params.layer_height) };
+    let infill =
+        InfillParams { first_layer_height: heights.height(0), ..InfillParams::usual(0.4, params.layer_height) };
     let walls = WallParams::usual(0.4, params.layer_height as f32).unwrap();
 
     let surfaces = find_surfaces(&layers, &SurfaceParams::default(), &|| false).unwrap();

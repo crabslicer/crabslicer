@@ -23,7 +23,7 @@ const FOOT_DIAMETER: f64 = 7.5;
 /// How fast branches may get wider towards the bed, in radians.
 const FOOT_ANGLE: f64 = 0.7;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub scale: Scale,
     pub line_width: i64,
@@ -70,7 +70,11 @@ pub(crate) struct Settings {
     /// What OrcaSlicer takes for the size of the smallest feature.
     pub least_feature: i64,
 
-    /// The top of the first layer and the height of all others, in millimetres.
+    /// The tops of the layers below the model: those of a raft, and others up to the model. They come before those of
+    /// the model wherever layers are counted.
+    below_model: Vec<f64>,
+
+    /// The top of the first layer of the model and the height of all others, in millimetres.
     first_top: f64,
     height: f64,
 }
@@ -136,7 +140,12 @@ impl Settings {
             tip_density: tree.tip_density,
             resolution: scaled(tree.resolution),
             least_feature: scaled(tree.least_feature),
-            first_top: sizes.first_layer,
+            first_top: if params.raft.is_some() {
+                params.model_bottom() + params.layer_height
+            } else {
+                sizes.first_layer
+            },
+            below_model: layers_below_model(params, &sizes),
             height: params.layer_height,
         })
     }
@@ -176,9 +185,17 @@ impl Settings {
         if layers > 0.0 { (self.branch_radius as f64 + layers * self.foot_growth) as i64 } else { 0 }
     }
 
+    /// How many layers are below the model. Without a raft there are none.
+    pub fn layers_below_model(&self) -> usize {
+        self.below_model.len()
+    }
+
     /// The top of a layer, in millimetres.
     pub fn top(&self, layer: usize) -> f64 {
-        self.first_top + layer as f64 * self.height
+        match self.below_model.get(layer) {
+            Some(&top) => top,
+            None => self.first_top + (layer - self.below_model.len()) as f64 * self.height,
+        }
     }
 
     pub fn bottom(&self, layer: usize) -> f64 {
@@ -187,17 +204,64 @@ impl Settings {
 
     /// The lowest layer whose top is that high, and the highest one whose top is not above it.
     pub fn layer_from(&self, height: f64) -> usize {
-        ((height - self.first_top) / self.height).ceil().max(0.0) as usize
+        if self.is_below_model(height) {
+            return self.below_model.partition_point(|&top| top < height - EPSILON);
+        }
+
+        self.below_model.len() + ((height - self.first_top) / self.height).ceil().max(0.0) as usize
     }
 
     pub fn layer_up_to(&self, height: f64) -> usize {
-        ((height - self.first_top) / self.height).floor().max(0.0) as usize
+        if self.is_below_model(height) {
+            return self.below_model.partition_point(|&top| top <= height + EPSILON).saturating_sub(1);
+        }
+
+        self.below_model.len() + ((height - self.first_top) / self.height).floor().max(0.0) as usize
+    }
+
+    fn is_below_model(&self, height: f64) -> bool {
+        !self.below_model.is_empty() && height < self.first_top - EPSILON
     }
 
     /// The difference between layers, in millimetres.
     pub fn height(&self) -> f64 {
         self.height
     }
+}
+
+fn layers_below_model(params: &SupportParams, sizes: &Sizes) -> Vec<f64> {
+    let mut tops = Vec::new();
+
+    if params.raft.is_none() {
+        return tops;
+    }
+
+    let raft = &sizes.raft;
+    let mut top = sizes.first_layer;
+    tops.push(top);
+
+    for _ in 2..raft.count() {
+        top += raft.height;
+        tops.push(top);
+    }
+
+    if raft.is_thick() {
+        top = raft.top;
+        tops.push(top);
+    }
+
+    let rest = raft.model_bottom - top;
+
+    if rest > EPSILON {
+        let count = ((rest - EPSILON) / params.most_height).ceil();
+
+        for _ in 0..count as usize {
+            top += rest / count;
+            tops.push(top);
+        }
+    }
+
+    tops
 }
 
 pub(crate) fn divide_up(dividend: i64, divisor: i64) -> i64 {

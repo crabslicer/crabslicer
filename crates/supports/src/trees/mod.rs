@@ -21,11 +21,13 @@ mod walls;
 
 pub(crate) use walls::draw_walls;
 
-use crabslicer_clipper::{ClipError, Corner, End, FillRule, offset, trim_to_bounds, widen_paths};
+use crabslicer_clipper::{ClipError, Corner, End, FillRule, offset, offset_polygons, trim_to_bounds, widen_paths};
 use crabslicer_geometry::{Bounds, Point, Polygon, is_within, math};
 use crabslicer_toolpaths::ToolpathError;
 
-use crate::{CLOSE, Model, SupportAreas, SupportLayer, SupportParams, TreeParams, subtract, unite};
+use crate::{
+    CLOSE, Model, RaftParams, SupportAreas, SupportLayer, SupportParams, TreeParams, polygons, subtract, unite,
+};
 use settings::Settings;
 use volumes::{Areas, Volumes};
 
@@ -151,7 +153,7 @@ impl Roofs {
     }
 }
 
-/// What trees cover. Empty if nothing needs any.
+/// What trees cover, and the top of a raft. Empty if nothing needs any.
 pub(crate) fn find_tree_areas(
     model: &Model,
     params: &SupportParams,
@@ -159,24 +161,57 @@ pub(crate) fn find_tree_areas(
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<SupportAreas, ToolpathError> {
     let settings = Settings::new(params, tree, model)?;
-    let overhangs = overhangs::find_tree_overhangs(model, params, tree, is_cancelled)?;
+    let mut overhangs = vec![Vec::new(); settings.layers_below_model()];
+
+    if params.has_supports() {
+        overhangs.append(&mut overhangs::find_tree_overhangs(model, params, tree, is_cancelled)?);
+    }
+
     let highest = overhangs.iter().rposition(|areas| !areas.is_empty()).unwrap_or(0);
 
     // Branches are in all layers below this one.
-    let count = highest.saturating_sub(settings.top_gap);
+    let highest = highest.saturating_sub(settings.top_gap);
+    let count = highest.max(settings.layers_below_model());
 
     if count == 0 {
         return Ok(SupportAreas::default());
     }
 
-    let volumes = Volumes::new(model, &settings, count, is_cancelled)?;
     let mut roofs = Roofs { contacts: vec![Vec::new(); count], dense: vec![Vec::new(); count] };
+
+    if let Some(raft) = &params.raft {
+        roofs.contacts[raft.layers as usize - 1] = top_of_raft(model, params, raft)?;
+    }
+
+    if highest == 0 {
+        let contacts = roofs.contacts.into_iter().enumerate().filter(|(_, areas)| !areas.is_empty());
+        let top_contacts = contacts.map(|(layer, areas)| layer_of(&settings, layer, areas)).collect();
+
+        return Ok(SupportAreas { top_contacts, ..SupportAreas::default() });
+    }
+
+    let volumes = Volumes::new(model, &settings, highest, is_cancelled)?;
     let mut layers = tips::find_tips(&overhangs, params, &settings, &volumes, &mut roofs, count, is_cancelled)?;
+
+    if let Some(raft) = &params.raft {
+        tips::leave_out_on_raft(&mut layers, &mut roofs, params, raft);
+    }
 
     paths::go_down(&mut layers, &settings, &volumes, is_cancelled)?;
     nodes::choose_places(&mut layers, &settings, &volumes)?;
 
     branches::draw(model, layers, &settings, &volumes, roofs, is_cancelled)
+}
+
+/// What holds the first layer of the model.
+fn top_of_raft(model: &Model, params: &SupportParams, raft: &RaftParams) -> Result<Vec<Polygon>, ClipError> {
+    let first = polygons(&model.layers[0]);
+
+    if raft.expansion > 0.0 {
+        offset_polygons(&first, params.scaled(raft.expansion), Corner::default())
+    } else {
+        Ok(first)
+    }
 }
 
 fn layer_of(settings: &Settings, layer: usize, areas: Vec<Polygon>) -> SupportLayer {

@@ -134,7 +134,8 @@ pub(super) fn draw(
         }
     }
 
-    let on_bed = drawing.tips_on_bed()?;
+    // With a raft, its top holds what they would.
+    let on_bed = if settings.layers_below_model() > 0 { Vec::new() } else { drawing.tips_on_bed()? };
 
     if !on_bed.is_empty() {
         slices.resize_with(slices.len().max(1), Slice::default);

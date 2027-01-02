@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ported from OrcaSlicer 2.5.5: TreeSupport3D.cpp (generate_initial_areas, sample_overhang_area, RichInterfacePlacer,
+// Ported from OrcaSlicer 2.5.5: TreeSupport3D.cpp (generate_initial_areas, finalize_raft_contact, sample_overhang_area, RichInterfacePlacer,
 // ensure_maximum_distance_polyline, generate_support_infill_lines and the functions these need).
 
 //! Puts the tips of branches below what hangs over.
@@ -18,7 +18,7 @@ use super::{
     grow_united, moved, unite_both,
 };
 use crate::params::Densities;
-use crate::{SupportParams, for_each, intersect, subtract, subtract_safely};
+use crate::{RaftParams, SupportParams, for_each, intersect, subtract, subtract_safely};
 
 /// Smaller areas get no dense layers of their own, in square millimetres.
 const LEAST_ROOF: f64 = 1.0;
@@ -129,6 +129,68 @@ pub(super) fn find_tips(
     }
 
     Ok(layers)
+}
+
+/// Leaves out what begins below the top of a raft, and what would only hold that.
+pub(super) fn leave_out_on_raft(
+    layers: &mut [Vec<Branch>],
+    roofs: &mut Roofs,
+    params: &SupportParams,
+    raft: &RaftParams,
+) {
+    let contact = raft.layers as usize - 1;
+
+    roofs.contacts[..contact].iter_mut().for_each(Vec::clear);
+    layers[..contact].iter_mut().for_each(Vec::clear);
+
+    if raft.expansion > 0.0 {
+        let reach = 2.0 * params.scale.scaled(raft.expansion);
+        let areas = &roofs.contacts[contact];
+
+        layers[contact].retain(|branch| !is_inside_near_edge(areas, branch.state.wanted, reach));
+    }
+}
+
+/// Whether the closest side within `reach` has the point on its inner side.
+fn is_inside_near_edge(polygons: &[Polygon], point: Point, reach: f64) -> bool {
+    let minus = |a: Point, b: Point| (i128::from(a.x - b.x), i128::from(a.y - b.y));
+    let dot = |a: (i128, i128), b: (i128, i128)| a.0 * b.0 + a.1 * b.1;
+    let cross = |a: (i128, i128), b: (i128, i128)| a.0 * b.1 - a.1 * b.0;
+
+    let mut closest = (reach.trunc(), false);
+
+    for points in polygons.iter().map(|polygon| &polygon.points).filter(|points| points.len() > 2) {
+        for (index, &end) in points.iter().enumerate() {
+            let start = points[(index + points.len() - 1) % points.len()];
+            let before = points[(index + points.len() - 2) % points.len()];
+
+            let (side, to) = (minus(end, start), minus(point, start));
+            let (along, length) = (dot(side, to), dot(side, side));
+
+            if along > length {
+                continue;
+            }
+
+            if along >= 0 {
+                let away = cross(side, to);
+                let distance = (away as f64 / (length as f64).sqrt()).abs();
+
+                if distance < closest.0 {
+                    closest = (distance, away > 0);
+                }
+
+                continue;
+            }
+
+            let (side_before, distance) = (minus(start, before), (dot(to, to) as f64).sqrt());
+
+            if distance < closest.0 && dot(side_before, to) > 0 {
+                closest = (distance, cross(side_before, side) <= 0);
+            }
+        }
+    }
+
+    closest.1
 }
 
 fn least_roof(settings: &Settings) -> f64 {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What holds up the parts of a model that have nothing below them.
+//! What holds up the parts of a model that have nothing below them, and rafts below all of it.
 //!
 //! [`find_support_areas`] gives the areas that supports cover on each of their layers, and [`draw_supports`] the lines
 //! in them.
@@ -25,7 +25,7 @@ use crabslicer_toolpaths::{FillArea, Infill, LayerWalls, ToolpathError};
 
 pub use areas::{SupportAreas, find_support_areas};
 pub use lines::{PrintedSupport, SupportLine, SupportPart, SupportPiece, draw_supports};
-pub use params::{BrimRoom, InterfacePattern, SupportParams, Threshold, TreeParams};
+pub use params::{BrimRoom, InterfacePattern, RaftParams, SupportParams, Threshold, TreeParams};
 pub use shapes::{ShapeParams, ShapeStyle, SupportShapes};
 
 /// Heights closer than this many millimetres are the same.
@@ -49,11 +49,18 @@ pub struct Model<'a> {
 }
 
 impl Model<'_> {
-    fn check(&self) -> Result<(), ToolpathError> {
+    fn check(&self, params: &SupportParams) -> Result<(), ToolpathError> {
+        params.check()?;
+
         let counts = [self.layers.len(), self.surfaces.len(), self.walls.len(), self.areas.len(), self.fills.len()];
 
         if counts.iter().any(|&count| count != self.heights.count()) {
             return Err(ToolpathError::LayersDiffer);
+        }
+
+        // It would hang above its raft, or be inside of it.
+        if (self.heights.model_bottom() - params.model_bottom()).abs() > EPSILON {
+            return Err(ToolpathError::OutOfRange);
         }
 
         Ok(())
@@ -64,14 +71,12 @@ impl Model<'_> {
     }
 
     fn height(&self, layer: usize) -> f64 {
-        let [bottom, top] = self.heights.range(layer);
-
-        top - bottom
+        self.heights.height(layer)
     }
 
     /// Rounded in the same way as in OrcaSlicer, which keeps only the top and the height.
     fn bottom(&self, layer: usize) -> f64 {
-        self.top(layer) - self.height(layer)
+        self.heights.bottom(layer)
     }
 }
 

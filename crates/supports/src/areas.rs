@@ -41,7 +41,7 @@ pub struct SupportAreas {
     pub dense: Vec<SupportLayer>,
 }
 
-/// What supports cover. Empty if nothing needs any.
+/// What supports cover, and the top of a raft. Empty if nothing needs any.
 ///
 /// `is_cancelled` is asked now and then, possibly from several threads.
 pub fn find_support_areas(
@@ -49,10 +49,10 @@ pub fn find_support_areas(
     params: &SupportParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<SupportAreas, ToolpathError> {
-    params.check()?;
-    model.check()?;
+    model.check(params)?;
 
-    if model.layers.len() < 2 {
+    // What lies on the bed needs no supports, but may have a raft.
+    if model.layers.is_empty() || (model.layers.len() < 2 && params.raft.is_none()) {
         return Ok(SupportAreas::default());
     }
 
@@ -230,6 +230,9 @@ fn layers_between(
     };
 
     let first = sizes.first_layer;
+
+    // Supports stand on this, which without a raft is the bed.
+    let ground = sizes.raft.dense_top;
     let new = |bottom: f64, top: f64, height: f64| SupportLayer { top, bottom, height, ..SupportLayer::default() };
     let steps = |distance: f64| ((distance - EPSILON) / params.most_height).ceil().max(0.0) as usize;
 
@@ -244,8 +247,8 @@ fn layers_between(
     for (index, &end) in ends.iter().enumerate() {
         let mut to = end_of(top, end);
 
-        // A contact on the bed.
-        if index == 0 && to.abs() < EPSILON {
+        // A contact on the bed or the raft.
+        if index == 0 && (to - ground).abs() < EPSILON {
             continue;
         }
 
@@ -259,7 +262,7 @@ fn layers_between(
             continue;
         }
 
-        let mut from = before.map_or(0.0, |before| end_of(top, before));
+        let mut from = before.map_or(ground, |before| end_of(top, before));
 
         if from.abs() < EPSILON {
             layers.push(new(0.0, first, first));
@@ -273,6 +276,12 @@ fn layers_between(
         if !params.has_own_heights {
             while next_of_model < model.layers.len() && model.top(next_of_model) < from + EPSILON {
                 next_of_model += 1;
+            }
+
+            if next_of_model == 0 && from == ground {
+                let top = model.heights.model_bottom();
+
+                layers.push(new(ground, top, top - ground));
             }
 
             while next_of_model < model.layers.len() && model.top(next_of_model) < to + EPSILON {
@@ -367,9 +376,18 @@ fn fill_between(
             }
         }
 
-        let areas = &areas[beside.saturating_sub(1)];
+        let mut areas = areas[beside.saturating_sub(1)].clone();
 
-        if taken.is_empty() { Ok(areas.clone()) } else { Ok(subtract_safely(areas, &taken)?) }
+        // Between a raft and the model, contacts below the second layer of the model are not in the areas.
+        if beside == 0 {
+            let above = top.partition_point(|contact| contact.bottom <= layer.top - EPSILON);
+
+            for contact in top[above..].iter().take_while(|contact| contact.top <= model.top(0) + EPSILON) {
+                areas.extend_from_slice(&contact.areas);
+            }
+        }
+
+        if taken.is_empty() { Ok(areas) } else { Ok(subtract_safely(&areas, &taken)?) }
     })?;
 
     layers.iter_mut().zip(filled).for_each(|(layer, areas)| layer.areas = areas);
@@ -408,7 +426,8 @@ impl Trimming<'_> {
 
             let layer = &layers[index];
 
-            if layer.areas.is_empty() || layer.top < EPSILON {
+            // The raft is below the model.
+            if layer.areas.is_empty() || layer.top < self.sizes.raft.top + EPSILON {
                 return Ok(layer.areas.clone());
             }
 

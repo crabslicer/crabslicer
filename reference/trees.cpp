@@ -119,7 +119,7 @@ void make_organic_supports(PrintObject &object, const char *heading)
     BuildVolume bed;
     bed.m_polygon = tree.m_machine_border.contour;
 
-    // As in generate_support_areas(), for one object without a raft, volumes to keep out of or a belt.
+    // As in generate_support_areas(), for one object without volumes to keep out of or a belt.
     TreeSupportSettings::zero_top_z_gap = object.config().support_top_z_distance < EPSILON;
     const std::vector<size_t> ids{ size_t(std::find(print.m_objects.begin(), print.m_objects.end(), &object) - print.m_objects.begin()) };
     const TreeSupportSettings config{ TreeSupportMeshGroupSettings{ object }, slicing };
@@ -127,7 +127,8 @@ void make_organic_supports(PrintObject &object, const char *heading)
                               std::vector<Polygons>(object.layer_count()) };
 
     tree.detect_overhangs();
-    std::vector<Polygons> overhangs(object.layer_count());
+    const size_t raft_count = config.raft_layers.size();
+    std::vector<Polygons> overhangs(raft_count + object.layer_count());
 
     for (size_t i = 0; i < object.layer_count(); ++ i)
         for (ExPolygon &region : object.get_layer(i)->loverhangs) {
@@ -136,11 +137,13 @@ void make_organic_supports(PrintObject &object, const char *heading)
             if (tree.overhang_types[&region] == TreeSupport::SharpTail)
                 polygons = offset(polygons, scale_(0.2));
 
-            append(overhangs[i], polygons);
+            append(overhangs[raft_count + i], polygons);
         }
 
     note("overhangs", overhangs);
-    const size_t count = precalculate(print, overhangs, config, ids, volumes, go_on);
+    const size_t highest = precalculate(print, overhangs, config, ids, volumes, go_on);
+    const size_t count   = std::max(highest, raft_count);
+    const bool   is_raft = raft_count > 0;
 
     if (count == 0)
         return;
@@ -151,38 +154,41 @@ void make_organic_supports(PrintObject &object, const char *heading)
     SupportGeneratorLayerStorage storage;
     SupportGeneratorLayersPtr top, bottom, dense, base_dense, between(count, nullptr);
 
-    if (params.has_top_contacts)
+    if (params.has_top_contacts || is_raft)
         top.assign(count, nullptr);
 
     if (params.has_bottom_contacts)
         bottom.assign(count, nullptr);
 
-    if (params.has_interfaces())
+    if (params.has_interfaces() || is_raft)
         dense.assign(count, nullptr);
 
-    if (params.has_base_interfaces())
+    if (params.has_base_interfaces() || is_raft)
         base_dense.assign(count, nullptr);
 
     InterfacePlacer placer{ slicing, params, config, storage, top, dense, base_dense };
-    std::vector<SupportElements> elements(count);
+    if (highest > 0) {
+        std::vector<SupportElements> elements(count);
 
-    generate_initial_areas(object, volumes, config, overhangs, elements, placer, go_on);
-    note("tips", elements);
-    note("first-top", top);
-    note("first-dense", dense);
+        generate_initial_areas(object, volumes, config, overhangs, elements, placer, go_on);
+        note("tips", elements);
+        note("first-top", top);
+        note("first-dense", dense);
 
-    create_layer_pathing(volumes, config, elements, go_on);
-    note("paths", elements);
+        create_layer_pathing(volumes, config, elements, go_on);
+        note("paths", elements);
 
-    create_nodes_from_area(volumes, config, elements, go_on);
-    note("nodes", elements);
+        create_nodes_from_area(volumes, config, elements, go_on);
+        note("nodes", elements);
 
-    organic_draw_branches(object, volumes, config, elements, bottom, top, placer, between, storage, go_on);
-    note("smooth", elements);
-    note("last-top", top);
-    note("last-bottom", bottom);
-    note("last-dense", dense);
-    note("last-between", between);
+        organic_draw_branches(object, volumes, config, elements, bottom, top, placer, between, storage, go_on);
+        note("smooth", elements);
+        note("last-top", top);
+        note("last-bottom", bottom);
+        note("last-dense", dense);
+        note("last-between", between);
+    } else
+        generate_raft_contact(object, config, placer);
 
     for (SupportGeneratorLayersPtr *layers : { &top, &bottom, &dense, &base_dense, &between })
         remove_missing(*layers);
@@ -200,8 +206,10 @@ void make_organic_supports(PrintObject &object, const char *heading)
         print_filled("between", between);
     }
 
-    std::tie(dense, base_dense) =
-        generate_interface_layers(object.config(), params, bottom, top, dense, base_dense, between, storage);
+    if (highest > 0)
+        std::tie(dense, base_dense) =
+            generate_interface_layers(object.config(), params, bottom, top, dense, base_dense, between, storage);
+
     SupportGeneratorLayersPtr raft   = generate_raft_base(object, params, slicing, top, dense, base_dense, between, storage);
     SupportGeneratorLayersPtr layers = generate_support_layers(object, raft, bottom, top, between, dense, base_dense);
 

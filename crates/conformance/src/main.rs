@@ -35,7 +35,7 @@ use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, LayerHeights, SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces,
     slice_mesh, slice_regions,
 };
-use crabslicer_supports::{Model, draw_supports, find_support_areas};
+use crabslicer_supports::{Model, SupportParams, draw_supports, find_support_areas};
 use crabslicer_toolpaths::{InfillParams, find_fill_areas, make_infill, make_walls};
 
 use cases::{Case, Job, Part, Stage};
@@ -95,8 +95,13 @@ fn read_model(path: &Path) -> Result<TriangleMesh, Failure> {
 }
 
 /// However the model is cut, the lines are for layers of these heights.
-fn even_heights(params: &InfillParams, count: usize) -> LayerHeights {
-    LayerHeights::even(params.first_layer_height, params.layer_height, count)
+fn even_heights(params: &InfillParams, supports: Option<&SupportParams>, count: usize) -> LayerHeights {
+    match supports.filter(|supports| supports.raft.is_some()) {
+        Some(supports) => {
+            LayerHeights::even(params.layer_height, params.layer_height, count).raised(supports.model_bottom())
+        }
+        None => LayerHeights::even(params.first_layer_height, params.layer_height, count),
+    }
 }
 
 fn run_port(case: &Case) -> Result<Layers, Failure> {
@@ -117,7 +122,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
         }
         Stage::Walls(params) => Ok(make_walls(&layers, params, &|| false)?.into_iter().map(named_walls).collect()),
         Stage::Areas(print) | Stage::Fills(print) => {
-            let heights = even_heights(&print.infill, layers.len());
+            let heights = even_heights(&print.infill, None, layers.len());
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
             let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print.infill, &|| false)?;
@@ -136,7 +141,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
         }
         Stage::Gcode(settings) => {
             let Job { print, gcode, supports, parts } = &**settings;
-            let heights = |part: &Part| even_heights(&print.infill, part.layers.len());
+            let heights = |part: &Part| even_heights(&print.infill, supports.as_ref(), part.layers.len());
 
             let parts: Vec<MadePart> = parts
                 .iter()
@@ -156,7 +161,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
         }
         Stage::Supports(settings) => {
             let Supported { print, params, bed } = &**settings;
-            let heights = even_heights(&print.infill, layers.len());
+            let heights = even_heights(&print.infill, Some(params), layers.len());
             let surfaces = find_surfaces(&layers, &print.surfaces, &|| false)?;
             let walls = make_walls(&layers, &print.walls, &|| false)?;
             let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print.infill, &|| false)?;
@@ -386,6 +391,7 @@ fn compare_case(reference: &Path, job: &PathBuf, model: &str, case: &Case, tally
 
         if let Some(folder) = std::env::var_os("DUMP").filter(|_| tally.different == 1) {
             let folder = PathBuf::from(folder);
+            std::fs::write(folder.join("job.bin"), encode(case))?;
             std::fs::write(folder.join("expected.txt"), lines_of(&expected))?;
             std::fs::write(folder.join("actual.txt"), lines_of(&actual))?;
         }

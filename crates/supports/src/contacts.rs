@@ -80,7 +80,12 @@ pub(crate) fn top_contacts(
 
         let bridge = place_below_bridge(model, layer, params, sizes, usual.top);
         let covered = covered.map(|covered| &covered[layer][..]);
-        let contact = fill(model, layer, params, sizes, covered, overhangs)?;
+
+        let contact = match layer {
+            0 => fill_raft(params, overhangs)?,
+            _ => fill(model, layer, params, sizes, covered, overhangs)?,
+        };
+
         let places = [Some(usual), bridge].into_iter().flatten();
 
         Ok(places
@@ -98,9 +103,15 @@ pub(crate) fn top_contacts(
 /// Where the support below a layer of the model is. `None` if there is no room for it.
 fn place_below(model: &Model, layer: usize, params: &SupportParams, sizes: &Sizes) -> Option<SupportLayer> {
     let place = |top: f64, bottom: f64, height: f64| SupportLayer { top, bottom, height, ..SupportLayer::default() };
+    let raft = &sizes.raft;
+    let on_raft = place(raft.top, raft.dense_top, raft.contact_height);
+
+    if layer == 0 {
+        return Some(on_raft);
+    }
 
     if sizes.touches_above {
-        let bottom = if layer == 1 { 0.0 } else { model.top(layer - 2) };
+        let bottom = if layer == 1 { model.heights.model_bottom() } else { model.top(layer - 2) };
 
         return Some(place(model.bottom(layer), bottom, model.height(layer - 1)));
     }
@@ -118,8 +129,8 @@ fn place_below(model: &Model, layer: usize, params: &SupportParams, sizes: &Size
         return None;
     }
 
-    if top < sizes.first_layer + sizes.least_height {
-        return Some(place(sizes.first_layer, 0.0, sizes.first_layer));
+    if top < sizes.lowest_contact() + sizes.least_height {
+        return Some(if raft.is_thick() { on_raft } else { place(sizes.first_layer, 0.0, sizes.first_layer) });
     }
 
     Some(place(top, top - height, height))
@@ -135,24 +146,24 @@ fn place_below_bridge(
 ) -> Option<SupportLayer> {
     let is_wanted = !sizes.touches_above && params.has_own_heights && params.has_thick_bridges;
 
-    if !is_wanted || !bridges::has_any(model, layer) {
+    if !is_wanted || layer == 0 || !bridges::has_any(model, layer) {
         return None;
     }
 
-    let first = sizes.first_layer;
+    let lowest = sizes.lowest_contact();
     let top = model.top(layer) - params.bridge_height() - sizes.top_gap;
 
-    if top < first {
+    if top < lowest {
         return None;
     }
 
-    let top = if usual_top < first + sizes.least_height { first } else { top };
+    let top = if usual_top < lowest + sizes.least_height { lowest } else { top };
 
     if top >= usual_top - EPSILON {
         return None;
     }
 
-    let height = if top == first { first } else { 0.0 };
+    let height = if top == sizes.first_layer { top } else { 0.0 };
 
     Some(SupportLayer { top, bottom: top - height, height, ..SupportLayer::default() })
 }
@@ -200,6 +211,18 @@ fn is_nearer_without(found: f32, last: f64, gap: f64) -> bool {
     let found = f64::from(found);
 
     (found - last - gap).abs() < (found - gap).abs()
+}
+
+/// The top of a raft, which is below all of the first layer.
+fn fill_raft(params: &SupportParams, overhangs: Vec<Polygon>) -> Result<TopContact, ClipError> {
+    let expansion = params.raft.map_or(0.0, |raft| params.scaled(raft.expansion));
+    let contact =
+        if expansion > 0.0 { offset_polygons(&overhangs, expansion, Corner::default())? } else { overhangs.clone() };
+    let shapes = SupportShapes::new(&contact, &[], params.shapes(), params.scale)?;
+    let projection = shapes.stretched(ON_THE_WAY_DOWN, true)?;
+    let areas = shapes.stretched(growth_to_print(params), true)?;
+
+    Ok(TopContact { layer: SupportLayer { areas, overhangs, ..SupportLayer::default() }, projection })
 }
 
 /// The areas below a layer of the model.

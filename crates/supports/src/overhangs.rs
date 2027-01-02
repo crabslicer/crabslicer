@@ -44,7 +44,7 @@ pub(crate) struct Tail {
     pub height: f32,
 }
 
-/// Of each layer, in the order of the layers. The first lies on the bed and needs none.
+/// Of each layer, in the order of the layers. All of the first one needs a raft if there is one, and nothing otherwise.
 ///
 /// `covered` is what has something of the model below it, when supports may not stand there.
 pub(crate) fn find_overhangs(
@@ -59,12 +59,14 @@ pub(crate) fn find_overhangs(
         }
 
         match layer {
+            0 if params.raft.is_some() => Ok(above_raft(model, params)),
             0 => Ok(Overhangs::default()),
+            _ if !params.has_supports() => Ok(Overhangs::default()),
             _ => overhangs_of(model, layer, params, covered.map(|covered| &covered[layer][..])),
         }
     })?;
 
-    if params.finds_overhangs {
+    if params.finds_overhangs && params.has_supports() {
         for layer in 1..found.len() {
             if is_cancelled() {
                 return Err(ToolpathError::Cancelled);
@@ -79,6 +81,15 @@ pub(crate) fn find_overhangs(
     }
 
     Ok(found)
+}
+
+fn above_raft(model: &Model, params: &SupportParams) -> Overhangs {
+    let largest = params.scale.scaled(WELL_HELD);
+    let is_small = |region: &Region| size_of(std::slice::from_ref(region)).iter().any(|&size| size as f64 <= largest);
+    let tail = |region: &Region| Tail { region: region.clone(), height: model.height(0) as f32 };
+    let tails = model.layers[0].iter().filter(|region| is_small(region)).map(tail).collect();
+
+    Overhangs { regions: model.layers[0].clone(), tails, far: Vec::new() }
 }
 
 fn overhangs_of(
@@ -365,7 +376,7 @@ fn leave_out_small(
     let width = params.scale.scaled(params.line_width);
     let mut clusters: Vec<Cluster> = Vec::new();
 
-    for (layer, overhangs) in found.iter().enumerate().skip(1) {
+    for (layer, overhangs) in found.iter().enumerate() {
         if is_cancelled() {
             return Err(ToolpathError::Cancelled);
         }
@@ -375,7 +386,7 @@ fn leave_out_small(
             let mut own = None;
 
             for (index, cluster) in clusters.iter().enumerate() {
-                let is_near = layer + 1 >= cluster.first && layer <= cluster.last + 1;
+                let is_near = layer > 0 && layer + 1 >= cluster.first && layer <= cluster.last + 1;
 
                 if is_near && do_overlap(&grown, &cluster.shadow)? {
                     own = Some(index);

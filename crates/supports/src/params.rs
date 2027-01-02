@@ -128,6 +128,25 @@ impl TreeParams {
     }
 }
 
+/// Layers below the whole model. Lengths are in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RaftParams {
+    /// At least one.
+    pub layers: u32,
+
+    /// Of the first layer on the bed.
+    pub first_layer_height: f64,
+
+    /// Between the raft and the model.
+    pub gap: f64,
+
+    /// How much wider the raft is than the model.
+    pub expansion: f64,
+
+    /// There are no other supports.
+    pub is_alone: bool,
+}
+
 /// Lengths are in millimetres.
 #[derive(Clone, Copy, Debug)]
 pub struct SupportParams {
@@ -137,6 +156,7 @@ pub struct SupportParams {
     /// Makes trees with branches. They have no use for the style and the growth, and their layers are those of the
     /// model.
     pub tree: Option<TreeParams>,
+    pub raft: Option<RaftParams>,
 
     /// The room between two lines of the support.
     pub line_gap: f64,
@@ -156,10 +176,10 @@ pub struct SupportParams {
     /// Draws a wall around every layer of the support, and not only around the first one. Trees have their own number.
     pub has_wall: bool,
 
-    /// How much of the first layer is filled, in percent.
+    /// How much of the first layer is filled, in percent, also that of a raft.
     pub first_layer_density: f64,
 
-    /// How much wider the support is on the bed.
+    /// How much wider the support or the raft is on the bed.
     pub first_layer_expansion: f64,
 
     /// Beside the model on the first layer.
@@ -225,6 +245,77 @@ pub struct SupportParams {
     pub has_overhang_walls: bool,
 }
 
+impl RaftParams {
+    fn is_usable(&self) -> bool {
+        /// More would be higher than any printer.
+        const MOST: u32 = 10_000;
+
+        (1..=MOST).contains(&self.layers)
+            && (LEAST_HEIGHT..=MAX_LENGTH).contains(&self.first_layer_height)
+            && [self.gap, self.expansion].into_iter().all(|length| (0.0..=MAX_LENGTH).contains(&length))
+    }
+}
+
+/// The layers of a raft, from the bed up. Without one, all of this is zero.
+///
+/// Those of the base come first, and then dense ones. The last of these, the contact, holds the model.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RaftHeights {
+    pub base_layers: usize,
+    pub dense_layers: usize,
+
+    /// Of all layers between the first and the contact.
+    pub height: f64,
+
+    /// The top of the layer below the contact, and that of the contact.
+    pub dense_top: f64,
+    pub top: f64,
+    pub contact_height: f64,
+    pub model_bottom: f64,
+}
+
+impl RaftHeights {
+    pub fn new(params: &SupportParams) -> Self {
+        let Some(raft) = params.raft else {
+            return Self::default();
+        };
+
+        let (count, first) = (raft.layers as usize, raft.first_layer_height);
+        let gap = if raft.gap == 0.0 || params.top_gap == 0.0 { 0.0 } else { params.gap(raft.gap) };
+        let height = params.layer_height.max(0.75 * params.nozzle_diameter);
+
+        // It lies on the bed.
+        if count == 1 {
+            return Self {
+                dense_layers: 1,
+                height,
+                top: first,
+                contact_height: first,
+                model_bottom: first + gap,
+                ..Self::default()
+            };
+        }
+
+        let dense_layers = count.div_ceil(2);
+        let base_layers = count - dense_layers;
+        let base_top = first + (base_layers as f64 - 1.0) * height;
+        let dense_top = base_top + (dense_layers as f64 - 1.0) * height;
+        let top = dense_top + height;
+
+        Self { base_layers, dense_layers, height, dense_top, top, contact_height: height, model_bottom: top + gap }
+    }
+
+    /// With the contact.
+    pub fn count(&self) -> usize {
+        self.base_layers + self.dense_layers
+    }
+
+    /// Whether there are layers below the contact.
+    pub fn is_thick(&self) -> bool {
+        self.count() > 1
+    }
+}
+
 impl SupportParams {
     /// Whether walls are asked for. Trees have one anyway.
     pub(crate) fn has_wall_everywhere(&self) -> bool {
@@ -239,6 +330,7 @@ impl SupportParams {
             scale: Scale::default(),
             style: ShapeStyle::Grid,
             tree: None,
+            raft: None,
             line_gap: 2.5,
             angle: 0.0,
             flow: line,
@@ -300,9 +392,25 @@ impl SupportParams {
             && self.angle.is_finite()
             && (1.0..=100.0).contains(&self.first_layer_density)
             && is_length(self.bridges.ratio)
-            && self.tree.is_none_or(|tree| tree.is_usable());
+            && self.tree.is_none_or(|tree| tree.is_usable())
+            && self.raft.is_none_or(|raft| raft.is_usable());
 
         if is_usable { Ok(()) } else { Err(ToolpathError::OutOfRange) }
+    }
+
+    /// How high above the bed the model stands, in millimetres. [`crate::Model::heights`] must be raised by this much.
+    pub fn model_bottom(&self) -> f64 {
+        RaftHeights::new(self).model_bottom
+    }
+
+    /// Whether there are other supports than a raft.
+    pub(crate) fn has_supports(&self) -> bool {
+        self.raft.is_none_or(|raft| !raft.is_alone)
+    }
+
+    /// Without layers of their own height, gaps are as high as some of the model.
+    fn gap(&self, length: f64) -> f64 {
+        if self.has_own_heights { length } else { (length / self.layer_height + EPSILON).round() * self.layer_height }
     }
 
     pub(crate) fn scaled(&self, length: f64) -> f32 {
@@ -356,19 +464,23 @@ pub(crate) struct Sizes {
 
     /// Layers closer than this become one.
     pub least_height: f64,
+
+    /// How high the first layer on the bed is.
     pub first_layer: f64,
+    pub raft: RaftHeights,
 }
 
 impl Sizes {
+    /// The lowest top of a layer that holds up the model. Nothing but the raft is below its contact.
+    pub fn lowest_contact(&self) -> f64 {
+        if self.raft.is_thick() { self.raft.top } else { self.first_layer }
+    }
+
     pub fn new(params: &SupportParams, model: &Model) -> Result<Self, ToolpathError> {
         let touches_above = params.top_interface_layers > 0 && params.top_gap == 0.0;
         let touches_below = params.bottom_interface_layers > 0 && (params.bottom_gap == 0.0 || params.top_gap == 0.0);
 
-        let gap = |length: f64, is_none: bool| match (is_none, params.has_own_heights) {
-            (true, _) => 0.0,
-            (false, true) => length,
-            (false, false) => (length / params.layer_height + EPSILON).round() * params.layer_height,
-        };
+        let gap = |length: f64, is_none: bool| if is_none { 0.0 } else { params.gap(length) };
 
         let bottom = if touches_below || !params.has_thick_bridges {
             params.flow.with_ratio(params.bridges.ratio)?
@@ -386,7 +498,8 @@ impl Sizes {
             bottom_gap: gap(params.bottom_gap, touches_below),
             bottom_height: bottom.height().into(),
             least_height,
-            first_layer: model.top(0),
+            first_layer: params.raft.map_or(model.top(0), |raft| raft.first_layer_height),
+            raft: RaftHeights::new(params),
         })
     }
 }
@@ -399,6 +512,9 @@ pub(crate) struct Densities {
 
     /// Of dense layers on it.
     pub bottom: f64,
+
+    /// Of those of a raft.
+    pub raft: f64,
 
     /// Of all others.
     pub base: f64,
@@ -413,6 +529,7 @@ impl Densities {
         Self {
             top: if params.top_interface_layers > 0 { with_gap(params.top_interface_gap) } else { base },
             bottom: with_gap(params.bottom_interface_gap),
+            raft: with_gap(params.top_interface_gap),
             base,
         }
     }

@@ -122,6 +122,10 @@ pub struct InfillParams {
 
     /// Vase mode: there are no tops, and nothing above the bottom layers is filled up.
     pub is_vase: bool,
+
+    /// Layers of a raft below the model, which count where lines turn from layer to layer. With any, no layer of the
+    /// model lies on the bed.
+    pub raft_layers: usize,
 }
 
 /// What a line is for, which decides how wide it is.
@@ -186,6 +190,7 @@ impl InfillParams {
             bridge_density: 100.0,
             internal_bridge_density: 100.0,
             is_vase: false,
+            raft_layers: 0,
         }
     }
 
@@ -261,7 +266,7 @@ impl InfillParams {
             LineKind::Top => widths.top,
         };
 
-        let width = widths.first_layer.filter(|_| layer == 0).unwrap_or(usual);
+        let width = widths.first_layer.filter(|_| self.is_on_bed(layer)).unwrap_or(usual);
 
         Flow::new(width as f32, self.height_of(layer) as f32)
     }
@@ -299,12 +304,16 @@ impl InfillParams {
 
     /// How wide the outer walls of a layer are, in millimetres.
     pub fn outer_wall_width(&self, layer: usize) -> f64 {
-        self.widths.first_layer.filter(|_| layer == 0).unwrap_or(self.widths.outer_wall)
+        self.widths.first_layer.filter(|_| self.is_on_bed(layer)).unwrap_or(self.widths.outer_wall)
     }
 
     /// How high a layer is.
     pub(crate) fn height_of(&self, layer: usize) -> f64 {
-        if layer == 0 { self.first_layer_height } else { self.layer_height }
+        if self.is_on_bed(layer) { self.first_layer_height } else { self.layer_height }
+    }
+
+    fn is_on_bed(&self, layer: usize) -> bool {
+        layer + self.raft_layers == 0
     }
 }
 

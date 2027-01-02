@@ -8,8 +8,8 @@ use crabslicer_geometry::{Bounds, Point, Polygon, Region};
 use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::RegionParams;
 use crabslicer_supports::{
-    BrimRoom, InterfacePattern, PrintedSupport, ShapeStyle, SupportAreas, SupportLayer, SupportParams, Threshold,
-    TreeParams,
+    BrimRoom, InterfacePattern, PrintedSupport, RaftParams, ShapeStyle, SupportAreas, SupportLayer, SupportParams,
+    Threshold, TreeParams,
 };
 use crabslicer_toolpaths::{BridgeLines, Flow, InfillParams, Length, LineWidths, WallParams};
 
@@ -70,8 +70,133 @@ pub fn supports_for(print: &Print, line_width: f64, width: f64) -> SupportParams
     }
 }
 
+/// The same on a raft, where no layer of the model is the first one.
+pub fn on_raft(mut print: Print, params: SupportParams, raft: RaftParams) -> (Print, SupportParams) {
+    print.infill.raft_layers = raft.layers as usize;
+    print.walls.raft_layers = raft.layers as usize;
+    print.surfaces.first_layer_width = None;
+
+    let raft = RaftParams { first_layer_height: print.infill.first_layer_height, ..raft };
+
+    (print, SupportParams { raft: Some(raft), ..params })
+}
+
+/// Rafts of all kinds, below models with and without supports.
+fn prints_on_rafts(plain: (Print, SupportParams), other: (Print, SupportParams), tree: TreeParams) -> Vec<SupportCase> {
+    let all = Threshold::Angle(80.0);
+    let raft = RaftParams { layers: 3, first_layer_height: 0.2, gap: 0.1, expansion: 1.5, is_alone: false };
+    let alone = RaftParams { is_alone: true, ..raft };
+
+    let with = |name, (print, params): (Print, SupportParams), raft| {
+        let (print, params) = on_raft(print, params, raft);
+
+        (name, print, params)
+    };
+
+    let supports = |params| (plain.0, SupportParams { threshold: all, ..params });
+    let uneven = |params| (other.0, SupportParams { threshold: all, ..params });
+    let trees = |tree| SupportParams { tree: Some(tree), ..plain.1 };
+    let other_trees = |tree| SupportParams { tree: Some(tree), ..other.1 };
+
+    vec![
+        with("raft", plain, alone),
+        with("raft, uneven", other, RaftParams { layers: 4, gap: 0.25, ..alone }),
+        with("raft of one layer", plain, RaftParams { layers: 1, ..alone }),
+        with("raft of one layer, touching", other, RaftParams { layers: 1, gap: 0.0, expansion: 0.0, ..alone }),
+        with("raft of two layers", plain, RaftParams { layers: 2, expansion: 0.0, ..alone }),
+        with("raft of five layers, touching", other, RaftParams { layers: 5, gap: 0.0, expansion: 4.0, ..alone }),
+        with(
+            "raft, dense",
+            (
+                plain.0,
+                SupportParams {
+                    top_interface_gap: 0.0,
+                    line_gap: 0.5,
+                    first_layer_density: 40.0,
+                    first_layer_expansion: 0.0,
+                    interface_pattern: InterfacePattern::Concentric,
+                    has_wall: true,
+                    ..plain.1
+                },
+            ),
+            RaftParams { layers: 6, ..alone },
+        ),
+        with(
+            "raft without layers of its own height",
+            (other.0, SupportParams { has_own_heights: false, top_interface_layers: 0, angle: 30.0, ..other.1 }),
+            RaftParams { layers: 2, gap: 0.3, ..alone },
+        ),
+        with("raft, supports", supports(plain.1), raft),
+        with("raft, supports, uneven", uneven(other.1), RaftParams { layers: 2, gap: 0.25, ..raft }),
+        with("raft of one layer, supports", supports(plain.1), RaftParams { layers: 1, ..raft }),
+        with(
+            "raft, supports without layers of their own height",
+            uneven(SupportParams { has_own_heights: false, ..other.1 }),
+            RaftParams { layers: 4, gap: 0.3, ..raft },
+        ),
+        with(
+            "raft, supports, touching",
+            supports(SupportParams { top_gap: 0.0, bottom_gap: 0.0, is_crossed: true, ..plain.1 }),
+            RaftParams { layers: 5, expansion: 0.0, ..raft },
+        ),
+        with(
+            "raft, supports, one layer",
+            uneven(SupportParams { has_own_heights: false, top_gap: 0.0, style: ShapeStyle::Snug, ..other.1 }),
+            RaftParams { layers: 1, expansion: 3.0, ..raft },
+        ),
+        with(
+            "raft, supports on the bed without dense layers",
+            supports(SupportParams {
+                top_interface_layers: 0,
+                is_on_bed_only: true,
+                leaves_out_small: true,
+                ..plain.1
+            }),
+            RaftParams { gap: 0.4, ..raft },
+        ),
+        with(
+            "raft, supports, high layers",
+            uneven(SupportParams {
+                most_height: 0.32,
+                top_interface_layers: 1,
+                has_wall: true,
+                angle: 45.0,
+                ..other.1
+            }),
+            RaftParams { layers: 7, gap: 1.0, ..raft },
+        ),
+        with(
+            "raft, enforced supports",
+            (plain.0, SupportParams { finds_overhangs: false, enforced_layers: 20, ..plain.1 }),
+            RaftParams { layers: 2, ..raft },
+        ),
+        with("raft, tree settings", (plain.0, trees(tree)), alone),
+        with("raft, trees", supports(trees(tree)), raft),
+        with("raft, trees, uneven", uneven(other_trees(tree)), RaftParams { layers: 4, gap: 0.7, ..raft }),
+        with("raft of one layer, trees", supports(trees(tree)), RaftParams { layers: 1, ..raft }),
+        with(
+            "raft, filled trees",
+            uneven(other_trees(TreeParams { is_filled: true, walls: 2, ..tree })),
+            RaftParams { layers: 2, expansion: 0.0, ..raft },
+        ),
+        with(
+            "raft, trees, touching",
+            supports(SupportParams { top_gap: 0.0, has_own_heights: false, ..trees(tree) }),
+            RaftParams { layers: 5, expansion: 5.0, ..raft },
+        ),
+        with(
+            "raft, trees without dense layers",
+            uneven(SupportParams { top_interface_layers: 0, ..other_trees(TreeParams { walls: 1, ..tree }) }),
+            raft,
+        ),
+    ]
+}
+
+/// A name, and what is printed in which way.
+type SupportCase = (&'static str, Print, SupportParams);
+
 /// Settings that between them reach every part of the search for what needs support, and of the way down.
-pub fn supported_prints() -> Vec<(&'static str, Print, SupportParams)> {
+pub fn supported_prints() -> Vec<SupportCase> {
     let walls = WallParams::usual(0.4, 0.2).expect(EXPECT);
     let usual = InfillParams::usual(0.4, 0.2);
 
@@ -97,7 +222,7 @@ pub fn supported_prints() -> Vec<(&'static str, Print, SupportParams)> {
     let snug = ShapeStyle::Snug;
     let all = Threshold::Angle(80.0);
 
-    vec![
+    let mut prints = vec![
         ("supports", plain, of_plain),
         ("supports, uneven", other, SupportParams { threshold: Threshold::Angle(45.0), angle: 30.0, ..of_other }),
         ("supports, snug", plain, SupportParams { style: snug, threshold: all, ..of_plain }),
@@ -332,7 +457,25 @@ pub fn supported_prints() -> Vec<(&'static str, Print, SupportParams)> {
             thick,
             SupportParams { threshold: all, bottom_interface_layers: 0, has_wall: true, ..of_thick },
         ),
-    ]
+    ];
+
+    // Lines as wide as of a large nozzle.
+    let wide =
+        LineWidths { outer_wall: 0.7, inner_wall: 0.7, sparse: 0.7, solid: 0.7, top: 0.7, first_layer: Some(0.875) };
+
+    let large = InfillParams { first_layer_height: 0.35, widths: wide, ..InfillParams::usual(0.7, 0.35) };
+    let large = Print::new(large, WallParams::usual(0.7, 0.35).expect(EXPECT)).expect(EXPECT);
+    let of_large = SupportParams { line_gap: 4.5, top_interface_gap: 0.9, ..supports_for(&large, 0.7, 0.875) };
+
+    for (name, tree) in [("raft, wide lines", None), ("raft, wide lines, tree settings", Some(tree))] {
+        let raft = RaftParams { layers: 6, first_layer_height: 0.35, gap: 0.25, expansion: 1.5, is_alone: true };
+        let (print, params) = on_raft(large, SupportParams { tree, ..of_large }, raft);
+        prints.push((name, print, params));
+    }
+
+    prints.append(&mut prints_on_rafts((plain, of_plain), (other, of_other), tree));
+
+    prints
 }
 
 /// The lines after the numbers that reference/slice_mesh.cpp reads.
@@ -384,8 +527,19 @@ pub fn support_lines(params: &SupportParams) -> String {
 
     let walls = if params.tree.is_some() { tree.walls } else { u32::from(params.has_wall) };
 
+    let raft = params.raft.unwrap_or(RaftParams {
+        layers: 0,
+        first_layer_height: 0.0,
+        gap: 0.1,
+        expansion: 1.5,
+        is_alone: false,
+    });
+
     let settings = [
-        ("enable_support", yes(true)),
+        ("enable_support", yes(!raft.is_alone)),
+        ("raft_layers", raft.layers.to_string()),
+        ("raft_contact_distance", raft.gap.to_string()),
+        ("raft_expansion", raft.expansion.to_string()),
         ("support_type", kind.to_owned()),
         ("support_style", style.to_owned()),
         ("support_base_pattern_spacing", params.line_gap.to_string()),
