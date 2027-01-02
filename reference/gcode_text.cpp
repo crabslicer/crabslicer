@@ -18,6 +18,7 @@
 #include "gcode_text.hpp"
 #include "infill.hpp"
 #include "job.hpp"
+#include "parts.hpp"
 #include "settings.hpp"
 #include "support_areas.hpp"
 #include "walls.hpp"
@@ -357,8 +358,7 @@ static std::vector<Part> read_parts(const std::vector<ExPolygons> &layers)
     return parts;
 }
 
-// The bottom and the top of each layer, as PrintObject::slice() makes them without ranges of other heights.
-static std::vector<coordf_t> layers_of(double model_height)
+std::vector<double> layers_of(double model_height)
 {
     PrintConfig       print;
     PrintObjectConfig object;
@@ -441,12 +441,16 @@ static void check_heights(const std::vector<double> &layers, const float *middle
 }
 
 void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float> &middles,
-                 const std::vector<double> &numbers, double model_height, const char *heading)
+                 const std::vector<double> &numbers, double model_height, const MeshSlicingParamsEx &params, const char *heading)
 {
     Print *all = nullptr;
 
     for (const Part &part : read_parts(layers)) {
         job_text.object = all ? all->m_objects.size() : 0;
+
+        if (job_text.texts.count("height") != 0)
+            model_height = std::stod(job_text.text("height", job_text.object));
+
         std::vector<double> own;
         bool                is_whole = false;
 
@@ -464,23 +468,40 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float>
         if (!own.empty() && own.size() != 2 * part.layers.size())
             fail("the number of layers of object", all ? all->m_objects.size() : 0, double(part.layers.size()), double(own.size() / 2));
 
-        FilledPrint  filled = make_filled_print(part.layers, numbers, own);
+        std::optional<SplitObject> split;
+        WallSettings               settings = read_infill_settings(numbers);
+        read_settings(settings.print, settings.object, settings.region, numbers);
+
+        if (job_text.texts.count("parts") != 0) {
+            size_t from, to;
+            std::istringstream(job_text.text("parts", job_text.object)) >> from >> to;
+            const float *first = middles.data() + part.first;
+            split = split_object({ first, first + part.layers.size() }, params, settings.print, settings.object,
+                                 settings.region, from, to);
+        }
+
+        FilledPrint  filled = make_filled_print(part.layers, numbers, own, split ? &*split : nullptr);
         PrintObject &object = *filled.object;
-        PrintRegion &region = *object.m_shared_regions->all_regions.front();
 
         if (!all)
             all = filled.print;
 
-        Point shift = read_settings(all->m_config, object.m_config, region.m_config, numbers);
+        Point shift = read_settings(all->m_config, object.m_config, settings.region, numbers);
         all->m_objects.push_back(&object);
 
-        // Objects with the same settings share them.
-        auto same = std::find_if(all->m_print_regions.begin(), all->m_print_regions.end(),
-                                 [&region](const PrintRegion *other) { return other->config() == region.config(); });
-        region.m_print_region_id = int(same - all->m_print_regions.begin());
+        for (const auto &region : object.m_shared_regions->all_regions) {
+            // Parts have theirs already, and some have others than the object.
+            if (!split)
+                region->m_config = settings.region;
 
-        if (same == all->m_print_regions.end())
-            all->m_print_regions.push_back(&region);
+            // Regions with the same settings share them, also those of other objects.
+            auto same = std::find_if(all->m_print_regions.begin(), all->m_print_regions.end(),
+                                     [&region](const PrintRegion *other) { return other->config() == region->config(); });
+            region->m_print_region_id = int(same - all->m_print_regions.begin());
+
+            if (same == all->m_print_regions.end())
+                all->m_print_regions.push_back(region.get());
+        }
 
         object.m_print = all;
         static_cast<ObjectBase&>(object).m_id = ObjectID(all->m_objects.size());
@@ -528,10 +549,11 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float>
         if ((object->has_support() && object->m_layers.size() > 1) || object->has_raft())
             make_supports(*object, nullptr, i);
 
-        for (Layer *layer : object->m_layers) {
-            simplify(layer->get_region(0)->perimeters, resolution);
-            simplify(layer->get_region(0)->fills, resolution);
-        }
+        for (Layer *layer : object->m_layers)
+            for (LayerRegion *region : layer->regions()) {
+                simplify(region->perimeters, resolution);
+                simplify(region->fills, resolution);
+            }
     }
 
     make_brims(print);

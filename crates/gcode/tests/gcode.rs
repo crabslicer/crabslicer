@@ -4,8 +4,8 @@
 //! test_wipe.cpp), as far as they are about what the port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
 use crabslicer_gcode::{
-    AutoBrim, Brim, BrimKind, CustomGcode, Ear, Gcode, GcodeError, GcodeParams, Object, OwnSettings, Solid, make_gcode,
-    measure_first_layer, plan_layers,
+    AutoBrim, Brim, BrimKind, CustomGcode, Ear, Gcode, GcodeError, GcodeParams, Object, OwnSettings, PrintedRegion,
+    Solid, make_gcode, measure_first_layer, plan_layers,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
@@ -48,7 +48,7 @@ fn try_print(
     };
 
     make_gcode(
-        &[Object { solid, walls: &walls, infill: &infill }],
+        &[Object { solid, regions: &[PrintedRegion::whole(&walls, &infill)] }],
         print,
         params,
         &CustomGcode::default(),
@@ -272,7 +272,7 @@ fn stops_when_cancelled_or_given_other_layers() {
         own: None,
     };
 
-    let object = Object { solid, walls: &[], infill: &[] };
+    let object = Object { solid, regions: &[PrintedRegion::whole(&[], &[])] };
 
     assert_eq!(make_gcode(&[object], &print, &params, &custom, &|| false), Err(GcodeError::LayersDiffer));
 }
@@ -308,8 +308,7 @@ fn finishes_each_copy_before_the_next() {
                 ears: &[],
                 own: None,
             },
-            walls: &of_high.0,
-            infill: &of_high.1,
+            regions: &[PrintedRegion::whole(&of_high.0, &of_high.1)],
         },
         Object {
             solid: Solid {
@@ -322,8 +321,7 @@ fn finishes_each_copy_before_the_next() {
                 ears: &[],
                 own: None,
             },
-            walls: &of_low.0,
-            infill: &of_low.1,
+            regions: &[PrintedRegion::whole(&of_low.0, &of_low.1)],
         },
     ];
 
@@ -369,7 +367,7 @@ fn kinds_beside_a_brim(gap: i64, is_combined: bool, speed: f64) -> (Vec<String>,
         own: None,
     };
 
-    let object = Object { solid, walls: &walls, infill: &infill };
+    let object = Object { solid, regions: &[PrintedRegion::whole(&walls, &infill)] };
     let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
 
     assert!(!gcode.layers[1].contains(";TYPE:Brim"));
@@ -571,8 +569,7 @@ fn islands_of_all_copies_are_one_tour() {
             ears: &[],
             own: None,
         },
-        walls: &walls,
-        infill: &infill,
+        regions: &[PrintedRegion::whole(&walls, &infill)],
     };
 
     let gcode = make_gcode(&[object], &print, &params, &CustomGcode::default(), &|| false).unwrap();
@@ -711,6 +708,8 @@ fn objects_have_their_own_speeds() {
 
     let places = [0, 40].map(|x| [Point::new(x * 1_000_000, 0)]);
 
+    let regions = [PrintedRegion::whole(&walls, &infill)];
+
     let object = |number: usize, own| {
         let solid = Solid {
             layers: &layers,
@@ -723,7 +722,7 @@ fn objects_have_their_own_speeds() {
             own,
         };
 
-        Object { solid, walls: &walls, infill: &infill }
+        Object { solid, regions: &regions }
     };
 
     let own = Some(OwnSettings { print: &print, gcode: &gcode });

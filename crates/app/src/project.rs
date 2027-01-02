@@ -8,13 +8,13 @@ use std::sync::Arc;
 use crabslicer_mesh::{Paint, Transform, TriangleMesh};
 use crabslicer_profiles::{Definition, Settings, definition};
 use crabslicer_project::{BrimEar, Copy, Object, Part, PartKind, Project, combined};
-use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Mat3, Vec3};
 
 use crate::ear;
-use crate::job::Model;
+use crate::job::{Model, Piece};
 use crate::place::Placement;
 use crate::settings::Changes;
+use crate::zone::Purpose;
 
 /// Of all models together. A file that is small can have more than any computer could draw.
 const MOST_TRIANGLES: usize = 10_000_000;
@@ -49,8 +49,11 @@ pub struct Found {
     pub model: Model,
     pub paint: Paint,
 
-    /// Shapes that say where it should have supports and where not, beside the model as it is in `model`.
-    pub zones: Vec<(Wish, TriangleMesh)>,
+    /// The solid parts that `model` is put together from, if there are several.
+    pub pieces: Vec<Piece>,
+
+    /// Shapes around it, beside the model as it is in `model`.
+    pub zones: Vec<FoundShape>,
 
     /// Discs of brim: where the middle of each is beside the model as it is in `model`, and its radius.
     pub ears: Vec<(Vec3, f32)>,
@@ -60,6 +63,15 @@ pub struct Found {
 
     /// From the corner of the bed, unlike on a plate.
     pub placements: Vec<Placement>,
+}
+
+/// A part that is not printed itself.
+pub struct FoundShape {
+    pub purpose: Purpose,
+    pub mesh: TriangleMesh,
+
+    /// What is printed otherwise inside.
+    pub settings: Changes,
 }
 
 impl Opening {
@@ -97,8 +109,7 @@ impl Opening {
             }
 
             let has = |kind: PartKind| object.parts.iter().any(|part| part.kind == kind);
-            note(has(PartKind::Negative), "Negative parts, which cut something out");
-            note(has(PartKind::Modifier), "Modifiers, which have other settings inside");
+            note(!has_usual_order(object), "The order of parts: a cut or a modifier is before a model in the file");
             note(has(PartKind::Seam) || object.parts.iter().any(|part| part.has_seam), "Where seams should be");
             note(object.parts.iter().any(|part| part.has_colors), "Colors");
             note(object.parts.iter().any(|part| part.has_fuzzy_skin), "Painted fuzzy skin");
@@ -175,16 +186,34 @@ fn is_solid(part: &Part) -> bool {
     part.kind == PartKind::Model && !part.mesh.triangles.is_empty()
 }
 
-fn wish(part: &Part) -> Option<Wish> {
+/// Shapes go over all solid parts here. OrcaSlicer sorts parts like that too, but reads files as they are.
+fn has_usual_order(object: &Object) -> bool {
+    let mut others =
+        object.parts.iter().skip_while(|part| !matches!(part.kind, PartKind::Negative | PartKind::Modifier));
+
+    !others.any(is_solid)
+}
+
+fn purpose(part: &Part) -> Option<Purpose> {
     match part.kind {
-        PartKind::SupportWanted => Some(Wish::Wanted),
-        PartKind::SupportBlocked => Some(Wish::Blocked),
-        _ => None,
+        PartKind::SupportWanted => Some(Purpose::Wanted),
+        PartKind::SupportBlocked => Some(Purpose::Blocked),
+        PartKind::Negative => Some(Purpose::Cut),
+        PartKind::Modifier => Some(Purpose::Modify),
+        PartKind::Model | PartKind::Seam => None,
     }
 }
 
-/// What an object has of its own. Its parts can have more, which is used if it is the same for all of them.
-fn own_settings(object: &Object, unused: &mut BTreeSet<String>) -> Changes {
+/// What an object and its parts are printed with that is not as in the settings of the project.
+struct Own {
+    object: Changes,
+
+    /// Of each part, also of those that are not solid.
+    parts: Vec<Changes>,
+}
+
+/// What all solid parts have is the object's.
+fn own_settings(object: &Object, unused: &mut BTreeSet<String>) -> Own {
     let mut unknown = Vec::new();
 
     let mut usable = |texts: &[(String, String)], may_differ: fn(&Definition) -> bool| {
@@ -205,25 +234,26 @@ fn own_settings(object: &Object, unused: &mut BTreeSet<String>) -> Changes {
     };
 
     let mut own = usable(&object.settings, Definition::may_differ_per_object);
-    let solids = object.parts.iter().filter(|part| is_solid(part));
-    let of_parts: Vec<Changes> = solids.map(|part| usable(&part.settings, Definition::may_differ_per_part)).collect();
+    let all = object.parts.iter();
+    let mut parts: Vec<Changes> = all.map(|part| usable(&part.settings, Definition::may_differ_per_part)).collect();
+    let solids: Vec<usize> = (0..parts.len()).filter(|&part| is_solid(&object.parts[part])).collect();
 
-    match &of_parts[..] {
-        [first, others @ ..] if others.iter().all(|other| other == first) => own.extend(first.clone()),
-        _ => {
-            unused.insert("Settings of one part alone".into());
-        }
+    if let [first, others @ ..] = &solids[..]
+        && others.iter().all(|&other| parts[other] == parts[*first])
+    {
+        own.extend(parts[*first].clone());
+        solids.iter().for_each(|&part| parts[part].clear());
     }
 
     if !unknown.is_empty() {
         unused.insert(format!("Settings of an object that could not be understood: {}", unknown.join(", ")));
     }
 
-    own
+    Own { object: own, parts }
 }
 
 fn is_used(part: &Part) -> bool {
-    is_solid(part) || wish(part).is_some()
+    is_solid(part) || purpose(part).is_some()
 }
 
 /// Copies that are only turned and scaled share a model. One that is mirrored or stretched gets its own.
@@ -278,9 +308,12 @@ fn add(
 fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeSet<String>) -> Result<Found, String> {
     let mut whole = TriangleMesh::new(Vec::new(), Vec::new());
     let mut paint = Paint::default();
+    let Own { object: settings, parts: mut own } = own_settings(object, unused);
+    let mut pieces = Vec::new();
 
-    for part in object.parts.iter().filter(|part| is_solid(part)) {
+    for (part, own) in object.parts.iter().zip(&mut own).filter(|(part, _)| is_solid(part)) {
         let first = whole.triangles.len();
+        pieces.push(Piece { triangles: part.mesh.triangles.len(), settings: std::mem::take(own) });
         let is_mirrored = append(&mut whole, part, transform);
 
         if is_mirrored && !part.supports.is_empty() {
@@ -301,7 +334,8 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
         before.zip(model.mesh.vertices.first()).map_or(Vec3::ZERO, |(from, to)| Vec3::from(*to) - Vec3::from(from));
     let mut zones = Vec::new();
 
-    for (part, wish) in object.parts.iter().filter_map(|part| Some((part, wish(part)?))) {
+    for (part, settings) in object.parts.iter().zip(own) {
+        let Some(purpose) = purpose(part) else { continue };
         let mut mesh = TriangleMesh::new(Vec::new(), Vec::new());
         append(&mut mesh, part, transform);
 
@@ -310,7 +344,7 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
         }
 
         if !mesh.triangles.is_empty() {
-            zones.push((wish, mesh));
+            zones.push(FoundShape { purpose, mesh, settings });
         }
     }
 
@@ -323,9 +357,11 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
 
     let ears = usable.into_iter().map(|ear| (placed(transform, ear.at) + moved, ear.radius)).collect();
 
-    let settings = own_settings(object, unused);
+    if pieces.len() < 2 {
+        pieces.clear();
+    }
 
-    Ok(Found { model, paint, zones, ears, settings, placements: Vec::new() })
+    Ok(Found { model, pieces, paint, zones, ears, settings, placements: Vec::new() })
 }
 
 /// Where the corners of a part are.
@@ -512,7 +548,7 @@ mod tests {
         plate.add_found(found, Some([100.0; 2]), [200.0; 2]);
         let zones: Vec<_> = plate.items()[0].zones().collect();
 
-        assert_eq!((zones.len(), zones[0].1), (1, Wish::Blocked));
+        assert_eq!((zones.len(), zones[0].1), (1, Purpose::Blocked));
 
         // Turned with the model, so behind it now instead of to its right.
         let (low, high) = zones[0]
@@ -597,7 +633,10 @@ mod tests {
             let mut unused = BTreeSet::new();
             let own = own_settings(&object, &mut unused);
 
-            (own.into_iter().map(|(key, text)| format!("{key} {text}")).collect::<Vec<_>>().join(", "), unused.len())
+            (
+                own.object.into_iter().map(|(key, text)| format!("{key} {text}")).collect::<Vec<_>>().join(", "),
+                unused.len(),
+            )
         };
 
         // A part has no brim of its own.
@@ -606,7 +645,33 @@ mod tests {
         assert_eq!(used(&[&[]]), ("wall_loops 5".into(), 1));
         assert_eq!(used(&[more]), ("wall_loops 1".into(), 1));
         assert_eq!(used(&[more, more]), ("wall_loops 1".into(), 1));
-        assert_eq!(used(&[more, &[]]), ("wall_loops 5".into(), 2));
+        assert_eq!(used(&[more, &[]]), ("wall_loops 5".into(), 1));
+    }
+
+    #[test]
+    fn modifiers_cuts_and_parts_keep_what_they_have() {
+        let with = |kind, loops: &str| Part {
+            settings: vec![("wall_loops".into(), loops.into()), ("brim_width".into(), "9".into())],
+            ..part(kind, [0.0, 0.0, 10.0])
+        };
+
+        let plain = copy([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let (model, other) = (with(PartKind::Model, "4"), part(PartKind::Model, [30.0, 0.0, 10.0]));
+        let (cut, modifier) = (with(PartKind::Negative, "5"), with(PartKind::Modifier, "6"));
+        let (found, unused) = added(&object(vec![model, other, cut, modifier]), &[plain]);
+        let loops = |settings: &Changes| settings.iter().map(|(key, text)| format!("{key} {text}")).collect::<String>();
+        let pieces: Vec<_> = found[0].pieces.iter().map(|piece| loops(&piece.settings)).collect();
+        let zones: Vec<_> = found[0].zones.iter().map(|zone| (zone.purpose, loops(&zone.settings))).collect();
+
+        assert!(unused.is_empty(), "{unused:?}");
+        assert!(found[0].settings.is_empty());
+        assert_eq!(pieces, ["wall_loops 4", ""]);
+        assert_eq!(zones, [(Purpose::Cut, "wall_loops 5".into()), (Purpose::Modify, "wall_loops 6".into())]);
+
+        // That goes over the model too here, which it does not in OrcaSlicer.
+        let object = object(vec![with(PartKind::Modifier, "6"), with(PartKind::Model, "4")]);
+
+        assert!(!has_usual_order(&object));
     }
 
     #[test]

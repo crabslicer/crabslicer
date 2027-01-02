@@ -12,6 +12,7 @@ use crabslicer_slicing::LayerHeights;
 use super::close_ends::join_close_ends;
 use super::patterns::{Filled, Filling};
 use super::{InfillParams, LineKind, Pattern};
+use crate::regions::by_region;
 use crate::solid::{FillArea, FillKind};
 use crate::{Flow, Length, SAFETY_OFFSET, ToolpathError, for_each_layer, polygons, subtract_safely};
 
@@ -31,6 +32,27 @@ pub struct Infill {
     pub keeps_order: bool,
 }
 
+/// How an object is filled where it has one set of settings.
+#[derive(Clone, Copy, Debug)]
+pub struct FillStyle<'a> {
+    pub params: &'a InfillParams,
+    pub speeds: LineSpeeds,
+}
+
+/// What lines are printed with. It makes no difference to where they are, but areas that are filled alike are only
+/// filled together when this is the same too.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LineSpeeds {
+    pub top: f32,
+    pub bridge: f32,
+    pub internal_bridge: f32,
+    pub sparse: f32,
+    pub solid: f32,
+
+    /// How much is pressed out for sparse lines, of what they need.
+    pub sparse_flow: f64,
+}
+
 /// All that decides how areas are filled. Those for which it is the same are filled together.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Style {
@@ -48,11 +70,16 @@ struct Style {
     anchor: f32,
     longest_anchor: f32,
     flow: Flow,
+
+    /// Zero for bottoms: OrcaSlicer doesn't tell their speeds apart.
+    speed: f32,
+    flow_ratio: f64,
 }
 
 impl Style {
     /// `None` when the area is left empty.
-    fn new(area: &FillArea, layer: usize, params: &InfillParams) -> Option<Self> {
+    fn new(area: &FillArea, layer: usize, style: &FillStyle) -> Option<Self> {
+        let FillStyle { params, speeds } = style;
         let is_sparse = area.kind == FillKind::Sparse;
         let is_bridge = !params.is_on_bed(layer) && matches!(area.kind, FillKind::Bridge | FillKind::InternalBridge);
 
@@ -108,6 +135,15 @@ impl Style {
             anchor: if is_sparse { anchor(params.anchor).min(longest_anchor) } else { 1000.0 },
             longest_anchor,
             flow,
+            speed: match kind {
+                FillKind::Top => speeds.top,
+                FillKind::Bottom => 0.0,
+                FillKind::Bridge => speeds.bridge,
+                FillKind::InternalBridge => speeds.internal_bridge,
+                FillKind::Sparse => speeds.sparse,
+                FillKind::Solid => speeds.solid,
+            },
+            flow_ratio: if is_sparse { speeds.sparse_flow } else { 1.0 },
         })
     }
 
@@ -152,6 +188,8 @@ impl Style {
             .then_with(|| compare(&numbers(self), &numbers(other)).unwrap_or(Ordering::Equal))
             .then_with(|| self.is_bridge.cmp(&other.is_bridge))
             .then_with(|| kind(self).cmp(&kind(other)))
+            .then_with(|| self.speed.total_cmp(&other.speed))
+            .then_with(|| self.flow_ratio.total_cmp(&other.flow_ratio))
     }
 
     fn fill(
@@ -189,20 +227,26 @@ impl Style {
 /// Areas that are filled the same way.
 struct Group {
     style: Style,
+
+    /// The first of an object's regions that has any of them. The lines belong to it.
+    owner: usize,
     regions: Vec<Region>,
 }
 
-fn group_areas(areas: &[FillArea], layer: usize, params: &InfillParams) -> Result<Vec<Group>, ClipError> {
+/// `areas` are those of each region.
+fn group_areas(areas: &[&[FillArea]], layer: usize, styles: &[FillStyle]) -> Result<Vec<Group>, ClipError> {
     let mut groups: Vec<Group> = Vec::new();
 
-    for area in areas {
-        let Some(style) = Style::new(area, layer, params) else {
-            continue;
-        };
+    for (owner, (areas, style)) in areas.iter().zip(styles).enumerate() {
+        for area in *areas {
+            let Some(style) = Style::new(area, layer, style) else {
+                continue;
+            };
 
-        match groups.binary_search_by(|group| group.style.compare(&style)) {
-            Ok(index) => groups[index].regions.push(area.region.clone()),
-            Err(index) => groups.insert(index, Group { style, regions: vec![area.region.clone()] }),
+            match groups.binary_search_by(|group| group.style.compare(&style)) {
+                Ok(index) => groups[index].regions.push(area.region.clone()),
+                Err(index) => groups.insert(index, Group { style, owner, regions: vec![area.region.clone()] }),
+            }
         }
     }
 
@@ -227,11 +271,17 @@ fn group_areas(areas: &[FillArea], layer: usize, params: &InfillParams) -> Resul
     Ok(groups)
 }
 
-fn fill_layer(areas: &[FillArea], place: (usize, f64), params: &InfillParams) -> Result<Vec<Infill>, ToolpathError> {
-    let number = place.0 + params.raft_layers;
-    let mut infill = Vec::new();
+fn fill_layer(
+    areas: &[&[FillArea]],
+    place: (usize, f64),
+    styles: &[FillStyle],
+) -> Result<Vec<Vec<Infill>>, ToolpathError> {
+    let mut infill: Vec<Vec<Infill>> = styles.iter().map(|_| Vec::new()).collect();
 
-    for Group { style, regions } in group_areas(areas, place.0, params)? {
+    for Group { style, owner, regions } in group_areas(areas, place.0, styles)? {
+        let params = styles[owner].params;
+        let number = place.0 + params.raft_layers;
+
         for region in regions {
             let Filled { mut paths, spacing } = style.fill(&region, (number, place.1), params)?;
 
@@ -250,7 +300,7 @@ fn fill_layer(areas: &[FillArea], place: (usize, f64), params: &InfillParams) ->
 
             paths.retain(|path| path.len() > 1);
 
-            infill.push(Infill { kind: style.kind, flow, paths, is_reversible, keeps_order });
+            infill[owner].push(Infill { kind: style.kind, flow, paths, is_reversible, keeps_order });
         }
     }
 
@@ -262,16 +312,16 @@ fn fill_layer(areas: &[FillArea], place: (usize, f64), params: &InfillParams) ->
 /// As in OrcaSlicer, layers of a raft do not count here. With an odd number of them, the lines that are printed go the
 /// other way.
 pub(super) fn sparse_lines(
-    areas: &[FillArea],
+    areas: &[&[FillArea]],
     place: (usize, f64),
-    params: &InfillParams,
+    styles: &[FillStyle],
 ) -> Result<Vec<Vec<Point>>, ToolpathError> {
     let mut lines = Vec::new();
 
-    for Group { style, regions } in group_areas(areas, place.0, params)? {
+    for Group { style, owner, regions } in group_areas(areas, place.0, styles)? {
         if style.kind == FillKind::Sparse {
             for region in regions {
-                lines.append(&mut style.fill(&region, place, params)?.paths);
+                lines.append(&mut style.fill(&region, place, styles[owner].params)?.paths);
             }
         }
     }
@@ -288,27 +338,44 @@ pub fn make_infill(
     params: &InfillParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Vec<Infill>>, ToolpathError> {
-    params.check()?;
-    check_places(areas)?;
+    let style = FillStyle { params, speeds: LineSpeeds::default() };
 
-    if heights.count() != areas.len() {
+    Ok(make_region_infill(&[areas], heights, &[style], is_cancelled)?.pop().unwrap_or_default())
+}
+
+/// As [`make_infill`], for the areas from [`crate::find_region_fill_areas`]. Lines through several regions belong to the
+/// first of them.
+pub fn make_region_infill(
+    areas: &[&[Vec<FillArea>]],
+    heights: &LayerHeights,
+    styles: &[FillStyle],
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Vec<Vec<Infill>>>, ToolpathError> {
+    styles.iter().try_for_each(|style| style.params.check())?;
+    check_places(areas.iter().copied().flatten().flatten())?;
+
+    if areas.len() != styles.len() || areas.iter().any(|areas| areas.len() != heights.count()) {
         return Err(ToolpathError::LayersDiffer);
     }
 
-    for_each_layer(areas.len(), |layer| {
+    let layers = for_each_layer(heights.count(), |layer| {
         if is_cancelled() {
             return Err(ToolpathError::Cancelled);
         }
 
-        fill_layer(&areas[layer], (layer, heights.top(layer)), params)
-    })
+        let areas: Vec<&[FillArea]> = areas.iter().map(|areas| &areas[layer][..]).collect();
+
+        fill_layer(&areas, (layer, heights.top(layer)), styles)
+    })?;
+
+    Ok(by_region(layers, styles.len()))
 }
 
 /// So far from the origin, products of coordinates still fit in 64 bits.
 const MAX_COORDINATE: i64 = 1_500_000_000;
 
-pub(super) fn check_places(areas: &[Vec<FillArea>]) -> Result<(), ToolpathError> {
-    let mut points = areas.iter().flatten().flat_map(|area| &area.region.outline.points);
+pub(super) fn check_places<'a>(areas: impl Iterator<Item = &'a FillArea>) -> Result<(), ToolpathError> {
+    let mut points = areas.flat_map(|area| &area.region.outline.points);
     let is_near = |value: i64| (-MAX_COORDINATE..=MAX_COORDINATE).contains(&value);
 
     if points.all(|point| is_near(point.x) && is_near(point.y)) { Ok(()) } else { Err(ToolpathError::OutOfRange) }

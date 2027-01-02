@@ -10,6 +10,7 @@ mod flow;
 mod infill;
 mod order;
 mod paths;
+mod regions;
 mod solid;
 mod top;
 mod travel;
@@ -23,11 +24,13 @@ use crabslicer_geometry::{Polygon, Region};
 pub use arachne::VariableWidth;
 pub use flow::{BridgeLines, Flow};
 pub use infill::{
-    Infill, InfillParams, LineWidths, Pattern, SupportFilling, SupportPattern, find_fill_areas, make_infill,
+    FillStyle, Infill, InfillParams, LineSpeeds, LineWidths, Pattern, SupportFilling, SupportPattern, find_fill_areas,
+    find_region_fill_areas, make_infill, make_region_infill,
 };
 pub use order::{order_by_distance, order_with_directions};
 pub use paths::{order_outside_in, shorten};
-pub use solid::{FillArea, FillKind};
+pub use regions::{WallRegion, anchor_bridges, make_region_walls, unite_regions};
+pub use solid::{FillArea, FillKind, FillRegion};
 pub use travel::{order_round_trip, order_with_least_travel};
 pub use walls::{
     Flows, LayerWalls, Length, LoopKind, OverhangReversal, WallDirection, WallKind, WallLoop, WallParams, WallPath,

@@ -212,7 +212,7 @@ impl WallParams {
         })
     }
 
-    fn check(&self) -> Result<(), ToolpathError> {
+    pub(crate) fn check(&self) -> Result<(), ToolpathError> {
         let is_usable = |length: f64| length >= 0.0 && self.scale.scaled(length) <= MAX_LENGTH;
         let lengths = [self.nozzle_diameter, self.infill_width, self.resolution];
         let percents = [self.infill_density, self.infill_overlap, self.top_bottom_infill_overlap];
@@ -247,7 +247,7 @@ impl WallParams {
     }
 
     /// What of a layer is wide enough to be printed. The rest holds nothing up.
-    fn printable(&self, regions: &[Region]) -> Result<Vec<Region>, ClipError> {
+    pub(crate) fn printable(&self, regions: &[Region]) -> Result<Vec<Region>, ClipError> {
         let least = self.nozzle_diameter / LEAST_CLASSIC_WALL;
 
         let least = match &self.variable_width {
@@ -267,6 +267,11 @@ impl WallParams {
         let half = self.scale.scaled(least / 2.0) as f32;
 
         offset_twice(regions, -half, half, Corner::default())
+    }
+
+    /// The lines of a layer of the model.
+    pub(crate) fn flows_of(&self, layer: usize) -> Flows {
+        if layer + self.raft_layers == 0 { self.first_layer_flows } else { self.flows }
     }
 
     fn is_vase(&self, layer: usize) -> bool {
@@ -440,14 +445,14 @@ pub(crate) struct Layer<'a> {
 }
 
 impl<'a> Layer<'a> {
-    fn new(
+    pub(crate) fn new(
         index: usize,
         near: Neighbours<'a>,
         params: &'a WallParams,
         is_cancelled: &'a (dyn Fn() -> bool + Sync),
     ) -> Result<Self, ToolpathError> {
         let number = index + params.raft_layers;
-        let flows = if number == 0 { params.first_layer_flows } else { params.flows };
+        let flows = params.flows_of(index);
         let scale = params.scale;
 
         let sizes = Sizes {
@@ -472,7 +477,7 @@ impl<'a> Layer<'a> {
         Ok(Self { index, number, near, params, is_cancelled, flows, narrow, sizes, support })
     }
 
-    fn make(&self, regions: &[Region]) -> Result<LayerWalls, ToolpathError> {
+    pub(crate) fn make(&self, regions: &[Region]) -> Result<LayerWalls, ToolpathError> {
         let mut walls = LayerWalls::default();
 
         if let Some(settings) = self.params.variable_width.filter(|_| !self.params.is_vase(self.index)) {

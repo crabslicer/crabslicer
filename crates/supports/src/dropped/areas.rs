@@ -92,9 +92,8 @@ struct Floor {
 
 fn find_floors(settings: &Settings) -> Result<Vec<Floor>, ToolpathError> {
     for_each(settings.model.layers.len(), |layer| {
-        let of = |kind| settings.model.surfaces[layer].iter().filter(move |surface| surface.kind == kind);
-        let surfaces = of(SurfaceKind::Top).chain(of(SurfaceKind::Bottom));
-        let surfaces: Vec<Polygon> = surfaces.flat_map(|surface| surface.region.polygons()).cloned().collect();
+        let surfaces = [SurfaceKind::Top, SurfaceKind::Bottom].map(|kind| settings.model.outlines_of(layer, kind));
+        let surfaces = surfaces.concat();
 
         Ok(Floor { bounds: Bounds::of_polygons(&surfaces), surfaces })
     })

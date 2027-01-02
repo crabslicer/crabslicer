@@ -86,6 +86,10 @@ static void print(const ExtrusionEntity &entity, size_t number)
     if (auto *line = dynamic_cast<const ExtrusionMultiPath*>(&entity))
         return print(line->paths, "line", line->inset_idx, number);
 
+    // What is left of a wall that was cut.
+    if (auto *path = dynamic_cast<const ExtrusionPath*>(&entity))
+        return print({ *path }, "line", path->inset_idx, number);
+
     const auto &loop = dynamic_cast<const ExtrusionLoop&>(entity);
     const char *kind = loop.loop_role() == elrHole ? "hole" : loop.loop_role() == elrInternal ? "innermost" : "outline";
     print(loop.paths, kind, loop.inset_idx, number);
@@ -159,6 +163,17 @@ WallSettings read_wall_settings(const std::vector<double> &numbers)
     return settings;
 }
 
+void print_walls(const ExtrusionEntityCollection &walls)
+{
+    for (const ExtrusionEntity *island : walls.entities) {
+        printf("island\n");
+        size_t count = 0;
+
+        for (const ExtrusionEntity *entity : dynamic_cast<const ExtrusionEntityCollection&>(*island).entities)
+            print(*entity, count ++);
+    }
+}
+
 void print_walls(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers, const char *heading)
 {
     WallSettings settings = read_wall_settings(numbers);
@@ -204,13 +219,7 @@ void print_walls(const std::vector<ExPolygons> &layers, const std::vector<double
 
         printf("%s", heading);
 
-        for (const ExtrusionEntity *island : walls.entities) {
-            printf("island\n");
-            size_t count = 0;
-
-            for (const ExtrusionEntity *entity : dynamic_cast<const ExtrusionEntityCollection&>(*island).entities)
-                print(*entity, count ++);
-        }
+        print_walls(walls);
 
         for (const Surface &surface : infill.surfaces)
             print("infill", surface.expolygon);

@@ -109,7 +109,8 @@ impl Settings {
         let foot_radius = scaled(FOOT_DIAMETER) / 2;
 
         let side_gap = scaled(params.side_gap);
-        let least_side_gap = side_gap.min(scaled(0.5 * f64::from(params.outer_wall.width())));
+        let widths = model.regions.iter().map(|region| f64::from(region.lines.outer_wall.width()));
+        let least_side_gap = side_gap.min(scaled(0.5 * widths.fold(0.0, f64::max)));
         let touches_above = params.top_gap < EPSILON;
         let least_side_gap = if touches_above { least_side_gap.max(scaled(0.1)) } else { least_side_gap };
         let in_layers = |gap: f64| (scaled(gap) as f64 / layer_height as f64).round() as usize;

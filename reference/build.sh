@@ -46,7 +46,7 @@ FLAGS+=(-isystem "$DEPS/include" -isystem "$DEPS/include/eigen3")
 # counts on another header for <sstream>.
 FLAGS+=(-include no_step.hpp -include sstream)
 
-FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp supports.cpp support_areas.cpp trees.cpp branches.cpp)
+FILES=(slice_mesh.cpp clip.cpp profiles.cpp times.cpp parts.cpp surfaces.cpp walls.cpp infill.cpp gcode_text.cpp spline.cpp supports.cpp support_areas.cpp trees.cpp branches.cpp)
 
 for name in "${PLAIN[@]}"; do
     FILES+=("$SOURCE/src/libslic3r/$name.cpp")
@@ -183,6 +183,16 @@ grep -q 'selector.get_facets_strict(type)' build/asked_supports.inc
 grep -q 'bitstream.insert\|bitstream.push_back' build/asked_supports.inc
 grep -q 'merge_layers\[i\] = true' build/asked_supports.inc
 
+# How an object of several parts is split into regions, for parts.cpp. There are no printers with a belt here.
+{
+    awk '/^(class LayerRanges|static inline bool model_volume_solid_or_modifier|static inline Transform3f trafo_for_bbox|static PrintObjectRegions::BoundingBox transformed_its_bbox2d|static void transformed_its_bboxes_in_z_ranges|void update_volume_bboxes|const PrintObjectRegions::BoundingBox\* find_volume_extents|PrintObjectRegions::BoundingBox find_modifier_volume_extents|static PrintObjectRegions\* generate_print_object_regions)/ { inside = 1 } inside { print } /^};?$/ { inside = 0 }' \
+        "$SOURCE/src/libslic3r/PrintApply.cpp"
+    awk '/^static .*(slice_volume|model_volume_needs_slicing|slice_volumes_inner|volume_slices_find_by_id|overlap_in_xy|layer_range_first|layer_range_next|slices_to_regions)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+        "$SOURCE/src/libslic3r/PrintObjectSlice.cpp" | sed '/BeltSliceStrategy::apply_preslice_transforms/d'
+} | sed "s/std::sort(/$SORT(/g" | copy build/object_regions.inc
+grep -q 'get_create_region(std::move(config))' build/object_regions.inc
+grep -q 'closing_ex(expolygons' build/object_regions.inc
+
 # What an automatic brim wants to know of the material and the speeds.
 awk '/^void Model::set(PrintSpeedTable|ExtruderParams)\(|^double Model::(findMaxSpeed|getThermalLength)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
     "$SOURCE/src/libslic3r/Model.cpp" | copy build/model_brim.inc
@@ -232,7 +242,7 @@ for file in "${FILES[@]}"; do
     case "$file" in
     */Tree*) newer+=(build/Support/Tree*.hpp) ;;
     */*) ;;
-    *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc build/support_grid.inc build/asked_supports.inc build/Support/Tree*) ;;
+    *) newer+=(*.hpp build/detect_surfaces_type.inc build/make_skirt.inc build/model_brim.inc build/support_grid.inc build/asked_supports.inc build/object_regions.inc build/Support/Tree*) ;;
     esac
     if [ ! -e "$object" ] || [ -n "$(find "${newer[@]}" -newer "$object")" ]; then
         while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.1; done

@@ -6,15 +6,15 @@ use std::collections::BTreeMap;
 
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, Gcode, GcodeParams,
-    LiftKind, Object, OtherFlowRatios, OwnSettings, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures,
-    starts_with_lines,
+    LiftKind, Object, OtherFlowRatios, OwnSettings, PrintedRegion, Retraction, Skirt, Solid, SpeedShare, Speeds,
+    Temperatures, starts_with_lines,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::Plan;
 use crabslicer_slicing::{LayerHeights, find_surfaces};
 use crabslicer_supports::{
-    BrimRoom, InterfacePattern, Model, PrintedSupport, RaftParams, Requests, ShapeStyle, SupportParams, Threshold,
-    TreeKind, TreeParams, draw_supports, find_support_areas,
+    BrimRoom, InterfacePattern, Model, ModelRegion, PrintedSupport, RaftParams, Requests, ShapeStyle, SupportParams,
+    Threshold, TreeKind, TreeParams, draw_supports, find_support_areas,
 };
 use crabslicer_toolpaths::{
     Infill, InfillParams, LayerWalls, Length, LineWidths, OverhangReversal, Pattern, VariableWidth, WallParams,
@@ -61,17 +61,17 @@ impl<'a> MadePart<'a> {
 
         let Place { bed, size } = place;
 
-        let model = Model {
-            heights: &heights,
+        let region = ModelRegion {
             layers,
             surfaces: &surfaces,
             walls: &walls,
             areas: &areas,
             fills: &infill,
-            bed,
-            size: *size,
-            requests: &Requests::default(),
+            lines: print.lines(),
         };
+
+        let model =
+            Model { heights: &heights, layers, regions: &[region], bed, size: *size, requests: &Requests::default() };
 
         let supports = match supports {
             Some(params) => draw_supports(&model, find_support_areas(&model, params, &never)?, params, &never)?,
@@ -95,7 +95,12 @@ impl<'a> MadePart<'a> {
         })
     }
 
-    pub fn object(&self) -> Object<'_> {
+    pub fn region(&self) -> [PrintedRegion<'_>; 1] {
+        [PrintedRegion::whole(&self.walls, &self.infill)]
+    }
+
+    /// `regions` is what [`Self::region`] gives.
+    pub fn object<'b>(&'b self, regions: &'b [PrintedRegion<'b>]) -> Object<'b> {
         let solid = Solid {
             layers: self.layers,
             heights: &self.heights,
@@ -107,7 +112,7 @@ impl<'a> MadePart<'a> {
             own: self.own.map(|plan| OwnSettings { print: &plan.infill, gcode: &plan.gcode }),
         };
 
-        Object { solid, walls: &self.walls, infill: &self.infill }
+        Object { solid, regions }
     }
 }
 
@@ -130,7 +135,7 @@ pub fn part_lines(parts: &[Part]) -> String {
 }
 
 /// The settings of supports as the reference reads them, over its numbers.
-pub fn lines_with_supports(params: &GcodeParams, supports: &SupportParams) -> String {
+pub fn lines_with_supports(print: &Print, params: &GcodeParams, supports: &SupportParams) -> String {
     let GcodeParams { speeds, cooling, flow, .. } = params;
 
     let small = match speeds.small_supports {
@@ -167,7 +172,7 @@ pub fn lines_with_supports(params: &GcodeParams, supports: &SupportParams) -> St
     }
 
     // The numbers have the brim.
-    let of_supports = support_lines(supports);
+    let of_supports = support_lines(print, supports);
     let of_supports = of_supports.lines().filter(|line| !line.starts_with("setting\tbrim_")).map(str::to_owned);
     let others = settings.iter().map(|(name, value)| format!("setting\t{name}\t{value}"));
 

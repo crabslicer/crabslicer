@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use crabslicer_mesh::Color;
 use crabslicer_profiles::{Brand, Plan, Settings};
-use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
 use crabslicer_view::{Camera, LineKind, Moment, Picture, Shown, Standing, View};
 use eframe::egui::{
@@ -38,7 +37,7 @@ use crate::task::Task;
 use crate::theme::{self, Icon, Look};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::update::Updates;
-use crate::zone::{Form, Zone};
+use crate::zone::{Form, Purpose, Zone};
 
 /// How wide or deep a bed may be, in millimetres.
 const MOST_BED: f64 = 10_000.0;
@@ -131,6 +130,11 @@ const EARS: Icon = &[
     &[[7.0, 4.0], [17.0, 4.0], [17.0, 15.0], [7.0, 15.0], [7.0, 4.0]],
     &[[7.0, 12.0], [4.5, 12.7], [2.7, 14.5], [2.0, 17.0], [2.7, 19.5], [4.5, 21.3], [7.0, 22.0], [9.5, 21.3]],
     &[[9.5, 21.3], [11.3, 19.5], [12.0, 17.0], [11.5, 15.0]],
+];
+/// A box, and another one in the corner of it.
+const MODIFY: Icon = &[
+    &[[11.0, 19.0], [4.0, 19.0], [4.0, 4.0], [19.0, 4.0], [19.0, 11.0]],
+    &[[11.0, 11.0], [21.0, 11.0], [21.0, 21.0], [11.0, 21.0], [11.0, 11.0]],
 ];
 const ARRANGE: Icon = &[
     &[[4.0, 4.0], [11.0, 4.0], [11.0, 11.0], [4.0, 11.0], [4.0, 4.0]],
@@ -264,6 +268,12 @@ enum Mode {
     Printer,
 }
 
+/// Shows a line with this name, and what is added to its right.
+type AddRow<'a> = dyn Fn(&mut Ui, &str, &mut dyn FnMut(&mut Ui)) + 'a;
+
+/// Shows a number with its unit, this wide. Gives whether it has changed.
+type AddNumber<'a> = dyn Fn(&mut Ui, &mut f32, &str, f32) -> bool + 'a;
+
 /// What a pointer on the model does.
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
@@ -271,6 +281,7 @@ enum Tool {
     Rotate,
     LayFlat,
     Paint,
+    Modify,
     Ears,
 }
 
@@ -290,6 +301,13 @@ struct Brush {
 
     /// Where it would paint, and how wide that is on the screen.
     spot: Option<(Pos2, f32)>,
+}
+
+/// What the Modify tool puts into a model.
+struct Modifying {
+    /// None if it takes them away.
+    purpose: Option<Purpose>,
+    form: Form,
 }
 
 /// What the Ears tool does.
@@ -432,11 +450,15 @@ pub struct App {
     grabbed: Option<Grabbed>,
     turning: Option<Turning>,
     brush: Brush,
+    modifying: Modifying,
     ears: EarTool,
     tab: Tab,
 
     /// Whether the panel shows the settings of what is selected, and not those of all.
     is_for_selected: bool,
+
+    /// Or of the shape that is selected, if it has any.
+    is_for_shape: bool,
     search: String,
     list: Option<OpenList>,
     layer: usize,
@@ -595,9 +617,11 @@ impl App {
             grabbed: None,
             turning: None,
             brush: Brush { color: Color::WANTED, radius: 2.0, form: None, carried: None, last: None, spot: None },
+            modifying: Modifying { purpose: Some(Purpose::Modify), form: Form::Box },
             ears: EarTool { radius: 5.0, carried: None },
             tab: Tab::Strength,
             is_for_selected: false,
+            is_for_shape: true,
             search: String::new(),
             list: None,
             layer: 0,
@@ -1218,7 +1242,10 @@ impl App {
             let is_dim = is_any_selected && !self.plate.is_selected(item.id);
             let color = if is_dim { color.lerp_to_gamma(look.bed, 0.45) } else { color };
 
-            Standing { shape: item.shape, at: item.at(), color: theme::screen(color), opacity: 1.0 }
+            // So that shapes inside can be seen.
+            let opacity = if is_preparing && self.tool == Some(Tool::Modify) { 0.45 } else { 1.0 };
+
+            Standing { shape: item.shape, at: item.at(), color: theme::screen(color), opacity }
         });
 
         let marks = self.plate.items().iter().filter(|_| is_preparing).flat_map(|item| {
@@ -1232,8 +1259,14 @@ impl App {
         let chosen = self.shown_zone();
 
         let zones = self.plate.items().iter().filter(|_| is_preparing).flat_map(|item| {
-            item.zones().map(move |(zone, wish, solid)| {
-                let color = theme::PAINTS[usize::from(wish == Wish::Blocked)];
+            item.zones().map(move |(zone, purpose, solid)| {
+                let color = match purpose {
+                    Purpose::Wanted => theme::PAINTS[0],
+                    Purpose::Blocked => theme::PAINTS[1],
+                    Purpose::Cut => theme::PARTS[0],
+                    Purpose::Modify => theme::PARTS[1],
+                };
+
                 let opacity = if chosen == Some([item.id, zone]) { 0.65 } else { 0.35 };
 
                 Standing { shape: solid.shape, at: item.at(), color: theme::screen(color), opacity }
@@ -1514,9 +1547,34 @@ impl App {
 
     /// The selected shape, while shapes are what the tool is for.
     fn shown_zone(&self) -> Option<[u64; 2]> {
-        let is_for_shapes = self.mode == Mode::Prepare && self.tool == Some(Tool::Paint) && self.brush.form.is_some();
+        let is_for_supports = self.plate.zone()?.purpose.wish().is_some();
 
-        self.plate.selected_zone().filter(|_| is_for_shapes)
+        let is_for_it = match self.tool {
+            Some(Tool::Paint) => is_for_supports && self.brush.form.is_some(),
+            Some(Tool::Modify) => !is_for_supports,
+            _ => false,
+        };
+
+        self.plate.selected_zone().filter(|_| self.mode == Mode::Prepare && is_for_it)
+    }
+
+    /// What the next shape is for. None if it takes them away.
+    fn purpose(&self) -> Option<Purpose> {
+        match (self.tool, self.brush.color) {
+            (Some(Tool::Modify), _) => self.modifying.purpose,
+            (_, Color::WANTED) => Some(Purpose::Wanted),
+            (_, Color::BLOCKED) => Some(Purpose::Blocked),
+            // It erases.
+            _ => None,
+        }
+    }
+
+    /// The shape under the pointer that the tool is for.
+    fn pick_shape(&self, eye: Place, direction: Place) -> Option<([u64; 2], Place)> {
+        match self.tool {
+            Some(Tool::Modify) => self.plate.pick_part(eye, direction),
+            _ => self.plate.pick_zone(eye, direction),
+        }
     }
 
     /// Puts shapes around models, selects them, moves them, or takes them away.
@@ -1526,19 +1584,14 @@ impl App {
 
         let ray = |pointer| picture.ray(from_middle(rect, pointer) / half_of(rect));
 
-        let wish = match self.brush.color {
-            Color::WANTED => Some(Wish::Wanted),
-            Color::BLOCKED => Some(Wish::Blocked),
-            // It erases.
-            _ => None,
-        };
+        let purpose = self.purpose();
 
         if response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let (eye, direction) = ray(pointer);
 
-            match (self.plate.pick_zone(eye, direction), wish) {
+            match (self.pick_shape(eye, direction), purpose) {
                 (Some((zone, _)), Some(_)) => self.select_zone(zone),
                 (Some((zone, _)), None) => self.plate.delete_zone(zone),
                 (None, _) => {
@@ -1546,14 +1599,15 @@ impl App {
                     self.plate.select_zone(None);
                     self.plate.select(hit.as_ref().map(|hit| hit.id), false);
 
-                    if let (Some(hit), Some(wish)) = (hit, wish) {
-                        self.plate.add_zone(&hit, form, wish);
+                    if let (Some(hit), Some(purpose)) = (hit, purpose) {
+                        self.plate.add_zone(&hit, form, purpose);
+                        self.is_for_shape = true;
                     }
                 }
             }
         }
 
-        let moves_camera = wish.is_none() || ui.input(|input| input.modifiers.shift);
+        let moves_camera = purpose.is_none() || ui.input(|input| input.modifiers.shift);
 
         if response.drag_started_by(PointerButton::Primary) && !moves_camera {
             let pressed = ui.input(|input| input.pointer.press_origin());
@@ -1561,7 +1615,7 @@ impl App {
             let found = pressed.and_then(|pointer| {
                 let (eye, direction) = ray(pointer);
 
-                self.plate.pick_zone(eye, direction)
+                self.pick_shape(eye, direction)
             });
 
             if let Some((zone, from)) = found {
@@ -1594,9 +1648,9 @@ impl App {
         } else if let Some(pointer) = response.hover_pos().filter(|_| !response.dragged()) {
             let (eye, direction) = ray(pointer);
 
-            if self.plate.pick_zone(eye, direction).is_some() {
-                ui.set_cursor_icon(if wish.is_some() { CursorIcon::Grab } else { CursorIcon::PointingHand });
-            } else if wish.is_some() && self.plate.pick(eye, direction).is_some() {
+            if self.pick_shape(eye, direction).is_some() {
+                ui.set_cursor_icon(if purpose.is_some() { CursorIcon::Grab } else { CursorIcon::PointingHand });
+            } else if purpose.is_some() && self.plate.pick(eye, direction).is_some() {
                 ui.set_cursor_icon(CursorIcon::Crosshair);
             }
         }
@@ -1606,9 +1660,16 @@ impl App {
     fn select_zone(&mut self, zone: [u64; 2]) {
         self.plate.select_zone(Some(zone));
 
-        if let Some(Zone { form, wish, .. }) = self.plate.zone() {
-            self.brush.form = Some(form);
-            self.brush.color = if wish == Wish::Wanted { Color::WANTED } else { Color::BLOCKED };
+        self.is_for_shape = true;
+
+        let Some(Zone { form, purpose, .. }) = self.plate.zone() else { return };
+
+        match purpose {
+            Purpose::Wanted | Purpose::Blocked => {
+                self.brush.form = Some(form);
+                self.brush.color = if purpose == Purpose::Wanted { Color::WANTED } else { Color::BLOCKED };
+            }
+            Purpose::Cut | Purpose::Modify => self.modifying = Modifying { purpose: Some(purpose), form },
         }
     }
 
@@ -1754,6 +1815,14 @@ impl App {
         }
 
         self.brush.last = None;
+
+        if self.tool == Some(Tool::Modify) {
+            self.grabbed = None;
+            self.use_shapes(ui, response, rect, picture, self.modifying.form);
+
+            return None;
+        }
+
         self.brush.carried = None;
 
         let ray = |pointer: egui::Pos2| {
@@ -2025,6 +2094,16 @@ impl App {
                         }
                     });
 
+                    group(ui, "Parts", &mut |ui| {
+                        let is_chosen = self.tool == Some(Tool::Modify);
+                        let modify = theme::tool(ui, look, MODIFY, "Modify", is_chosen, !self.plate.is_empty());
+                        let hint = "Put shapes with other settings inside, or that cut something out";
+
+                        if modify.on_hover_text(hint).clicked() {
+                            self.tool = (!is_chosen).then_some(Tool::Modify);
+                        }
+                    });
+
                     group(ui, "Supports", &mut |ui| {
                         let is_chosen = self.tool == Some(Tool::Paint);
                         let paint = theme::tool(ui, look, PAINT, "Paint", is_chosen, !self.plate.is_empty());
@@ -2049,12 +2128,14 @@ impl App {
                             self.arrange();
                         }
 
-                        if theme::tool(ui, look, UNDO_ICON, "Undo", false, self.plate.can_undo()).clicked() {
+                        // In a narrow window there are only the shortcuts.
+                        if ui.available_width() > 52.0
+                            && theme::tool(ui, look, UNDO_ICON, "Undo", false, self.plate.can_undo()).clicked()
+                        {
                             self.undo();
                         }
 
-                        // In a narrow window there is only the shortcut.
-                        if ui.available_width() > 76.0
+                        if ui.available_width() > 52.0
                             && theme::tool(ui, look, REDO_ICON, "Redo", false, self.plate.can_redo()).clicked()
                         {
                             self.redo();
@@ -2304,16 +2385,20 @@ impl App {
             };
 
             let selected = self.plate.selected().count();
-            let is_own = self.is_for_selected && selected > 0;
+            let of_shape = self.shown_zone().and_then(|_| self.plate.zone_settings().cloned());
+            let is_of_shape = of_shape.is_some() && self.is_for_shape;
+            let is_own = (self.is_for_selected && selected > 0) || is_of_shape;
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
 
                 if theme::tab(ui, look, "All objects", !is_own).clicked() {
                     self.is_for_selected = false;
+                    self.is_for_shape = false;
                 }
 
                 let name = match selected {
+                    _ if of_shape.is_some() => "Object".to_owned(),
                     0 | 1 => "Selected object".to_owned(),
                     _ => format!("{selected} selected"),
                 };
@@ -2321,18 +2406,34 @@ impl App {
                 ui.add_enabled_ui(selected > 0, |ui| {
                     let hint = "Settings that go over those of all objects";
 
-                    if theme::tab(ui, look, &name, is_own).on_hover_text(hint).clicked() {
+                    if theme::tab(ui, look, &name, is_own && !is_of_shape).on_hover_text(hint).clicked() {
                         self.is_for_selected = true;
+                        self.is_for_shape = false;
                     }
                 });
+
+                if of_shape.is_some() {
+                    let hint = "Settings of what of the object is inside the shape";
+
+                    if theme::tab(ui, look, "Shape", is_of_shape).on_hover_text(hint).clicked() {
+                        self.is_for_shape = true;
+                    }
+                }
             });
 
             // Those of all are what those of one object go over.
-            let with_changes = is_own.then(|| settings::changed(plan, &self.changes));
+            let mut beneath = self.changes.clone();
+
+            if let Some(item) = self.plate.only_selected().filter(|_| is_of_shape) {
+                beneath.extend(item.settings().clone());
+            }
+
+            let with_changes = is_own.then(|| settings::changed(plan, &beneath));
             let usual = with_changes.as_ref().unwrap_or(&plan.settings);
 
-            let before = match self.plate.selected().next() {
-                Some(item) if is_own => item.settings().clone(),
+            let before = match (of_shape.filter(|_| is_of_shape), self.plate.selected().next()) {
+                (Some(own), _) => own,
+                (None, Some(item)) if is_own => item.settings().clone(),
                 _ => self.changes.clone(),
             };
 
@@ -2355,13 +2456,33 @@ impl App {
 
             ui.separator();
 
+            let changed = self.plate.selected().map(Item::changed_pieces).sum::<usize>();
+
+            if is_own && !is_of_shape && changed > 0 {
+                ui.horizontal(|ui| {
+                    let text = match changed {
+                        1 => "One part has settings of its own".to_owned(),
+                        _ => format!("{changed} parts have settings of their own"),
+                    };
+
+                    ui.label(RichText::new(text).color(look.dim));
+
+                    if ui.button("Reset").on_hover_text("All parts get the settings of the object").clicked() {
+                        self.plate.clear_pieces();
+                    }
+                });
+
+                ui.separator();
+            }
+
+            let may_differ = if is_of_shape { settings::may_differ_in_part } else { settings::may_differ };
             let footer = if changes.is_empty() { 0.0 } else { 42.0 };
             let height = ui.available_height() - footer;
 
             ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink(false).show(ui, |ui| {
                 let rows = ROWS
                     .iter()
-                    .filter(|row| !is_own || row.key().is_some_and(settings::may_differ))
+                    .filter(|row| !is_own || row.key().is_some_and(may_differ))
                     .filter(|row| if search.is_empty() { row.tab == self.tab } else { row.matches(&search) });
 
                 let mut last = None;
@@ -2378,7 +2499,9 @@ impl App {
                 }
 
                 if last.is_none() {
-                    let text = if is_own && search.is_empty() {
+                    let text = if is_of_shape && search.is_empty() {
+                        "All of these are the same for the whole object."
+                    } else if is_own && search.is_empty() {
                         "All of these are the same for the whole print."
                     } else {
                         "No setting has that name."
@@ -2432,6 +2555,8 @@ impl App {
 
             if !is_own {
                 self.changes = after;
+            } else if is_of_shape && after != before {
+                self.plate.set_zone_settings(after);
             } else if after != before {
                 // Of several models, only what was changed becomes the same.
                 self.plate.change_settings(|own| {
@@ -2441,6 +2566,50 @@ impl App {
                 });
             }
         });
+    }
+
+    /// The size and the place of a shape.
+    fn show_zone(&mut self, ui: &mut Ui, before: Zone, row: &AddRow, number: &AddNumber) {
+        let mut zone = before;
+        let [x, y] = self.bed.middle;
+        // As the printer counts.
+        let corner = Place::new(x, y, 0.0);
+        let mut at = (zone.middle + corner).to_array();
+
+        for (name, values, hint) in [
+            ("Sides", &mut zone.size, "Width, depth and height in millimetres"),
+            ("At", &mut at, "X, Y and Z of the middle in millimetres"),
+        ] {
+            row(ui, name, &mut |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+
+                // From the right.
+                for value in values.iter_mut().rev() {
+                    ui.scope(|ui| number(ui, value, "", 52.0)).response.on_hover_text(hint);
+                }
+            });
+        }
+
+        row(ui, "Turn", &mut |ui| {
+            if ui.add_sized([62.0, 28.0], egui::Button::new("Remove")).clicked()
+                && let Some(zone) = self.plate.selected_zone()
+            {
+                self.plate.delete_zone(zone);
+            }
+
+            number(ui, &mut zone.turn, "°", 72.0);
+        });
+
+        let at = Place::from(at) - corner;
+
+        // Back and forth, a place is not exactly what it was.
+        if !at.abs_diff_eq(before.middle, 1e-3) {
+            zone.middle = at;
+        }
+
+        if zone != before {
+            self.set_zone(zone);
+        }
     }
 
     fn show_object(&mut self, ui: &mut Ui, look: &Look, free: Rect) {
@@ -2469,6 +2638,14 @@ impl App {
                 };
 
                 2 + own + usize::from(!has_supports)
+            }
+            // What they are for and their form, and then the same as above.
+            (Some(Tool::Modify), _) => {
+                if zone.is_some() {
+                    5
+                } else {
+                    4
+                }
             }
             // How wide they are, a line of help, and to take them away.
             (Some(Tool::Ears), _) => 3 + usize::from(!has_painted_brim),
@@ -2573,7 +2750,7 @@ impl App {
                         ui.label(RichText::new("Click the side to put on the bed").color(look.dim));
                     }
                     // For more than one model too.
-                    Some(Tool::Paint | Tool::Ears) => {}
+                    Some(Tool::Paint | Tool::Modify | Tool::Ears) => {}
                 }
 
                 if placement != before {
@@ -2629,6 +2806,61 @@ impl App {
                             settings::choose("brim_type", "painted", &plan.settings, &mut self.changes);
                             self.plate.change_settings(|own| _ = own.remove("brim_type"));
                         }
+                    });
+                }
+            }
+
+            if self.tool == Some(Tool::Modify) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                    for (name, purpose, hint) in [
+                        ("Settings", Some(Purpose::Modify), "The model has other settings inside"),
+                        ("Cut out", Some(Purpose::Cut), "Is taken out of the model"),
+                        ("Erase", None, "Take away what is there"),
+                    ] {
+                        let button = egui::Button::selectable(self.modifying.purpose == purpose, name);
+
+                        if ui.add_sized([68.0, 28.0], button).on_hover_text(hint).clicked() {
+                            self.modifying.purpose = purpose;
+                            // It is for the next shape.
+                            self.plate.select_zone(None);
+                        }
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                    for form in Form::ALL {
+                        let button = egui::Button::selectable(self.modifying.form == form, form.name());
+
+                        if ui.add_sized([68.0, 28.0], button).clicked() {
+                            self.modifying.form = form;
+                            self.plate.select_zone(None);
+                        }
+                    }
+                });
+
+                if let Some(zone) = zone {
+                    self.show_zone(ui, zone, &row, &number);
+                } else {
+                    let text = match self.modifying.purpose {
+                        None => "Click a shape to take it away",
+                        Some(_) => "Click a model to put one there",
+                    };
+
+                    let is_part = |purpose: Purpose| purpose.wish().is_none();
+                    let has_parts = self.plate.selected().flat_map(Item::zones).any(|(_, purpose, _)| is_part(purpose));
+
+                    row(ui, text, &mut |_| {});
+
+                    row(ui, "", &mut |ui| {
+                        ui.add_enabled_ui(has_parts, |ui| {
+                            if ui.add_sized([90.0, 28.0], egui::Button::new("Erase all")).clicked() {
+                                self.plate.clear_zones(is_part);
+                            }
+                        });
                     });
                 }
             }
@@ -2700,48 +2932,7 @@ impl App {
                         row(ui, text, &mut |_| {});
                         row(ui, "", &mut |ui| clear(ui, &mut self.plate));
                     }
-                    (Some(_), Some(before)) => {
-                        let mut zone = before;
-                        let [x, y] = self.bed.middle;
-                        // As the printer counts.
-                        let corner = Place::new(x, y, 0.0);
-                        let mut at = (zone.middle + corner).to_array();
-
-                        for (name, values, hint) in [
-                            ("Sides", &mut zone.size, "Width, depth and height in millimetres"),
-                            ("At", &mut at, "X, Y and Z of the middle in millimetres"),
-                        ] {
-                            row(ui, name, &mut |ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-
-                                // From the right.
-                                for value in values.iter_mut().rev() {
-                                    ui.scope(|ui| number(ui, value, "", 52.0)).response.on_hover_text(hint);
-                                }
-                            });
-                        }
-
-                        row(ui, "Turn", &mut |ui| {
-                            if ui.add_sized([62.0, 28.0], egui::Button::new("Remove")).clicked()
-                                && let Some(zone) = self.plate.selected_zone()
-                            {
-                                self.plate.delete_zone(zone);
-                            }
-
-                            number(ui, &mut zone.turn, "°", 72.0);
-                        });
-
-                        let at = Place::from(at) - corner;
-
-                        // Back and forth, a place is not exactly what it was.
-                        if !at.abs_diff_eq(before.middle, 1e-3) {
-                            zone.middle = at;
-                        }
-
-                        if zone != before {
-                            self.set_zone(zone);
-                        }
-                    }
+                    (Some(_), Some(before)) => self.show_zone(ui, before, &row, &number),
                 }
 
                 if !has_supports {

@@ -16,14 +16,14 @@ use crabslicer_clipper::{
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale, math, signed_area};
 use crabslicer_slicing::LayerHeights;
 
-use super::fills::{check_places, sparse_lines};
+use super::fills::{FillStyle, check_places, sparse_lines};
 use super::line_tree::{Line, LineTree};
 use super::lines::{Path, turn};
 use super::{InfillParams, LineKind};
 use crate::solid::{
-    EPSILON, FillArea, FillKind, closed, difference, intersection, open, polygons_of, regions_of, united,
+    EPSILON, FillArea, FillKind, FillRegion, closed, difference, intersection, open, polygons_of, united,
 };
-use crate::{Flow, LayerWalls, SAFETY_OFFSET, ToolpathError, for_each_layer, polygons, subtract};
+use crate::{Flow, SAFETY_OFFSET, ToolpathError, for_each_layer, polygons, subtract};
 
 /// Threads sink a little, so a bridge needs less room below it than it is high.
 const HEIGHT_NEEDED: f32 = 0.9;
@@ -40,6 +40,8 @@ const SAMPLE_DISTANCE: f64 = 2.0;
 /// A solid area with sparse infill below, and later the bridge that is laid there.
 #[derive(Clone)]
 struct Candidate {
+    /// The region of the object whose infill it is.
+    owner: usize,
     area: Vec<Polygon>,
     angle: f64,
 }
@@ -52,28 +54,22 @@ struct Job {
 
 /// All that is known about the layers, before any bridge is laid.
 struct Layers<'a> {
-    areas: &'a [Vec<FillArea>],
+    /// Of each region in each layer.
+    areas: &'a [Vec<Vec<FillArea>>],
     heights: &'a LayerHeights,
-    walls: &'a [LayerWalls],
-    params: &'a InfillParams,
-
-    /// What bridges are made of, and how far apart its threads are in units.
-    thread: Flow,
-    spacing: f64,
+    regions: &'a [FillRegion<'a>],
 }
 
-/// Replaces solid areas over sparse infill by bridges, and puts solid ones where a bridge above ends.
+/// Replaces solid areas over sparse infill by bridges, and puts solid ones where a bridge above ends. `areas` are those
+/// of each region in each layer.
 pub(super) fn add_bridges(
-    areas: Vec<Vec<FillArea>>,
+    areas: Vec<Vec<Vec<FillArea>>>,
     heights: &LayerHeights,
-    walls: &[LayerWalls],
-    params: &InfillParams,
+    regions: &[FillRegion],
     is_cancelled: &(dyn Fn() -> bool + Sync),
-) -> Result<Vec<Vec<FillArea>>, ToolpathError> {
+) -> Result<Vec<Vec<Vec<FillArea>>>, ToolpathError> {
     let go_on = || if is_cancelled() { Err(ToolpathError::Cancelled) } else { Ok(()) };
-    let thread = params.bridge_flow(true, 1);
-    let spacing = thread.scaled_spacing(params.scale) as f64;
-    let layers = Layers { areas: &areas, heights, walls, params, thread, spacing };
+    let layers = Layers { areas: &areas, heights, regions };
 
     let candidates = for_each_layer(areas.len(), |layer| {
         go_on()?;
@@ -85,7 +81,7 @@ pub(super) fn add_bridges(
         return Ok(areas);
     }
 
-    check_places(&areas)?;
+    check_places(areas.iter().flatten().flatten())?;
 
     let jobs = candidates.into_iter().enumerate().filter(|(_, candidates)| !candidates.is_empty());
     let groups = layers.group(jobs.map(|(layer, candidates)| Job { layer, candidates }).collect())?;
@@ -110,14 +106,49 @@ pub(super) fn add_bridges(
 
     for_each_layer(areas.len(), |layer| {
         go_on()?;
+        let (bridges, above) = (bridges_of[layer].as_deref(), bridges_of[layer + 1].as_deref());
 
-        Ok(layers.put_in(layer, bridges_of[layer].as_deref(), bridges_of[layer + 1].as_deref())?)
+        Ok((0..regions.len()).map(|owner| layers.put_in(layer, owner, bridges, above)).collect::<Result<_, _>>()?)
     })
 }
 
 impl Layers<'_> {
-    fn solid_spacing(&self, layer: usize) -> f64 {
-        self.params.spacing(LineKind::Solid, layer) as f64
+    /// What all regions have in common is taken from this one.
+    fn params(&self) -> &InfillParams {
+        self.regions[0].params
+    }
+
+    fn gap(&self) -> f32 {
+        self.params().scale.scaled(EPSILON) as f32
+    }
+
+    fn solid_spacing(&self, layer: usize, owner: usize) -> f64 {
+        self.regions[owner].params.spacing(LineKind::Solid, layer) as f64
+    }
+
+    /// What the bridges of a region are made of.
+    fn thread(&self, owner: usize) -> Flow {
+        self.regions[owner].params.bridge_flow(true, 1)
+    }
+
+    fn spacing(&self, owner: usize) -> i64 {
+        self.thread(owner).scaled_spacing(self.params().scale)
+    }
+
+    /// The inside of a layer, in all regions.
+    fn inside(&self, layer: usize) -> Result<Vec<Polygon>, ClipError> {
+        let inside: Vec<Polygon> =
+            self.regions.iter().flat_map(|region| polygons(&region.walls[layer].infill)).cloned().collect();
+
+        closed(&inside, self.gap())
+    }
+
+    /// Each area of a layer, with the settings of its region.
+    fn areas_of(&self, layer: usize) -> impl Iterator<Item = (&FillArea, &InfillParams)> {
+        self.areas[layer]
+            .iter()
+            .zip(self.regions)
+            .flat_map(|(areas, region)| areas.iter().map(move |area| (area, region.params)))
     }
 
     fn find_candidates(&self, layer: usize) -> Result<Vec<Candidate>, ClipError> {
@@ -125,25 +156,37 @@ impl Layers<'_> {
             return Ok(Vec::new());
         };
 
-        let solids: Vec<&Region> =
-            self.areas[layer].iter().filter(|area| area.kind == FillKind::Solid).map(|area| &area.region).collect();
+        let solids: Vec<(usize, &Region)> = self.areas[layer]
+            .iter()
+            .enumerate()
+            .flat_map(|(owner, areas)| {
+                areas.iter().filter(|area| area.kind == FillKind::Solid).map(move |area| (owner, &area.region))
+            })
+            .collect();
 
         if solids.is_empty() {
             return Ok(Vec::new());
         }
 
-        let spacing = self.solid_spacing(layer);
-        let is_full = self.params.sparse_density == 100.0;
+        let spacing = self.solid_spacing(layer, 0);
+        let scale = self.params().scale;
 
         // What is held by something solid nearby needs no bridge, and neither does a narrow strip along the walls.
-        let inside: Vec<Polygon> = polygons(&self.walls[below].infill).cloned().collect();
-        let inside = closed(&inside, self.params.scale.scaled(EPSILON) as f32)?;
-        let held = polygons_of(&self.areas[below], |kind| kind != FillKind::Sparse || is_full);
+        let is_held =
+            |area: &FillArea, params: &InfillParams| area.kind != FillKind::Sparse || params.sparse_density == 100.0;
+
+        let held: Vec<Polygon> = self
+            .areas_of(below)
+            .filter(|(area, params)| is_held(area, params))
+            .flat_map(|(area, _)| area.region.polygons().cloned())
+            .collect();
+
         let held = grown(&held, -spacing)?;
-        let inside = grown(&inside, -3.0 * spacing)?;
+        let inside = grown(&self.inside(below)?, -3.0 * spacing)?;
         let reach = (4.0 * spacing) as f32;
 
-        if self.areas[below].iter().all(|area| self.is_dense(area.kind)) && is_covered(&inside, &held, reach)? {
+        if self.areas_of(below).all(|(area, params)| is_dense(area.kind, params)) && is_covered(&inside, &held, reach)?
+        {
             return Ok(Vec::new());
         }
 
@@ -151,7 +194,7 @@ impl Layers<'_> {
 
         let mut candidates = Vec::new();
 
-        for region in solids {
+        for (owner, region) in solids {
             let solid: Vec<Polygon> = region.polygons().cloned().collect();
             let unsupported = intersection(&solid, &floating)?;
             let is_held_partly = area(&unsupported) < area(&solid) - EPSILON;
@@ -161,7 +204,7 @@ impl Layers<'_> {
             }
 
             let mut worth = intersection(&solid, &grown(&unsupported, 4.0 * spacing)?)?;
-            let least = spacing * self.params.scale.scaled(SHORTEST_REST);
+            let least = spacing * scale.scaled(SHORTEST_REST);
 
             for rest in difference(&solid, &grown(&worth, spacing)?)? {
                 if rest.area() < least && rest.area() > spacing * spacing {
@@ -169,33 +212,17 @@ impl Layers<'_> {
                 }
             }
 
-            let worth = closed(&worth, self.params.scale.scaled(EPSILON) as f32)?;
-            candidates.push(Candidate { area: intersection(&worth, &solid)?, angle: 0.0 });
+            let worth = closed(&worth, self.gap())?;
+            candidates.push(Candidate { owner, area: intersection(&worth, &solid)?, angle: 0.0 });
         }
 
         Ok(candidates)
     }
 
-    /// Whether nothing is left open where something of a kind is printed.
-    fn is_dense(&self, kind: FillKind) -> bool {
-        let params = self.params;
-
-        match kind {
-            FillKind::Top => params.top_density == 100.0,
-            FillKind::Bottom => params.bottom_density == 100.0,
-            FillKind::Bridge => params.bridge_density == 100.0,
-            FillKind::Sparse => params.sparse_density == 100.0,
-            // Over sparse infill, a solid area becomes a bridge. One that overlaps itself does not count.
-            FillKind::Solid | FillKind::InternalBridge => {
-                params.bridge_density == 100.0 && params.internal_bridge_density == 100.0
-            }
-        }
-    }
-
     /// Puts together layers so close that a bridge in one could be in the way of a bridge in the next.
     fn group(&self, jobs: Vec<Job>) -> Result<Vec<Vec<Job>>, ClipError> {
-        let height = f64::from(self.thread.height() * HEIGHT_NEEDED);
-        let reach = self.params.scale.scaled(REACH).round() as i64;
+        let height = f64::from(self.thread(0).height() * HEIGHT_NEEDED);
+        let reach = self.params().scale.scaled(REACH).round() as i64;
         let mut groups: Vec<Vec<Job>> = Vec::new();
         let mut covered_before: Vec<Polygon> = Vec::new();
 
@@ -225,7 +252,6 @@ impl Layers<'_> {
     /// Where there is sparse infill below a layer as deep as `height`.
     fn deep_infill(&self, layer: usize, height: f32) -> Result<Vec<Polygon>, ClipError> {
         let bottom = self.heights.top(layer) - f64::from(height * HEIGHT_NEEDED) - EPSILON;
-        let is_full = self.params.sparse_density >= 100.0;
         let (mut sparse, mut others) = (Vec::new(), Vec::new());
 
         for below in (0..layer).rev() {
@@ -233,11 +259,14 @@ impl Layers<'_> {
                 break;
             }
 
-            sparse.extend(regions_of(&self.areas[below], |kind| kind == FillKind::Sparse && !is_full));
-            others.extend(regions_of(&self.areas[below], |kind| kind != FillKind::Sparse || is_full));
+            for (area, params) in self.areas_of(below) {
+                let is_sparse = area.kind == FillKind::Sparse && params.sparse_density < 100.0;
+                let to = if is_sparse { &mut sparse } else { &mut others };
+                to.push(area.region.clone());
+            }
         }
 
-        let gap = self.params.scale.scaled(EPSILON) as f32;
+        let gap = self.gap();
 
         let whole = |regions: &[Region]| {
             offset_twice(&unite(polygons(regions), FillRule::NonZero)?, gap, -gap, Corner::default())
@@ -250,12 +279,17 @@ impl Layers<'_> {
 
     /// `done` are the layers below in the same group.
     fn lay_bridges(&self, job: &Job, done: &[Job]) -> Result<Vec<Candidate>, ToolpathError> {
-        let Self { params, spacing, .. } = *self;
-        let gap = params.scale.scaled(EPSILON) as f32;
+        let scale = self.params().scale;
+        let gap = self.gap();
         let layer = job.layer;
-        let areas = &self.areas[layer];
+        let candidates = in_neighbour_order(&job.candidates);
 
-        let height = self.thread.height() * HEIGHT_NEEDED;
+        let Some(first) = candidates.first() else {
+            return Ok(Vec::new());
+        };
+
+        let spacing = self.spacing(first.owner) as f64;
+        let height = self.thread(first.owner).height() * HEIGHT_NEEDED;
         let bottom = self.heights.top(layer) - f64::from(height) - EPSILON;
 
         let filled: Vec<Polygon> = done
@@ -267,19 +301,29 @@ impl Layers<'_> {
 
         let deep = grown(&difference(&self.deep_infill(layer, height)?, &filled)?, spacing * 1.5)?;
 
-        let tops = polygons_of(areas, |kind| kind == FillKind::Top);
-        let inside: Vec<Polygon> = polygons(&self.walls[layer].infill).cloned().collect();
-        let inside = closed(&inside, gap)?;
-        let room = polygons_of(areas, |kind| matches!(kind, FillKind::Sparse | FillKind::Solid));
+        let all_of = |is_wanted: fn(FillKind) -> bool| -> Vec<Polygon> {
+            self.areas[layer].iter().flat_map(|areas| polygons_of(areas, is_wanted)).collect()
+        };
+
+        let tops = all_of(|kind| kind == FillKind::Top);
+        let inside = self.inside(layer)?;
+        let room = all_of(|kind| matches!(kind, FillKind::Sparse | FillKind::Solid));
         let mut room = intersection(&closed(&room, gap)?, &deep)?;
 
-        let below = sparse_lines(&self.areas[layer - 1], (layer - 1, self.heights.top(layer - 1)), params)?;
+        let below: Vec<&[FillArea]> = self.areas[layer - 1].iter().map(Vec::as_slice).collect();
+
+        let styles: Vec<FillStyle> =
+            self.regions.iter().map(|region| FillStyle { params: region.params, speeds: region.speeds }).collect();
+
+        let below = sparse_lines(&below, (layer - 1, self.heights.top(layer - 1)), &styles)?;
         let anchors = cut_paths(Operation::Intersection, below.iter().map(Vec::as_slice), &grown(&room, -spacing)?)?;
         let deep_inside = grown(&deep, -spacing * 4.5)?;
 
         let mut bridges: Vec<Candidate> = Vec::new();
 
-        for candidate in in_neighbour_order(&job.candidates) {
+        for candidate in candidates {
+            let owner = candidate.owner;
+            let spacing = self.spacing(owner) as f64;
             let whole = grown(&candidate.area, spacing)?;
             let near = trim_to_bounds(&deep, bounds_of(&whole).grown(gap as i64));
             let mut parts = Vec::new();
@@ -304,11 +348,11 @@ impl Layers<'_> {
 
             let edges = [beside(&inside, 1.3)?, beside(&limits, 0.3)?];
             let mut supports: Vec<Path> = edges.iter().flatten().map(open).collect();
-            let mut angle = angle_across(&parts, if anchors.is_empty() { &supports } else { &anchors }, params.scale);
+            let mut angle = angle_across(&parts, if anchors.is_empty() { &supports } else { &anchors }, scale);
             supports.extend(anchors.iter().cloned());
 
             let supports = lines_of(&supports);
-            let mut area = self.reach_supports(&parts, &supports, angle)?;
+            let mut area = self.reach_supports(&parts, &supports, angle, owner)?;
 
             // Bridges beside each other run the same way.
             let around = grown(&area, 3.0 * spacing)?;
@@ -316,7 +360,7 @@ impl Layers<'_> {
             for other in &bridges {
                 if !intersection(&other.area, &around)?.is_empty() {
                     angle = other.angle;
-                    area = self.reach_supports(&parts, &supports, angle)?;
+                    area = self.reach_supports(&parts, &supports, angle, owner)?;
                     break;
                 }
             }
@@ -341,17 +385,23 @@ impl Layers<'_> {
                 room = rest;
             }
 
-            bridges.push(Candidate { area, angle });
+            bridges.push(Candidate { owner, area, angle });
         }
 
         Ok(bridges)
     }
 
     /// Lengthens an area along `angle`, until each thread of the bridge ends on one of `supports`.
-    fn reach_supports(&self, area: &[Polygon], supports: &[Line], angle: f64) -> Result<Vec<Polygon>, ClipError> {
+    fn reach_supports(
+        &self,
+        area: &[Polygon],
+        supports: &[Line],
+        angle: f64,
+        owner: usize,
+    ) -> Result<Vec<Polygon>, ClipError> {
         let turned_by = -angle + PI * 0.5;
-        let spacing = self.thread.scaled_spacing(self.params.scale);
-        let width = self.thread.scaled_width(self.params.scale);
+        let spacing = self.spacing(owner);
+        let width = self.thread(owner).scaled_width(self.params().scale);
 
         let mut area = area.to_vec();
         area.iter_mut().for_each(|polygon| turn(&mut polygon.points, turned_by));
@@ -385,14 +435,15 @@ impl Layers<'_> {
         Ok(result)
     }
 
-    /// The areas of a layer with its bridges in them, and with solid ones along the edges of the bridges above.
+    /// The areas of a region in a layer with its bridges in them, and with solid ones along the edges of the bridges above.
     fn put_in(
         &self,
         layer: usize,
+        owner: usize,
         bridges: Option<&[Candidate]>,
         above: Option<&[Candidate]>,
     ) -> Result<Vec<FillArea>, ClipError> {
-        let areas = &self.areas[layer];
+        let areas = &self.areas[layer][owner];
 
         if bridges.is_none() && above.is_none() {
             return Ok(areas.clone());
@@ -403,13 +454,14 @@ impl Layers<'_> {
         let mut edges = Vec::new();
 
         for bridge in above.unwrap_or_default() {
-            edges.extend(difference(&bridge.area, &grown(&bridge.area, -self.solid_spacing(layer + 1))?)?);
+            let spacing = self.solid_spacing(layer + 1, bridge.owner);
+            edges.extend(difference(&bridge.area, &grown(&bridge.area, -spacing)?)?);
         }
 
         let all = polygons_of(areas, |_| true);
         let all = offset_polygons_to_regions(&all, SAFETY_OFFSET, Corner::default())?;
         let all: Vec<Polygon> = polygons(&all).cloned().collect();
-        let near_walls = difference(&all, &grown(&all, -self.solid_spacing(layer))?)?;
+        let near_walls = difference(&all, &grown(&all, -self.solid_spacing(layer, owner))?)?;
         let edges = clip_to_regions(Operation::Intersection, &edges, &near_walls, FillRule::NonZero)?;
 
         let sparse = subtract(&polygons_of(areas, |kind| kind == FillKind::Sparse), &bridged)?;
@@ -424,7 +476,7 @@ impl Layers<'_> {
 
         result.extend(sparse.into_iter().map(|region| FillArea::new(FillKind::Sparse, region)));
 
-        for bridge in bridges {
+        for bridge in bridges.iter().filter(|bridge| bridge.owner == owner) {
             let regions = unite(&bridge.area, FillRule::NonZero)?;
 
             result.extend(regions.into_iter().map(|region| FillArea {
@@ -437,6 +489,20 @@ impl Layers<'_> {
         result.extend(solid.into_iter().map(|region| FillArea::new(FillKind::Solid, region)));
 
         Ok(result)
+    }
+}
+
+/// Whether nothing is left open where something of a kind is printed.
+fn is_dense(kind: FillKind, params: &InfillParams) -> bool {
+    match kind {
+        FillKind::Top => params.top_density == 100.0,
+        FillKind::Bottom => params.bottom_density == 100.0,
+        FillKind::Bridge => params.bridge_density == 100.0,
+        FillKind::Sparse => params.sparse_density == 100.0,
+        // Over sparse infill, a solid area becomes a bridge. One that overlaps itself does not count.
+        FillKind::Solid | FillKind::InternalBridge => {
+            params.bridge_density == 100.0 && params.internal_bridge_density == 100.0
+        }
     }
 }
 

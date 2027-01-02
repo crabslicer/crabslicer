@@ -3,12 +3,12 @@
 //! OrcaSlicer's test of supports in its export (test_support_material.cpp), and some on what a print with them needs.
 //! That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
-use crabslicer_gcode::{CustomGcode, Gcode, GcodeParams, Object, Solid, make_gcode, plan_layers};
+use crabslicer_gcode::{CustomGcode, Gcode, GcodeParams, Object, PrintedRegion, Solid, make_gcode, plan_layers};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
 use crabslicer_supports::{
-    Model, PrintedSupport, RaftParams, Requests, SupportLine, SupportParams, SupportPart, SupportPiece, draw_supports,
-    find_support_areas,
+    Model, ModelLines, ModelRegion, PrintedSupport, RaftParams, Requests, SupportLine, SupportParams, SupportPart,
+    SupportPiece, draw_supports, find_support_areas,
 };
 use crabslicer_toolpaths::{Flow, InfillParams, WallParams, find_fill_areas, make_infill, make_walls};
 
@@ -71,13 +71,19 @@ fn print_on_raft(
     let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print, &|| false).unwrap();
     let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
 
-    let model = Model {
-        heights: &heights,
+    let region = ModelRegion {
         layers: &layers,
         surfaces: &surfaces,
         walls: &walls,
         areas: &areas,
         fills: &infill,
+        lines: ModelLines::usual(0.4, 0.2).unwrap(),
+    };
+
+    let model = Model {
+        heights: &heights,
+        layers: &layers,
+        regions: &[region],
         bed: &[],
         size: [100_000_000; 2],
         requests: &Requests::default(),
@@ -97,7 +103,7 @@ fn print_on_raft(
     };
 
     let gcode = make_gcode(
-        &[Object { solid, walls: &walls, infill: &infill }],
+        &[Object { solid, regions: &[PrintedRegion::whole(&walls, &infill)] }],
         &print,
         params,
         &CustomGcode::default(),

@@ -116,15 +116,19 @@ mod web {
     use crabslicer_gcode::Ear;
     use crabslicer_mesh::{Paint, TriangleMesh};
     use crabslicer_profiles::{Settings, definition};
-    use crabslicer_supports::Wish;
     use crabslicer_view::Lines;
     use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
     use wasm_bindgen::prelude::*;
     use web_sys::{Event, MessageEvent, WorkerOptions, WorkerType};
 
     use super::*;
-    use crate::job::{Model, middle_of_bed};
+    use crate::job::{Model, Piece, Shape, middle_of_bed};
     use crate::playback::{Playback, Step};
+    use crate::settings::Changes;
+    use crate::zone::Purpose;
+
+    /// By the numbers that the worker is told.
+    const PURPOSES: [Purpose; 4] = [Purpose::Wanted, Purpose::Blocked, Purpose::Cut, Purpose::Modify];
 
     /// The address of worker.js.
     static SCRIPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -199,19 +203,25 @@ mod web {
     }
 
     /// The vertices, the triangles, the size, the name, the places, what is painted: the number of each triangle and its
-    /// text, the shapes around it: whether supports are wanted there, the vertices, and the triangles, and the ears of its
-    /// brim: the place and the radius of each, and its own settings: each key with its value after it.
+    /// text, the shapes around it: what each is for, the vertices, the triangles, and its settings, the ears of its brim: the
+    /// place and the radius of each, its own settings: each key with its value after it, and its parts: how many triangles
+    /// each has, and its settings.
     fn to_parts(object: &Object) -> Array {
-        let Object { model, paint, zones, ears, settings, places } = object;
+        let Object { model, pieces, paint, zones, ears, settings, places } = object;
         let paint: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
 
-        let zones = zones.iter().map(|(wish, mesh)| {
+        let zones = zones.iter().map(|Shape { purpose, mesh, settings }| {
             Array::of(&[
-                JsValue::from(*wish == Wish::Wanted),
+                JsValue::from(PURPOSES.iter().position(|other| other == purpose).unwrap_or_default() as u32),
                 Float32Array::from(mesh.vertices.as_flattened()).into(),
                 Uint32Array::from(mesh.triangles.as_flattened()).into(),
+                texts_of(settings).into(),
             ])
         });
+
+        let pieces = pieces
+            .iter()
+            .map(|piece| Array::of(&[JsValue::from(piece.triangles as u32), texts_of(&piece.settings).into()]));
 
         let ears: Vec<f32> = ears.iter().flat_map(|&Ear { at: [x, y], radius }| [x, y, radius]).collect();
 
@@ -224,8 +234,21 @@ mod web {
             paint.join("\n").into(),
             zones.collect::<Array>().into(),
             Float32Array::from(&ears[..]).into(),
-            settings.iter().flat_map(|(key, text)| [*key, &text[..]]).map(JsValue::from).collect::<Array>().into(),
+            texts_of(settings).into(),
+            pieces.collect::<Array>().into(),
         ])
+    }
+
+    /// Each key with its value after it.
+    fn texts_of(settings: &Changes) -> Array {
+        settings.iter().flat_map(|(key, text)| [*key, &text[..]]).map(JsValue::from).collect()
+    }
+
+    fn settings_from(parts: &Array, index: u32) -> Changes {
+        let texts: Vec<String> =
+            parts.get(index).unchecked_into::<Array>().iter().filter_map(|text| text.as_string()).collect();
+
+        texts.as_chunks().0.iter().filter_map(|[key, text]| Some((definition(key)?.key, text.clone()))).collect()
     }
 
     /// From its vertices, which are at `index`, and its triangles after them.
@@ -258,25 +281,33 @@ mod web {
 
         let zones = zones.iter().map(|zone| {
             let zone: &Array = zone.unchecked_ref();
-            let wish = if zone.get(0).is_truthy() { Wish::Wanted } else { Wish::Blocked };
+            let purpose = zone.get(0).as_f64().unwrap_or_default() as usize;
 
-            (wish, mesh_from(zone, 1).into())
+            Shape {
+                purpose: PURPOSES.get(purpose).copied().unwrap_or(PURPOSES[0]),
+                mesh: mesh_from(zone, 1).into(),
+                settings: settings_from(zone, 3).into(),
+            }
         });
 
         let ears = floats(7);
         let ears = ears.as_chunks().0.iter().map(|&[x, y, radius]| Ear { at: [x, y], radius });
 
-        let settings = parts.get(8).unchecked_into::<Array>();
-        let settings: Vec<String> = settings.iter().filter_map(|text| text.as_string()).collect();
-        let settings =
-            settings.as_chunks().0.iter().filter_map(|[key, text]| Some((definition(key)?.key, text.clone())));
+        let pieces = parts.get(9).unchecked_into::<Array>();
+
+        let pieces = pieces.iter().map(|piece| {
+            let piece: &Array = piece.unchecked_ref();
+
+            Piece { triangles: piece.get(0).as_f64().unwrap_or_default() as usize, settings: settings_from(piece, 1) }
+        });
 
         Object {
             model,
+            pieces: Arc::new(pieces.collect()),
             paint: paint.into(),
             zones: zones.collect(),
             ears: ears.collect(),
-            settings: Arc::new(settings.collect()),
+            settings: settings_from(parts, 8).into(),
             places: floats(4).as_chunks().0.to_vec(),
         }
     }

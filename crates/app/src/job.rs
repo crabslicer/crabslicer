@@ -2,19 +2,25 @@
 
 //! From a file to G-code, with nothing of the interface.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crabslicer_gcode::{Ear, Own, OwnSettings, PrintedLayer, Solid, make_gcode, plan_layers, starts_with_lines};
+use crabslicer_gcode::{
+    Ear, Own, OwnSettings, PrintedLayer, PrintedRegion, Solid, make_gcode, plan_layers, starts_with_lines,
+};
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
 use crabslicer_simulation::simulate;
-use crabslicer_slicing::{LayerHeights, SliceParams, find_surfaces, slice_regions};
+use crabslicer_slicing::{LayerHeights, Part, PartKind, SliceParams, find_surfaces_among};
 use crabslicer_supports::{
-    Model as Supported, PrintedSupport, Request, Requests, Wish, draw_supports, find_support_areas,
+    Model as Supported, ModelRegion, PrintedSupport, Request, Requests, Wish, draw_supports, find_support_areas,
 };
-use crabslicer_toolpaths::{FillKind, Infill, LayerWalls, WallKind, find_fill_areas, make_infill, make_walls};
+use crabslicer_toolpaths::{
+    FillArea, FillKind, FillRegion, FillStyle, Infill, LayerWalls, WallKind, WallRegion, anchor_bridges,
+    find_region_fill_areas, make_region_infill, make_region_walls, unite_regions,
+};
 use crabslicer_view::glam::Vec3;
 use crabslicer_view::{LineKind, Lines};
 
@@ -22,6 +28,7 @@ use crate::choice::in_words;
 use crate::place::Placement;
 use crate::playback::Playback;
 use crate::settings::{Changes, own_plan};
+use crate::zone::Purpose;
 
 /// How often looking for what needs support asks whether to stop, for each layer.
 const SUPPORT_STEPS: usize = 3;
@@ -108,16 +115,39 @@ pub struct Sliced {
     pub playback: Playback,
 }
 
+/// A solid part of a model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    /// How many triangles of the model are its own, after those of the parts before it.
+    pub triangles: usize,
+
+    /// Go over those of the object.
+    pub settings: Changes,
+}
+
+/// A shape around a model, where it is on the bed if the model is in the middle of that.
+#[derive(Clone, Debug)]
+pub struct Shape {
+    pub purpose: Purpose,
+    pub mesh: Arc<TriangleMesh>,
+
+    /// Of [`Purpose::Modify`]: what is printed otherwise inside.
+    pub settings: Arc<Changes>,
+}
+
 /// A model that is sliced once, and printed in one or more places.
 #[derive(Clone)]
 pub struct Object {
     pub model: Model,
 
+    /// The parts of the model. None if it is just one.
+    pub pieces: Arc<Vec<Piece>>,
+
     /// Where it should have supports, and where not.
     pub paint: Arc<Paint>,
 
-    /// Shapes that say the same, where they are around the model.
-    pub zones: Vec<(Wish, Arc<TriangleMesh>)>,
+    /// Later ones go over those before them.
+    pub zones: Vec<Shape>,
 
     /// Discs of brim, from the middle of the model. Only used if the settings ask for a painted brim.
     pub ears: Vec<Ear>,
@@ -134,6 +164,7 @@ impl Object {
     pub fn alone(model: Model) -> Self {
         Self {
             model,
+            pieces: Arc::default(),
             paint: Arc::default(),
             zones: Vec::new(),
             ears: Vec::new(),
@@ -178,13 +209,15 @@ impl<'a> Share<'a> {
 struct Made {
     layers: Vec<Vec<Region>>,
     heights: LayerHeights,
-    walls: Vec<LayerWalls>,
-    infill: Vec<Vec<Infill>>,
+
+    /// How each region of it is printed. At least one.
+    plans: Vec<Plan>,
+
+    /// The lines of each region, for every layer.
+    walls: Vec<Vec<LayerWalls>>,
+    infill: Vec<Vec<Vec<Infill>>>,
     supports: Vec<PrintedSupport>,
     ears: Vec<Ear>,
-
-    /// If it has settings of its own.
-    own: Option<Plan>,
 
     /// In millimetres.
     model_height: f64,
@@ -212,47 +245,95 @@ impl Made {
         let heights = plan.layer_heights(height);
         // How long a step takes, and how often it asks in each layer, as measured on models that take long.
         let step = |from, to, times: usize| share.part(from, to).steps(times * heights.count());
-        let regions = plan.regions_of(Transform::IDENTITY);
-        let layers = slice_regions(&model.mesh, &heights.middles(), &regions, &step(0.0, 0.05, 2));
-        let layers = layers.map_err(words)?;
-        let surfaces = find_surfaces(&layers, &plan.surfaces, &step(0.05, 0.1, 1)).map_err(words)?;
-        // Fitting the widths of the walls takes longer, and is asked about less often.
-        let (walled, times) = if plan.walls.variable_width.is_some() { (0.4, 2) } else { (0.2, 4) };
-        let walls = make_walls(&layers, &plan.walls, &step(0.1, walled, times)).map_err(words)?;
+        let Parts { meshes, settings } = parts_of(object);
+        let parts: Vec<Part> =
+            meshes.iter().map(|(kind, mesh)| Part { kind: *kind, mesh, transform: Transform::IDENTITY }).collect();
 
-        if walls.iter().all(|layer| layer.islands.iter().all(Vec::is_empty)) {
+        let own_of = |part: usize| -> Vec<(String, String)> {
+            settings[part].iter().map(|(key, text)| ((*key).to_owned(), text.clone())).collect()
+        };
+
+        let arrangement =
+            plan.arrange(&parts, own_of).map_err(|error| format!("{}: {}", model.name, in_words(error)))?;
+        let of_parts = plan.regions_of(Transform::IDENTITY);
+        let steps = step(0.0, 0.05, 3 * parts.len());
+        let original = arrangement.slice(&parts, &heights.middles(), &of_parts, &steps).map_err(words)?;
+        let plans = arrangement.settings;
+        let count = plans.len();
+        let layers = unite_regions(&original).map_err(words)?;
+        let of_walls: Vec<_> = plans.iter().map(|plan| &plan.walls).collect();
+        let anchored = anchor_bridges(&original, &layers, &of_walls).map_err(words)?;
+        let steps = step(0.05, 0.1, count);
+
+        let surfaces = plans
+            .iter()
+            .zip(&anchored)
+            .map(|(plan, own)| find_surfaces_among(own, &layers, &plan.surfaces, &steps))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(words)?;
+
+        // Fitting the widths of the walls takes longer, and is asked about less often.
+        let is_fitted = plans.iter().any(|plan| plan.walls.variable_width.is_some());
+        let (walled, times) = if is_fitted { (0.4, 2) } else { (0.2, 4) };
+        let groups = Plan::wall_groups(&plans);
+
+        let of_walls: Vec<WallRegion> = (0..count)
+            .map(|region| WallRegion {
+                layers: &anchored[region],
+                original: &original[region],
+                params: &plans[region].walls,
+                group: groups[region],
+            })
+            .collect();
+
+        let walls = make_region_walls(&of_walls, &layers, &step(0.1, walled, times * count)).map_err(words)?;
+        let has_walls = |layer: &LayerWalls| layer.islands.iter().any(|island| !island.is_empty());
+
+        if !walls.iter().flatten().any(has_walls) {
             return Err(format!("all of {} is thinner than a line", model.name));
         }
 
-        let is_cancelled = step(walled, 0.8, 5);
+        let of_fills: Vec<FillRegion> = (0..count)
+            .map(|region| FillRegion {
+                layers: &anchored[region],
+                surfaces: &surfaces[region],
+                walls: &walls[region],
+                params: &plans[region].infill,
+                speeds: plans[region].line_speeds(),
+            })
+            .collect();
 
-        let areas =
-            find_fill_areas(&layers, &heights, &surfaces, &walls, &plan.infill, &is_cancelled).map_err(words)?;
+        let is_cancelled = step(walled, 0.8, 5 * count);
+        let areas = find_region_fill_areas(&of_fills, &layers, &heights, &is_cancelled).map_err(words)?;
+        let of_areas: Vec<&[Vec<FillArea>]> = areas.iter().map(Vec::as_slice).collect();
+
+        let styles: Vec<FillStyle> =
+            plans.iter().map(|plan| FillStyle { params: &plan.infill, speeds: plan.line_speeds() }).collect();
 
         let filled = if plan.supports.is_some() { 0.85 } else { 1.0 };
-        let infill = make_infill(&areas, &heights, &plan.infill, &step(0.8, filled, 1)).map_err(words)?;
+        let infill = make_region_infill(&of_areas, &heights, &styles, &step(0.8, filled, count)).map_err(words)?;
 
         let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
         let copies: Vec<Point> = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
 
         let supports = match &plan.supports_beside(&object.ears) {
             Some(params) => {
-                let (layers, surfaces, walls) = (&layers[..], &surfaces[..], &walls[..]);
+                let regions: Vec<ModelRegion> = (0..count)
+                    .map(|region| ModelRegion {
+                        layers: &original[region],
+                        surfaces: &surfaces[region],
+                        walls: &walls[region],
+                        areas: &areas[region],
+                        fills: &infill[region],
+                        lines: plans[region].model_lines(),
+                    })
+                    .collect();
+
                 let bed = &plan.bed_around(&copies)[..];
                 let size = [model.size[0], model.size[1]].map(scaled);
                 let requests = &requests_of(object, &heights, plan.infill.scale, &step(filled, 0.86, 1))?;
 
-                let model = Supported {
-                    heights: &heights,
-                    layers,
-                    surfaces,
-                    walls,
-                    areas: &areas,
-                    fills: &infill,
-                    bed,
-                    size,
-                    requests,
-                };
+                let model = Supported { heights: &heights, layers: &layers, regions: &regions, bed, size, requests };
 
                 let areas = find_support_areas(&model, params, &step(0.86, 0.95, SUPPORT_STEPS)).map_err(words)?;
 
@@ -263,7 +344,7 @@ impl Made {
 
         let ears = object.ears.clone();
 
-        Ok(Self { layers, heights, walls, infill, supports, ears, own, model_height: height, copies })
+        Ok(Self { layers, heights, plans, walls, infill, supports, ears, model_height: height, copies })
     }
 
     fn solid(&self) -> Solid<'_> {
@@ -271,12 +352,31 @@ impl Made {
             layers: &self.layers,
             heights: &self.heights,
             model_height: self.model_height,
-            has_lines_on_bed: starts_with_lines(&self.walls, &self.infill),
+            has_lines_on_bed: self
+                .walls
+                .iter()
+                .zip(&self.infill)
+                .any(|(walls, infill)| starts_with_lines(walls, infill)),
             copies: &self.copies,
             supports: &self.supports,
             ears: &self.ears,
-            own: self.own.as_ref().map(|plan| OwnSettings { print: &plan.infill, gcode: &plan.gcode }),
+            own: self.plans.first().map(own_settings),
         }
+    }
+
+    /// `numbers` has those of all regions of the print that are still to come.
+    fn regions(&self, numbers: &mut impl Iterator<Item = usize>) -> Vec<PrintedRegion<'_>> {
+        let lines = self.walls.iter().zip(&self.infill).zip(&self.plans);
+
+        lines
+            .zip(numbers)
+            .map(|(((walls, infill), plan), number)| PrintedRegion {
+                walls,
+                infill,
+                own: Some(own_settings(plan)),
+                number,
+            })
+            .collect()
     }
 
     /// What the object has in a layer of the print, for each copy.
@@ -286,11 +386,17 @@ impl Made {
         }
 
         let Some(layer) = own.layer else { return };
-        let (Some(walls), Some(infill)) = (self.walls.get(layer), self.infill.get(layer)) else { return };
+        let walls = || self.walls.iter().filter_map(|walls| walls.get(layer));
+        let infill = || self.infill.iter().filter_map(|infill| infill.get(layer)).flatten();
+
+        if layer >= self.heights.count() {
+            return;
+        }
+
         let height = self.heights.height(layer) as f32;
 
         for &copy in &self.copies {
-            for path in walls.islands.iter().flatten().flat_map(|wall| &wall.paths) {
+            for path in walls().flat_map(|walls| walls.islands.iter().flatten()).flat_map(|wall| &wall.paths) {
                 let kind = match path.kind {
                     WallKind::Outer => LineKind::OuterWall,
                     WallKind::Inner => LineKind::InnerWall,
@@ -300,7 +406,7 @@ impl Made {
                 lines.add_path(places(&path.points, copy, scale), top, path.flow.width(), height, kind);
             }
 
-            for infill in infill {
+            for infill in infill() {
                 let kind = match infill.kind {
                     FillKind::Sparse => LineKind::Sparse,
                     FillKind::Solid => LineKind::Solid,
@@ -333,6 +439,49 @@ impl Made {
     }
 }
 
+fn own_settings(plan: &Plan) -> OwnSettings<'_> {
+    OwnSettings { print: &plan.infill, gcode: &plan.gcode }
+}
+
+/// What an object is put together from, and what each of that is printed with.
+struct Parts<'a> {
+    meshes: Vec<(PartKind, Cow<'a, TriangleMesh>)>,
+    settings: Vec<&'a Changes>,
+}
+
+fn parts_of(object: &Object) -> Parts<'_> {
+    static NONE: Changes = Changes::new();
+
+    let whole = &object.model.mesh;
+    let mut parts = Parts { meshes: Vec::new(), settings: Vec::new() };
+    let mut first = 0;
+
+    if object.pieces.is_empty() {
+        parts.meshes.push((PartKind::Solid, Cow::Borrowed(&**whole)));
+        parts.settings.push(&NONE);
+    }
+
+    for piece in object.pieces.iter() {
+        let own = whole.triangles.iter().skip(first).take(piece.triangles).copied().collect();
+        first += piece.triangles;
+        parts.meshes.push((PartKind::Solid, Cow::Owned(TriangleMesh::new(whole.vertices.clone(), own))));
+        parts.settings.push(&piece.settings);
+    }
+
+    for shape in &object.zones {
+        let kind = match shape.purpose {
+            Purpose::Wanted | Purpose::Blocked => continue,
+            Purpose::Cut => PartKind::Negative,
+            Purpose::Modify => PartKind::Modifier,
+        };
+
+        parts.meshes.push((kind, Cow::Borrowed(&*shape.mesh)));
+        parts.settings.push(&shape.settings);
+    }
+
+    parts
+}
+
 /// Where a model should have supports and where not, for each layer.
 fn requests_of(
     object: &Object,
@@ -342,14 +491,14 @@ fn requests_of(
 ) -> Result<Requests, String> {
     let Object { model, paint, zones, .. } = object;
 
-    if paint.is_empty() && zones.is_empty() {
+    if paint.is_empty() && zones.iter().all(|shape| shape.purpose.wish().is_none()) {
         return Ok(Requests::default());
     }
 
     let [wanted, blocked] = [Color::WANTED, Color::BLOCKED].map(|color| paint.painted(&model.mesh, color));
     let (wanted, blocked) = (wanted.map_err(words)?, blocked.map_err(words)?);
     let faces = [Request::Faces(Wish::Wanted, &wanted), Request::Faces(Wish::Blocked, &blocked)];
-    let shapes = zones.iter().map(|(wish, mesh)| Request::Shape(*wish, mesh));
+    let shapes = zones.iter().filter_map(|shape| Some(Request::Shape(shape.purpose.wish()?, &shape.mesh)));
     let all: Vec<Request> = shapes.chain(faces).collect();
     let params = SliceParams { scale, ..SliceParams::default() };
 
@@ -373,10 +522,11 @@ pub fn slice(objects: &[Object], plan: &Plan, time: LocalTime, watch: Watch) -> 
     plan.check_place(&facts, &solids).map_err(in_words)?;
     let custom = plan.custom_gcode(&facts).map_err(words)?;
 
-    let printed: Vec<_> = made
-        .iter()
-        .map(|made| crabslicer_gcode::Object { solid: made.solid(), walls: &made.walls, infill: &made.infill })
-        .collect();
+    let mut numbers = Plan::numbers(made.iter().flat_map(|made| &made.plans)).into_iter();
+    let regions: Vec<Vec<PrintedRegion>> = made.iter().map(|made| made.regions(&mut numbers)).collect();
+
+    let printed: Vec<_> =
+        solids.iter().zip(&regions).map(|(&solid, regions)| crabslicer_gcode::Object { solid, regions }).collect();
 
     let is_cancelled = all.part(0.8, 0.9).steps(2 * facts.layer_count());
     let gcode = make_gcode(&printed, &plan.infill, &plan.gcode, &custom, &is_cancelled).map_err(words)?;
@@ -645,19 +795,86 @@ mod tests {
         // Around all of the model.
         let around: Arc<TriangleMesh> = cube.scaled(100.0).mesh;
 
-        let print = |wish: Option<Wish>, kind: &str| {
+        let print = |purpose: Option<Purpose>, kind: &str| {
             let changes = Changes::from([("enable_support", "1".to_owned()), ("support_type", kind.to_owned())]);
-            let zones = wish.map(|wish| (wish, around.clone())).into_iter().collect();
+            let shape = |purpose| Shape { purpose, mesh: around.clone(), settings: Arc::default() };
+            let zones = purpose.map(shape).into_iter().collect();
             let object = Object { zones, ..Object::alone(model.clone()) };
 
             slice(&[object], &change(&generic(), &changes).unwrap(), TIME, &|_| false).unwrap().gcode
         };
 
         for (auto, manual) in [("normal(auto)", "normal(manual)"), ("tree(auto)", "tree(manual)")] {
-            assert!(!print(Some(Wish::Blocked), auto).contains(";TYPE:Support"));
+            assert!(!print(Some(Purpose::Blocked), auto).contains(";TYPE:Support"));
             assert!(!print(None, manual).contains(";TYPE:Support"));
-            assert!(print(Some(Wish::Wanted), manual).contains(";TYPE:Support"));
+            assert!(print(Some(Purpose::Wanted), manual).contains(";TYPE:Support"));
         }
+    }
+
+    /// How much filament a print takes, in millimetres.
+    fn filament(sliced: &Sliced) -> f64 {
+        let moves = sliced.gcode.lines().filter(|line| line.starts_with("G1 X"));
+        let pushed = moves.filter_map(|line| line.split_once(" E")?.1.split(' ').next()?.parse::<f64>().ok());
+
+        pushed.filter(|&length| length > 0.0).sum()
+    }
+
+    #[test]
+    fn shapes_cut_and_have_settings_of_their_own() {
+        let plan = example().plan.unwrap();
+
+        // The upper half of the cube.
+        let mut half = TriangleMesh::clone(&cube().mesh);
+        half.vertices.iter_mut().for_each(|[_, _, z]| *z = if *z > 1.0 { 21.0 } else { 10.0 });
+        let half = Arc::new(half);
+
+        let used = |shapes: &[(Purpose, &[(&'static str, &str)])]| {
+            let shape = |(purpose, own): &(Purpose, &[(&'static str, &str)])| Shape {
+                purpose: *purpose,
+                mesh: half.clone(),
+                settings: Arc::new(own.iter().map(|(key, text)| (*key, text.to_string())).collect()),
+            };
+
+            let object = Object { zones: shapes.iter().map(shape).collect(), ..Object::alone(cube()) };
+
+            filament(&slice(&[object], &plan, TIME, &|_| false).unwrap())
+        };
+
+        let dense: (Purpose, &[_]) = (Purpose::Modify, &[("sparse_infill_density", "90%"), ("wall_loops", "4")]);
+        let plain = used(&[]);
+
+        assert_eq!(used(&[(Purpose::Modify, &[])]), plain);
+        assert!(used(&[dense]) > 1.3 * plain);
+        assert!(used(&[(Purpose::Cut, &[])]) < 0.7 * plain);
+
+        // Nothing is left to modify.
+        let both = used(&[(Purpose::Cut, &[]), dense]);
+
+        assert!((both - used(&[(Purpose::Cut, &[])])).abs() < 0.01);
+    }
+
+    #[test]
+    fn parts_have_settings_of_their_own() {
+        let plan = example().plan.unwrap();
+        let one = cube().mesh;
+        let mut both = TriangleMesh::clone(&one);
+        let first = both.vertices.len() as u32;
+        both.vertices.extend(one.vertices.iter().map(|[x, y, z]| [x + 20.0, *y, *z]));
+        both.triangles.extend(one.triangles.iter().map(|corners| corners.map(|corner| corner + first)));
+        let both = Model::from_mesh("Two", both).unwrap();
+
+        let used = |own: [Changes; 2]| {
+            let pieces = own.map(|settings| Piece { triangles: one.triangles.len(), settings });
+            let object = Object { pieces: Arc::new(pieces.into()), ..Object::alone(both.clone()) };
+
+            filament(&slice(&[object], &plan, TIME, &|_| false).unwrap())
+        };
+
+        let dense = Changes::from([("sparse_infill_density", "90%".to_owned())]);
+        let [none, one, all] =
+            [[Changes::new(), Changes::new()], [Changes::new(), dense.clone()], [dense.clone(), dense]].map(used);
+
+        assert!(none < one && one < all, "{none} {one} {all}");
     }
 
     #[test]

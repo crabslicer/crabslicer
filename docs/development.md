@@ -131,6 +131,10 @@ cargo run --release -p crabslicer-conformance -- projects reference/build/projec
   have several objects of different heights, a third have supports, a fifth have a raft, and a fourth have objects with
   settings of their own. `ONLY="their own settings"` takes those, `ONLY=Voron` takes only the
   printers with that in their name, and `EVERY=10` every tenth.
+- **`parts`**, **`regions`** and **`prints`** put random parts together to objects, with cuts and modifiers: how they are
+  split into regions, all lines of those, and the G-code of up to three such objects with supports, rafts and settings of
+  their own. They take the number of rounds before the models, and `ONLY=7` is round 7 alone. `regions` and `prints` need
+  the folder of the profiles too.
 - **`times`** follows that G-code for every printer, and then as many random ones as asked for, and compares every move
   with its speed and its time. `ONLY="random 7"` is that one alone.
 

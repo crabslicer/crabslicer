@@ -16,14 +16,14 @@ use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
 use crabslicer_simulation::{FilamentChanger, FirmwareRetraction, Printer};
 use crabslicer_slicing::{
-    ExpansionDirection, ExpansionLines, LayerHeights, RegionParams, SliceParams, SlicingMode, SurfaceParams,
-    TopExpansion,
+    Arrangement, ExpansionDirection, ExpansionLines, LayerHeights, Part, RegionParams, SliceParams, SlicingMode,
+    SurfaceParams, TopExpansion,
 };
 use crabslicer_supports::{
-    BrimRoom, InterfacePattern, RaftParams, ShapeStyle, SupportParams, Threshold, TreeKind, TreeParams,
+    BrimRoom, InterfacePattern, ModelLines, RaftParams, ShapeStyle, SupportParams, Threshold, TreeKind, TreeParams,
 };
 use crabslicer_toolpaths::{
-    BridgeLines, Flow, Flows, InfillParams, Length, LineWidths, OverhangReversal, Pattern, ToolpathError,
+    BridgeLines, Flow, Flows, InfillParams, Length, LineSpeeds, LineWidths, OverhangReversal, Pattern, ToolpathError,
     VariableWidth, WallDirection, WallParams, WallSequence,
 };
 
@@ -31,7 +31,7 @@ use crate::combine::Values;
 use crate::definitions::{Definition, definition};
 use crate::placeholders::{Placeholders, Variable};
 use crate::start::{LocalTime, PrintFacts};
-use crate::value::{Item, Settings};
+use crate::value::{Item, Settings, Value};
 use crate::{Preset, ProfileError};
 
 /// How to print a model with a printer, a process and a filament.
@@ -92,6 +92,45 @@ fn fastest_of_object(usual: &Settings, all: &Settings, is_own: &dyn Fn(&str) -> 
     if fastest > 0.0 { fastest } else { UNKNOWN }
 }
 
+/// Parts whose walls have the same of all these get them together. OrcaSlicer looks at no others, though some of those
+/// make a difference to walls too.
+const OF_WALLS: [&str; 34] = [
+    "outer_wall_filament_id",
+    "inner_wall_filament_id",
+    "wall_loops",
+    "wall_sequence",
+    "is_infill_first",
+    "inner_wall_speed",
+    "outer_wall_speed",
+    "small_perimeter_speed",
+    "gap_infill_speed",
+    "filter_out_gap_fill",
+    "detect_overhang_wall",
+    "unsupported_wall_last",
+    "overhang_reverse",
+    "overhang_reverse_threshold",
+    "wall_direction",
+    "inner_wall_line_width",
+    "outer_wall_line_width",
+    "detect_thin_wall",
+    "infill_wall_overlap",
+    "top_bottom_infill_wall_overlap",
+    "only_one_wall_first_layer",
+    "only_one_wall_top",
+    "min_width_top_surface",
+    "seam_slope_type",
+    "seam_slope_conditional",
+    "scarf_angle_threshold",
+    "scarf_overhang_threshold",
+    "scarf_joint_speed",
+    "scarf_joint_flow_ratio",
+    "seam_slope_start_height",
+    "seam_slope_entire_loop",
+    "seam_slope_min_length",
+    "seam_slope_steps",
+    "seam_slope_inner_walls",
+];
+
 /// What a line is for, which decides how wide it is.
 #[derive(Clone, Copy)]
 enum Line {
@@ -128,7 +167,7 @@ impl Plan {
         let infill = settings.infill()?;
         let walls = settings.walls(&infill).map_err(toolpaths)?;
         infill.check().map_err(toolpaths)?;
-        let supports = settings.supports(&infill, &walls).map_err(toolpaths)?;
+        let supports = settings.supports(&infill).map_err(toolpaths)?;
 
         if let Some(SupportParams { tree: Some(tree), flow, .. }) = &supports
             && tree.kind == TreeKind::Organic
@@ -169,6 +208,107 @@ impl Plan {
         }
 
         Ok(plan)
+    }
+
+    /// For a part of an object that has this plan, or for a modifier of a part that has it: with the settings of `own`,
+    /// each with its value after it. What is the same in all of an object is left out of them.
+    pub fn for_part<'a>(&self, own: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, ProfileError> {
+        let mut settings = self.settings.clone();
+
+        for (key, text) in own {
+            if definition(key).is_some_and(Definition::may_differ_per_part) {
+                settings.set(key, text)?;
+            }
+        }
+
+        let mut plan = Self::from_settings(settings)?;
+        plan.gcode.brim = self.gcode.brim.clone();
+
+        Ok(plan)
+    }
+
+    /// Sorts the parts of an object that has this plan by how they are printed. `own` gives the settings of a part by its
+    /// index, as for [`Plan::for_part`].
+    pub fn arrange(
+        &self,
+        parts: &[Part],
+        own: impl Fn(usize) -> Vec<(String, String)>,
+    ) -> Result<Arrangement<Self>, ProfileError> {
+        let settings_of = |index: usize, parent: Option<&Self>| {
+            let own = own(index);
+
+            parent.unwrap_or(self).for_part(own.iter().map(|(key, text)| (key.as_str(), text.as_str())))
+        };
+
+        let mut arrangement = Arrangement::new(parts, settings_of, Self::prints_like)?;
+
+        // What nobody has printed.
+        if arrangement.settings.is_empty() {
+            arrangement.settings.push(self.clone());
+        }
+
+        Ok(arrangement)
+    }
+
+    /// Whether two parts of an object are printed alike.
+    pub fn prints_like(&self, other: &Self) -> bool {
+        let of_parts = |plan: &Self| -> Vec<(&'static str, Value)> {
+            let settings = plan.settings.iter().filter(|(own, _)| own.may_differ_per_part());
+
+            settings.map(|(own, value)| (own.key, value.clone())).collect()
+        };
+
+        of_parts(self) == of_parts(other)
+    }
+
+    /// Whether the walls of two parts of an object go around them together, as OrcaSlicer has it.
+    pub fn has_walls_like(&self, other: &Self) -> bool {
+        OF_WALLS.iter().all(|key| self.settings.get(key) == other.settings.get(key))
+    }
+
+    /// For each of these, the first of them that its walls go together with.
+    pub fn wall_groups(plans: &[Self]) -> Vec<usize> {
+        plans.iter().map(|plan| plans.iter().position(|first| first.has_walls_like(plan)).unwrap_or_default()).collect()
+    }
+
+    /// For each of these, how many others come up before it. Those that print alike have the same number.
+    pub fn numbers<'a>(plans: impl IntoIterator<Item = &'a Self>) -> Vec<usize> {
+        let mut known: Vec<&Self> = Vec::new();
+
+        plans
+            .into_iter()
+            .map(|plan| {
+                known.iter().position(|other| other.prints_like(plan)).unwrap_or_else(|| {
+                    known.push(plan);
+
+                    known.len() - 1
+                })
+            })
+            .collect()
+    }
+
+    /// How a part of an object is printed, as far as its supports depend on it.
+    pub fn model_lines(&self) -> ModelLines {
+        ModelLines {
+            outer_wall: self.walls.flows.outer,
+            inner_wall: self.walls.flows.inner,
+            bridges: self.infill.bridges,
+            has_overhang_walls: self.walls.finds_overhangs,
+        }
+    }
+
+    /// How infill is printed, which keeps areas apart that are filled alike.
+    pub fn line_speeds(&self) -> LineSpeeds {
+        let GcodeParams { speeds, flow, .. } = &self.gcode;
+
+        LineSpeeds {
+            top: speeds.top as f32,
+            bridge: speeds.bridge as f32,
+            internal_bridge: speeds.internal_bridge as f32,
+            sparse: speeds.sparse as f32,
+            solid: speeds.solid as f32,
+            sparse_flow: if flow.uses_others { flow.others.sparse } else { 1.0 },
+        }
     }
 
     /// The layers of a model of this height, in millimetres. They begin above the raft.
@@ -688,7 +828,7 @@ impl Settings {
         }
     }
 
-    fn supports(&self, infill: &InfillParams, walls: &WallParams) -> Result<Option<SupportParams>, ToolpathError> {
+    fn supports(&self, infill: &InfillParams) -> Result<Option<SupportParams>, ToolpathError> {
         let raft_layers = self.count_of("raft_layers");
 
         if !self.has_supports_or_raft() {
@@ -767,11 +907,7 @@ impl Settings {
             layer_height: infill.layer_height,
             nozzle_diameter: number("nozzle_diameter"),
             line_width: self.amount_of("line_width", number("nozzle_diameter")),
-            outer_wall: walls.flows.outer,
-            inner_wall: walls.flows.inner,
-            bridges: infill.bridges,
             has_thick_bridges: infill.has_thick_bridges,
-            has_overhang_walls: walls.finds_overhangs,
         }))
     }
 

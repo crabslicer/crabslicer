@@ -36,17 +36,17 @@ const PLACES: [(&str, &str); 5] = [
 pub struct Task {
     pub name: String,
     pub settings: Settings,
-    asks_for_places: bool,
+    pub asks_for_places: bool,
     has_several: bool,
 
     /// Of each of several objects.
     own: Vec<Own>,
 }
 
-type Own = &'static [(&'static str, &'static str)];
+pub type Own = &'static [(&'static str, &'static str)];
 
 /// What one object may have otherwise. Between them, they reach all that is not as the rest of the print then.
-const OWN: [Own; 20] = [
+pub const OWN: [Own; 20] = [
     &[("sparse_infill_density", "35%"), ("sparse_infill_pattern", "grid"), ("wall_loops", "4")],
     &[("layer_height", "0.16"), ("outer_wall_speed", "33"), ("seam_gap", "0.3")],
     &[("brim_type", "outer_only"), ("brim_width", "6"), ("brim_object_gap", "0.15"), ("brim_flow_ratio", "1.1")],
@@ -167,7 +167,7 @@ fn escape_if_list(key: &str, text: &str) -> String {
     if key.starts_with("filament_") { format!("\"{}\"", escaped(text)) } else { text.to_owned() }
 }
 
-enum Outcome {
+pub enum Outcome {
     Same(usize),
     Different(String),
 
@@ -257,21 +257,10 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
         })
         .collect::<Result<_, Failure>>()?;
 
-    // As the plan has them, which leaves out what the port cannot do.
-    let own = task.own.iter().zip(&plans).map(|(own, of_object)| {
-        let usual: BTreeMap<&str, String> = texts_of(&plan.settings).collect();
-        let is_own = |key: &str, text: &str| {
-            own.iter().any(|(own, _)| *own == key) || usual.get(key).is_none_or(|usual| usual != text)
-        };
+    let own = task.own.iter().zip(&plans).map(|(own, of_object)| own_texts(&plan, of_object, own)).collect();
 
-        let texts = texts_of(&of_object.settings).filter(|(key, text)| is_own(key, text));
-
-        texts.map(|(key, text)| (key.to_owned(), text)).collect()
-    });
-
-    let own = own.collect();
-
-    let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
+    let regions: Vec<_> = made.iter().map(MadePart::region).collect();
+    let objects: Vec<Object> = made.iter().zip(&regions).map(|(made, regions)| made.object(regions)).collect();
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
 
     let time = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
@@ -286,6 +275,28 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let gcode = make_gcode(&objects, &plan.infill, &plan.gcode, &custom, &never)?;
 
     Ok(Ok(Made { plan, mesh, heights: cuts, parts, own, custom, gcode }))
+}
+
+/// The settings of an object, which was asked for `own`. As the plan has them, which leaves out what the port cannot do.
+pub fn own_texts(plan: &Plan, of_object: &Plan, own: Own) -> BTreeMap<String, String> {
+    let usual: BTreeMap<&str, String> = texts_of(&plan.settings).collect();
+
+    let is_own = |key: &str, text: &str| {
+        own.iter().any(|(own, _)| *own == key) || usual.get(key).is_none_or(|usual| usual != text)
+    };
+
+    let texts = texts_of(&of_object.settings).filter(|(key, text)| is_own(key, text));
+
+    texts.map(|(key, text)| (key.to_owned(), text)).collect()
+}
+
+/// As the reference reads them.
+pub fn own_lines(own: &[BTreeMap<String, String>]) -> String {
+    let lines = |(index, own): (usize, &BTreeMap<String, String>)| {
+        own.iter().map(|(key, text)| format!("own\t{index} {key}\t{text}\n")).collect::<String>()
+    };
+
+    own.iter().enumerate().map(lines).collect()
 }
 
 fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) -> Result<Outcome, Failure> {
@@ -308,10 +319,7 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
     let mut bytes = encode(&case);
     bytes.extend(settings_and_texts(&plan.settings, &custom, layers, task.asks_for_places).into_bytes());
 
-    for (index, own) in own.iter().enumerate() {
-        let lines = own.iter().map(|(key, text)| format!("own\t{index} {key}\t{text}\n"));
-        bytes.extend(lines.collect::<String>().into_bytes());
-    }
+    bytes.extend(own_lines(&own).into_bytes());
 
     std::fs::write(job, bytes)?;
 
@@ -332,7 +340,7 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
     Ok(difference(&expected, &gcode::named_gcode(actual)))
 }
 
-fn with_places(plan: &Plan) -> Result<Plan, Failure> {
+pub fn with_places(plan: &Plan) -> Result<Plan, Failure> {
     let mut plan = plan.clone();
 
     for (key, place) in PLACES {
@@ -361,7 +369,7 @@ fn exact_text(settings: &Settings, key: &str, text: String) -> String {
 }
 
 /// What reference/slice_mesh.cpp reads after the numbers.
-fn settings_and_texts(settings: &Settings, custom: &CustomGcode, layers: usize, asks_for_places: bool) -> String {
+pub fn settings_and_texts(settings: &Settings, custom: &CustomGcode, layers: usize, asks_for_places: bool) -> String {
     let mut lines: String = texts_of(settings)
         .map(|(key, text)| format!("setting\t{key}\t{}\n", exact_text(settings, key, text)))
         .collect();
@@ -401,7 +409,7 @@ fn settings_and_texts(settings: &Settings, custom: &CustomGcode, layers: usize, 
     lines
 }
 
-fn difference(expected: &Layers, actual: &Layers) -> Outcome {
+pub fn difference(expected: &Layers, actual: &Layers) -> Outcome {
     if expected.len() != actual.len() {
         return Outcome::Different(format!("{} parts, not {}", actual.len(), expected.len()));
     }

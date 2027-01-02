@@ -18,13 +18,15 @@ mod support;
 #[cfg(test)]
 mod tests;
 
-use crabslicer_geometry::{Region, Scale};
+use crabslicer_clipper::{FillRule, Operation, clip};
+use crabslicer_geometry::{Polygon, Region, Scale};
 use crabslicer_slicing::{LayerHeights, Surface};
 
-use crate::solid::{Exposed, FillArea, add_shells, grow_exposed, inside_walls};
-use crate::{BridgeLines, Flow, LayerWalls, Length, ToolpathError, for_each_layer};
+use crate::regions::by_region;
+use crate::solid::{Exposed, FillArea, FillKind, FillRegion, add_shells, grow_exposed, inside_walls};
+use crate::{BridgeLines, Flow, LayerWalls, Length, ToolpathError, for_each_layer, polygons};
 
-pub use fills::{Infill, make_infill};
+pub use fills::{FillStyle, Infill, LineSpeeds, make_infill, make_region_infill};
 pub use support::{SupportFilling, SupportPattern};
 
 /// How lines are laid in an area.
@@ -329,33 +331,86 @@ pub fn find_fill_areas(
     params: &InfillParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Vec<FillArea>>, ToolpathError> {
-    params.check()?;
+    let only = [FillRegion { layers, surfaces, walls, params, speeds: LineSpeeds::default() }];
 
-    if [heights.count(), surfaces.len(), walls.len()] != [layers.len(); 3] {
-        return Err(ToolpathError::LayersDiffer);
+    Ok(find_region_fill_areas(&only, layers, heights, is_cancelled)?.pop().unwrap_or_default())
+}
+
+/// As [`find_fill_areas`], for each region of an object whose regions have settings of their own. `whole` is from
+/// [`crate::unite_regions`].
+pub fn find_region_fill_areas(
+    regions: &[FillRegion],
+    whole: &[Vec<Region>],
+    heights: &LayerHeights,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Vec<Vec<FillArea>>>, ToolpathError> {
+    for region in regions {
+        region.params.check()?;
+
+        if [heights.count(), region.layers.len(), region.surfaces.len(), region.walls.len()] != [whole.len(); 4] {
+            return Err(ToolpathError::LayersDiffer);
+        }
     }
 
+    let Some(first) = regions.first() else {
+        return Ok(Vec::new());
+    };
+
     let go_on = || if is_cancelled() { Err(ToolpathError::Cancelled) } else { Ok(()) };
-    let has_shells = if params.is_vase { layers.len().min(params.bottom_layers as usize) } else { layers.len() };
+    let bottom_layers = first.params.bottom_layers as usize;
+    let has_shells = if first.params.is_vase { whole.len().min(bottom_layers) } else { whole.len() };
 
     let exposed = for_each_layer(has_shells, |layer| {
         go_on()?;
 
-        Ok(Exposed::new(layer, &surfaces[layer], &walls[layer], params)?)
+        Ok(Exposed::new(layer, regions, &whole[layer])?)
     })?;
 
-    let areas = for_each_layer(layers.len(), |layer| {
-        go_on()?;
-        let mut areas = inside_walls(&surfaces[layer], &walls[layer].infill, params)?;
+    let areas = for_each_layer(whole.len(), |layer| {
+        let mut all = Vec::with_capacity(regions.len());
 
-        if layer < has_shells {
-            add_shells(layer, &mut areas, &exposed, layers, heights, params)?;
+        for (index, region) in regions.iter().enumerate() {
+            go_on()?;
+            let params = region.params;
+            let mut areas = inside_walls(&region.surfaces[layer], &region.walls[layer].infill, params)?;
+
+            if layer < has_shells {
+                add_shells(layer, &mut areas, &exposed, whole, heights, params)?;
+            }
+
+            go_on()?;
+            let held = held_beside(layer, index, &areas, regions, whole)?;
+            all.push(grow_exposed(layer, &areas, &held, params)?);
         }
 
-        go_on()?;
-
-        Ok(grow_exposed(layer, &areas, params)?)
+        Ok(all)
     })?;
 
-    over_sparse::add_bridges(areas, heights, walls, params, is_cancelled)
+    let areas = over_sparse::add_bridges(areas, heights, regions, is_cancelled)?;
+
+    Ok(by_region(areas, regions.len()))
+}
+
+/// The parts of other regions that bridges of one can lie on, if it has any.
+fn held_beside(
+    layer: usize,
+    index: usize,
+    areas: &[FillArea],
+    regions: &[FillRegion],
+    whole: &[Vec<Region>],
+) -> Result<Vec<Polygon>, ToolpathError> {
+    let has_bridge = areas.iter().any(|area| area.kind == FillKind::Bridge);
+
+    let Some(below) = layer.checked_sub(1).filter(|_| has_bridge) else {
+        return Ok(Vec::new());
+    };
+
+    let mut held = Vec::new();
+
+    for (_, other) in regions.iter().enumerate().filter(|&(other, _)| other != index) {
+        let own = other.surfaces[layer].iter().flat_map(|surface| surface.region.polygons());
+        held.append(&mut clip(Operation::Intersection, own, polygons(&whole[below]), FillRule::NonZero)?);
+    }
+
+    Ok(held)
 }

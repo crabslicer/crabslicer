@@ -160,7 +160,7 @@ fn place_below_bridge(
     }
 
     let lowest = sizes.lowest_contact();
-    let top = model.top(layer) - params.bridge_height() - sizes.top_gap;
+    let top = model.top(layer) - model.average(|region| region.bridge_height(params)) - sizes.top_gap;
 
     if top < lowest {
         return None;
@@ -250,7 +250,7 @@ fn wanted_in(
     };
 
     // A tiny bit more than what is below, to stay clear of it.
-    let margin = 0.05f32 * params.outer_wall.scaled_width(params.scale) as f32;
+    let margin = 0.05f32 * model.least_width(params);
     let below = grow(&polygons(&model.layers[layer - 1]), margin)?;
     let hanging = subtract(&intersect(&polygons(&model.layers[layer]), wanted)?, &below)?;
 
@@ -271,11 +271,9 @@ fn fill(
     overhangs: Vec<Polygon>,
     found: usize,
 ) -> Result<TopContact, ClipError> {
-    let width = params.outer_wall.scaled_width(params.scale) as f32;
+    let width = model.least_width(params);
     let below = polygons(&model.layers[layer - 1]);
-    let own: Vec<Polygon> = model.surfaces[layer].iter().flat_map(|own| own.region.polygons()).cloned().collect();
     let wanted = overhangs[found..].to_vec();
-    let hanging = intersect(&overhangs[..found], &own)?;
 
     let left_out = match covered.filter(|covered| !covered.is_empty()) {
         Some(covered) => unite(&[&below, covered].concat())?,
@@ -284,8 +282,16 @@ fn fill(
 
     let mut contact = Vec::new();
 
-    for own in [&hanging, &wanted].into_iter().filter(|own| !own.is_empty()) {
-        contact.extend(subtract(own, &left_out)?);
+    for region in model.regions {
+        let hanging = intersect(&overhangs[..found], &region.outlines(layer))?;
+
+        if !hanging.is_empty() {
+            contact.extend(subtract(&hanging, &left_out)?);
+        }
+    }
+
+    if !wanted.is_empty() {
+        contact.extend(subtract(&wanted, &left_out)?);
     }
 
     let shapes = SupportShapes::new(&contact, &left_out, params.shapes(), params.scale)?;
@@ -353,8 +359,7 @@ pub(crate) fn bottom_contact(
     near: &[TopContact],
     areas: &mut [Vec<Polygon>],
 ) -> Result<Option<SupportLayer>, ClipError> {
-    let tops = model.surfaces[layer].iter().filter(|surface| surface.kind == SurfaceKind::Top);
-    let tops: Vec<Polygon> = tops.flat_map(|surface| surface.region.polygons()).cloned().collect();
+    let tops = model.outlines_of(layer, SurfaceKind::Top);
 
     if tops.is_empty() {
         return Ok(None);

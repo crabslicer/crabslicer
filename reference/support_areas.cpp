@@ -205,9 +205,6 @@ void make_supports(PrintObject &object, const char *heading, size_t index)
     Vec3crd size = object.m_size;
     std::istringstream(job_text.text("size", index)) >> object.m_size.x() >> object.m_size.y();
 
-    for (Layer *layer : object.m_layers)
-        layer->get_region(0)->raw_slices = layer->lslices;
-
     // One with nothing but what was asked for.
     ModelObject *model = object.m_model_object;
     object.m_model_object = asked_supports(object);

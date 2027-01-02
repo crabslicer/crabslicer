@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Shapes around a model that say where it should have supports and where not.
+//! Shapes around a model: where it should have supports and where not, what is cut out of it, and where it is printed
+//! with other settings.
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use crabslicer_view::glam::{Mat3, Vec2, Vec3};
 
 use crate::place::Placement;
 use crate::project::boxed;
+use crate::settings::Changes;
 
 /// Around a cylinder or a sphere.
 const SIDES: u32 = 48;
@@ -30,11 +32,38 @@ pub enum Form {
     Free,
 }
 
+/// What a shape is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// There should be supports in it.
+    Wanted,
+
+    /// There should be none.
+    Blocked,
+
+    /// Is taken out of the model.
+    Cut,
+
+    /// The model has other settings inside it.
+    Modify,
+}
+
+impl Purpose {
+    /// What it says of supports, if that is what it is for.
+    pub fn wish(self) -> Option<Wish> {
+        match self {
+            Self::Wanted => Some(Wish::Wanted),
+            Self::Blocked => Some(Wish::Blocked),
+            Self::Cut | Self::Modify => None,
+        }
+    }
+}
+
 /// A shape as it is on the bed. Lengths are in millimetres.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zone {
     pub form: Form,
-    pub wish: Wish,
+    pub purpose: Purpose,
     pub middle: Vec3,
 
     /// Along its own sides.
@@ -55,12 +84,15 @@ pub struct Kept {
 
     /// Of [`Form::Free`], with corners from -1 to 1.
     surface: Option<Arc<TriangleMesh>>,
+
+    /// Of [`Purpose::Modify`]: what is printed otherwise inside.
+    pub settings: Arc<Changes>,
 }
 
 impl PartialEq for Kept {
     /// A shape keeps its mesh.
     fn eq(&self, other: &Self) -> bool {
-        (self.id, self.zone, self.base) == (other.id, other.zone, other.base)
+        (self.id, self.zone, self.base, &self.settings) == (other.id, other.zone, other.base, &other.settings)
     }
 }
 
@@ -96,18 +128,18 @@ impl Frame {
 impl Kept {
     /// A new one has its sides along those of the bed.
     pub fn new(id: u64, zone: Zone, frame: &Frame) -> Self {
-        let mut kept = Self { id, zone, base: frame.rotation.transpose(), surface: None };
+        let mut kept = Self { id, zone, base: frame.rotation.transpose(), surface: None, settings: Arc::default() };
         kept.set(zone, frame);
 
         kept
     }
 
     /// One from a file. `mesh` is beside the model as that is in its file.
-    pub fn free(id: u64, wish: Wish, mesh: &TriangleMesh) -> Self {
+    pub fn free(id: u64, purpose: Purpose, mesh: &TriangleMesh, settings: Changes) -> Self {
         let (surface, middle, size) = boxed(mesh);
-        let zone = Zone { form: Form::Free, wish, middle, size: size.to_array(), turn: 0.0 };
+        let zone = Zone { form: Form::Free, purpose, middle, size: size.to_array(), turn: 0.0 };
 
-        Self { id, zone, base: Mat3::IDENTITY, surface: Some(surface) }
+        Self { id, zone, base: Mat3::IDENTITY, surface: Some(surface), settings: settings.into() }
     }
 
     pub fn set(&mut self, zone: Zone, frame: &Frame) {
@@ -122,8 +154,8 @@ impl Kept {
         Zone { middle: frame.put(self.zone.middle), size, ..self.zone }
     }
 
-    pub fn wish(&self) -> Wish {
-        self.zone.wish
+    pub fn purpose(&self) -> Purpose {
+        self.zone.purpose
     }
 
     /// Where it is on the bed.
@@ -240,7 +272,7 @@ mod tests {
 
         let zone = Zone {
             form: Form::Box,
-            wish: Wish::Wanted,
+            purpose: Purpose::Wanted,
             middle: Vec3::new(20.0, 0.0, 5.0),
             size: [2.0, 4.0, 6.0],
             turn: 0.0,

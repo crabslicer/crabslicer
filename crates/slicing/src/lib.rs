@@ -9,6 +9,7 @@ mod facet;
 mod flat;
 mod heights;
 mod loops;
+mod parts;
 mod regions;
 mod slabs;
 mod surfaces;
@@ -22,10 +23,12 @@ use crabslicer_mesh::{Transform, TriangleMesh, face_edge_ids};
 use facet::Segment;
 
 pub use heights::LayerHeights;
+pub use parts::{Arrangement, Part, PartKind};
 pub use regions::{RegionParams, slice_regions};
 pub use slabs::{Projection, UprightFace, project_up};
 pub use surfaces::{
     ExpansionDirection, ExpansionLines, Surface, SurfaceKind, SurfaceParams, TopExpansion, find_surfaces,
+    find_surfaces_among,
 };
 
 /// How the contours of a layer are treated.

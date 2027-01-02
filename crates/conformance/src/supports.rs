@@ -77,7 +77,7 @@ pub fn bed_line(bed: &[Point]) -> String {
 
 /// What is the same for the supports as for the rest of the print.
 pub fn supports_for(print: &Print, line_width: f64, width: f64) -> SupportParams {
-    let (infill, walls) = (&print.infill, &print.walls);
+    let infill = &print.infill;
     let first_layer_width = infill.widths.first_layer.unwrap_or(width);
 
     SupportParams {
@@ -91,11 +91,7 @@ pub fn supports_for(print: &Print, line_width: f64, width: f64) -> SupportParams
             infill.first_layer_height as f32,
         )
         .expect(EXPECT),
-        outer_wall: walls.flows.outer,
-        inner_wall: walls.flows.inner,
-        bridges: infill.bridges,
         has_thick_bridges: infill.has_thick_bridges,
-        has_overhang_walls: walls.finds_overhangs,
         ..SupportParams::usual(0.4, 0.2).expect(EXPECT)
     }
 }
@@ -711,7 +707,7 @@ pub fn supported_prints() -> Vec<SupportCase> {
 }
 
 /// The lines after the numbers that reference/slice_mesh.cpp reads.
-pub fn support_lines(params: &SupportParams) -> String {
+pub fn support_lines(print: &Print, params: &SupportParams) -> String {
     let yes = |value: bool| u8::from(value).to_string();
 
     let (angle, overlap) = match params.threshold {
@@ -825,8 +821,8 @@ pub fn support_lines(params: &SupportParams) -> String {
         ("brim_type", brim.to_owned()),
         ("brim_width", yes(params.brim.is_some())),
         ("brim_object_gap", params.brim.map_or(0.0, |brim| brim.gap).to_string()),
-        ("bridge_flow", params.bridges.ratio.to_string()),
-        ("bridge_line_width", params.bridges.width.unwrap_or(0.0).to_string()),
+        ("bridge_flow", print.infill.bridges.ratio.to_string()),
+        ("bridge_line_width", print.infill.bridges.width.unwrap_or(0.0).to_string()),
     ];
 
     settings.iter().fold(String::new(), |mut lines, (name, value)| {

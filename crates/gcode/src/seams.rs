@@ -44,6 +44,9 @@ struct Candidate {
 
     /// How far it hangs over the layer below.
     overhang: f32,
+
+    /// How far out of the layer it is, negative inside. Known only where regions meet.
+    outside: f32,
 }
 
 /// The candidates of one outer wall.
@@ -77,16 +80,16 @@ type Seam = (usize, usize);
 
 /// What the seams of a layer depend on.
 pub struct LayerInput<'a> {
-    /// The walls of each island.
-    pub islands: &'a [Vec<Loop>],
+    /// For each region of the object, the walls of each island, and how wide the outer ones are, in millimetres.
+    pub walls: Vec<(&'a [Vec<Loop>], f32)>,
+
+    /// The outlines of them all.
     pub regions: &'a [Region],
 
     /// In millimetres, of its middle above the bed.
     pub middle: f64,
     pub height: f64,
 
-    /// Of the outer walls, in millimetres.
-    pub width: f32,
     pub nozzle_diameter: f32,
 }
 
@@ -399,7 +402,10 @@ impl Layer {
 
         let mut has_outline = false;
 
-        for island in input.islands {
+        let islands =
+            input.walls.iter().flat_map(|&(islands, width)| islands.iter().map(move |island| (island, width)));
+
+        for (island, width) in islands {
             let points_of = |ring: &Loop| ring.lines.iter().flat_map(|line| line.points.clone()).collect();
 
             let outer = island.iter().filter(|ring| {
@@ -421,7 +427,7 @@ impl Layer {
             has_outline = true;
 
             for (outline, is_hole) in outlines {
-                layer.add_wall(outline, is_hole, input.width, input.nozzle_diameter, scale);
+                layer.add_wall(outline, is_hole, width, input.nozzle_diameter, scale);
             }
         }
 
@@ -438,6 +444,17 @@ impl Layer {
                 let leaning = f64::from(math::tanf(STEEPEST)) * input.height;
                 let overhang = (below.distance([x, y]) + f64::from(0.65 * width) - leaning) as f32;
                 candidate.overhang = if overhang < 0.0 { 0.0 } else { overhang };
+            }
+        }
+
+        // Where regions meet, a wall can be inside of the part.
+        if input.walls.iter().filter(|(islands, _)| !islands.is_empty()).count() > 1 {
+            let outlines = OutlineTree::new(input.regions, scale);
+
+            for candidate in &mut layer.candidates {
+                let [x, y, _] = candidate.position.map(f64::from);
+                let width = layer.walls[candidate.wall].width;
+                candidate.outside = (outlines.distance([x, y]) + f64::from(0.65 * width)) as f32;
             }
         }
 
@@ -490,6 +507,7 @@ impl Layer {
                 wall: self.walls.len(),
                 angle,
                 overhang: 0.0,
+                outside: 0.0,
             });
         }
 
@@ -506,9 +524,18 @@ impl Layer {
 }
 
 impl Candidate {
+    /// More than half a millimetre inside of the part, where nobody sees the seam.
+    fn is_hidden(&self) -> bool {
+        self.outside < -0.5
+    }
+
     fn is_better_than(&self, other: &Self) -> bool {
         if self.overhang > 0.0 || other.overhang > 0.0 {
             return self.overhang < other.overhang;
+        }
+
+        if self.is_hidden() != other.is_hidden() {
+            return self.is_hidden();
         }
 
         // Further back.
@@ -526,6 +553,10 @@ impl Candidate {
 
         if is_hanging && (self.overhang - other.overhang).abs() > 0.1 * width {
             return self.overhang < other.overhang;
+        }
+
+        if self.is_hidden() != other.is_hidden() {
+            return self.is_hidden();
         }
 
         self.position[1] + TOLERANCE > other.position[1]
@@ -794,11 +825,10 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(number, islands)| LayerInput {
-                islands,
+                walls: vec![(islands, 0.45)],
                 regions: &plate,
                 middle: 0.1 + 0.2 * number as f64,
                 height: 0.2,
-                width: 0.45,
                 nozzle_diameter: 0.4,
             })
             .collect();
@@ -927,6 +957,7 @@ mod tests {
             wall: 0,
             angle: 0.0,
             overhang: 0.0,
+            outside: 0.0,
         };
 
         corners.iter().map(candidate).collect()

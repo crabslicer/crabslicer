@@ -395,6 +395,26 @@ fn an_object_has_settings_of_its_own() {
     assert_eq!(plan.for_object([("wall_loops", "many")]).unwrap_err().place, "wall_loops");
 }
 
+#[test]
+fn a_part_can_have_settings_of_its_own() {
+    let plan = plan();
+
+    // The layers are those of the object.
+    let more = plan.for_part([("wall_loops", "5"), ("layer_height", "0.1"), ("raft_layers", "2")]).unwrap();
+    let dense = plan.for_part([("sparse_infill_density", "80%")]).unwrap();
+
+    assert_eq!((more.walls.walls, more.infill.raft_layers), (5, plan.infill.raft_layers));
+    assert_eq!(more.infill.layer_height, plan.infill.layer_height);
+    assert_eq!(more.gcode.brim, plan.gcode.brim);
+    assert_eq!(plan.for_part([("wall_loops", "many")]).unwrap_err().place, "wall_loops");
+
+    // Infill does not change the walls.
+    let plans = [plan.clone(), more, dense, plan];
+
+    assert_eq!(Plan::wall_groups(&plans), [0, 1, 0, 0]);
+    assert_eq!(Plan::numbers(&plans), [0, 1, 2, 0]);
+}
+
 /// As OrcaSlicer's findMaxSpeed() has it.
 #[test]
 fn an_automatic_brim_knows_the_speed_of_its_object() {

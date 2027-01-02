@@ -66,9 +66,9 @@ pub struct CustomGcode {
     pub end: String,
 }
 
-/// What one object is printed with, where that is not as the rest of the print.
+/// What an object, or a region of one, is printed with, where that is not as the rest of the print.
 ///
-/// Only what OrcaSlicer lets objects differ in may be different. Everything else is taken from the print.
+/// Only what OrcaSlicer lets them differ in may be different. Everything else is taken from the print.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnSettings<'a> {
     pub print: &'a InfillParams,
@@ -98,7 +98,7 @@ pub struct Solid<'a> {
     /// Only with [`BrimKind::Painted`](crate::BrimKind::Painted).
     pub ears: &'a [Ear],
 
-    /// Without, it is printed with the settings of the print.
+    /// Those of its first region. Without, it is printed with the settings of the print.
     pub own: Option<OwnSettings<'a>>,
 }
 
@@ -160,8 +160,30 @@ impl<'a> Solid<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct Object<'a> {
     pub solid: Solid<'a>,
+
+    /// What is printed of it with each set of settings.
+    pub regions: &'a [PrintedRegion<'a>],
+}
+
+/// The lines of an object that have the same settings, for every layer from the lowest up.
+#[derive(Clone, Copy, Debug)]
+pub struct PrintedRegion<'a> {
     pub walls: &'a [LayerWalls],
     pub infill: &'a [Vec<Infill>],
+
+    /// Without, they are those of the object.
+    pub own: Option<OwnSettings<'a>>,
+
+    /// Those with a smaller number come first in each island. In OrcaSlicer, settings are numbered as they come up in the
+    /// whole print.
+    pub number: usize,
+}
+
+impl<'a> PrintedRegion<'a> {
+    /// All of an object that has nothing with settings of its own.
+    pub fn whole(walls: &'a [LayerWalls], infill: &'a [Vec<Infill>]) -> Self {
+        Self { walls, infill, own: None, number: 0 }
+    }
 }
 
 /// Tells programs that show G-code that what follows is the printer's own.
@@ -174,7 +196,7 @@ struct Fill {
     keeps_order: bool,
 }
 
-/// What is printed of an object in one layer.
+/// What is printed of a region in one layer.
 struct Layer {
     islands: Vec<Vec<Loop>>,
     fills: Vec<Fill>,
@@ -183,11 +205,19 @@ struct Layer {
 /// An object that is ready to be printed.
 struct Ready<'a> {
     solid: Solid<'a>,
-    layers: Vec<Layer>,
+    regions: Vec<ReadyRegion<'a>>,
+
+    /// Of the regions, as they are printed.
+    order: Vec<usize>,
     supports: Vec<SupportFills>,
     seams: Seams,
     params: &'a GcodeParams,
     raft_layers: usize,
+}
+
+struct ReadyRegion<'a> {
+    layers: Vec<Layer>,
+    params: &'a GcodeParams,
 }
 
 /// Turns the lines of each layer, from the lowest up, into G-code. In each layer, one copy of an object is finished
@@ -375,11 +405,13 @@ impl<'a> Ready<'a> {
         params: &'a GcodeParams,
         is_cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Self, GcodeError> {
-        let &Object { solid, walls, infill } = object;
+        let &Object { solid, regions } = object;
         let (print, params) = (solid.print(print), solid.params(params));
         let count = solid.layers.len();
 
-        if [walls.len(), infill.len(), solid.heights.count()] != [count; 3] {
+        let has_all = |region: &PrintedRegion| [region.walls.len(), region.infill.len()] == [count; 2];
+
+        if solid.heights.count() != count || !regions.iter().all(has_all) {
             return Err(GcodeError::LayersDiffer);
         }
 
@@ -387,12 +419,33 @@ impl<'a> Ready<'a> {
             return Err(GcodeError::OutOfRange);
         }
 
-        let layer = |layer: usize| Ok(Layer::new(&walls[layer], &infill[layer], print.scale, params.resolution));
-        let layers = for_each_layer(count, layer)?;
+        let mut ready = Vec::with_capacity(regions.len());
+
+        for region in regions {
+            let layer = |layer: usize| {
+                Ok(Layer::new(&region.walls[layer], &region.infill[layer], print.scale, params.resolution))
+            };
+
+            if let Some(own) = region.own {
+                own.print.check()?;
+                own.gcode.check()?;
+            }
+
+            ready.push(ReadyRegion {
+                layers: for_each_layer(count, layer)?,
+                params: region.own.map_or(params, |own| own.gcode),
+            });
+        }
+
+        let width = |region: &PrintedRegion, layer| region.own.map_or(print, |own| own.print).outer_wall_width(layer);
 
         let input: Vec<LayerInput> = (0..count)
             .map(|layer| LayerInput {
-                islands: &layers[layer].islands,
+                walls: {
+                    let ready = ready.iter().map(|region| &region.layers[layer].islands[..]);
+
+                    ready.zip(regions).map(|(islands, region)| (islands, width(region, layer) as f32)).collect()
+                },
                 regions: &solid.layers[layer],
                 middle: solid.heights.middle(layer),
                 height: {
@@ -400,7 +453,6 @@ impl<'a> Ready<'a> {
 
                     top - bottom
                 },
-                width: print.outer_wall_width(layer) as f32,
                 nozzle_diameter: print.nozzle_diameter,
             })
             .collect();
@@ -411,13 +463,67 @@ impl<'a> Ready<'a> {
         let supports =
             for_each_layer(solid.supports.len(), |layer| Ok(SupportFills::new(&solid.supports[layer], tolerance)))?;
 
-        Ok(Self { solid, layers, supports, seams, params, raft_layers: print.raft_layers })
+        let mut order: Vec<usize> = (0..regions.len()).collect();
+        order.sort_by_key(|&region| regions[region].number);
+
+        Ok(Self { solid, regions: ready, order, supports, seams, params, raft_layers: print.raft_layers })
     }
 
     /// What is printed in a layer, if anything.
     fn islands(&self, layer: usize) -> Option<Vec<Island<'_>>> {
-        let islands = sort_into_islands(self.layers.get(layer)?, &self.solid.layers[layer]);
-        (!islands.iter().all(is_empty)).then_some(islands)
+        let islands = self.sort_into_islands(layer, self.solid.layers.get(layer)?);
+
+        (!islands.iter().all(Vec::is_empty)).then_some(islands)
+    }
+
+    /// Which walls and infill are inside which of the outlines. What is in none comes last.
+    fn sort_into_islands(&self, layer: usize, regions: &[Region]) -> Vec<Island<'_>> {
+        let mut islands: Vec<Island> = vec![Vec::new(); regions.len() + 1];
+
+        let bounds: Vec<Bounds> = regions
+            .iter()
+            .map(|region| Bounds::of(region.outline.points.iter().copied()).unwrap_or_default())
+            .collect();
+
+        // The smallest first, since a small one may be in a hole of a large one.
+        let size = |index: usize| {
+            let Bounds { min, max } = bounds[index];
+
+            (max.x - min.x) as f64 * (max.y - min.y) as f64
+        };
+
+        let mut order: Vec<usize> = (0..regions.len()).collect();
+        order.sort_by(|&a, &b| size(a).total_cmp(&size(b)));
+
+        let island_of = |point: Point| {
+            let is_inside = |&&index: &&usize| {
+                let Bounds { min, max } = bounds[index];
+
+                (min.x..max.x).contains(&point.x)
+                    && (min.y..max.y).contains(&point.y)
+                    && regions[index].outline.contains(point)
+            };
+
+            order.iter().find(is_inside).copied().unwrap_or(regions.len())
+        };
+
+        for &region in &self.order {
+            let Layer { islands: walls, fills } = &self.regions[region].layers[layer];
+
+            for walls in walls {
+                if let Some(line) = walls.first().and_then(|ring| ring.lines.first()) {
+                    lines_of(&mut islands[island_of(line.points[0])], region).walls.push(walls);
+                }
+            }
+
+            for fill in fills {
+                if let Some(line) = fill.lines.first() {
+                    lines_of(&mut islands[island_of(line.points[0])], region).fills.push(fill);
+                }
+            }
+        }
+
+        islands
     }
 }
 
@@ -443,7 +549,7 @@ fn plan_visits(copies: &[(&[Island], &[Region], Point)], scale: Scale) -> Vec<Vi
         let before = nodes.len();
 
         for (index, region) in regions.iter().enumerate() {
-            if !is_empty(&islands[index]) {
+            if !islands[index].is_empty() {
                 let middle = center_of_mass(&region.outline.points);
                 nodes.push((copy, Some(index)));
                 places.push(on_grid(Point::new(middle.x + origin.x, middle.y + origin.y), scale));
@@ -475,7 +581,7 @@ fn plan_visits(copies: &[(&[Island], &[Region], Point)], scale: Scale) -> Vec<Vi
 
         if !std::mem::replace(&mut is_done[visit.copy], true)
             && !visit.islands.is_empty()
-            && islands.last().is_some_and(|rest| !is_empty(rest))
+            && islands.last().is_some_and(|rest| !rest.is_empty())
         {
             visit.islands.push(islands.len() - 1);
         }
@@ -827,10 +933,6 @@ impl<'a> Printer<'a> {
             let order = if visit.islands.is_empty() { self.order_islands(islands, regions) } else { visit.islands };
             let below = if order.is_empty() { None } else { self.outlines_below(index, object) };
 
-            if !order.is_empty() {
-                self.of_lines = object.params;
-            }
-
             for island in order {
                 self.print_island(&islands[island], object, below.as_ref().map(|(_, below)| below));
             }
@@ -945,7 +1047,7 @@ impl<'a> Printer<'a> {
 
     /// The closest first, and what is inside none of them last.
     fn order_islands(&self, islands: &[Island], regions: &[Region]) -> Vec<usize> {
-        let mut inside: Vec<usize> = (0..regions.len()).filter(|&index| !is_empty(&islands[index])).collect();
+        let mut inside: Vec<usize> = (0..regions.len()).filter(|&index| !islands[index].is_empty()).collect();
 
         if inside.len() > 1 {
             let middle = |&index: &usize| center_of_mass(&regions[index].outline.points);
@@ -954,23 +1056,38 @@ impl<'a> Printer<'a> {
         }
 
         let rest = regions.len();
-        inside.extend(islands.get(rest).is_some_and(|rest| !is_empty(rest)).then_some(rest));
+        inside.extend(islands.get(rest).is_some_and(|rest| !rest.is_empty()).then_some(rest));
 
         inside
     }
 
-    fn print_island(&mut self, (walls, fills): &Island, object: &Ready, below: Option<&OutlineTree>) {
-        for ring in walls.iter().copied().flatten() {
-            if ring.is_closed {
-                let mut ring = ring.clone();
-                object.seams.open(self.layer_of_model(), &mut ring);
-                self.print_loop(&ring, None, below);
-            } else {
-                self.print_open_wall(&ring.lines, None, below);
+    /// The walls of all regions come before their infill.
+    fn print_island(&mut self, island: &Island, object: &Ready<'a>, below: Option<&OutlineTree>) {
+        let params = |lines: &&Lines| object.regions[lines.region].params;
+
+        for lines in island.iter().filter(|lines| !lines.walls.is_empty()) {
+            self.of_lines = params(&lines);
+
+            for ring in lines.walls.iter().copied().flatten() {
+                if ring.is_closed {
+                    let mut ring = ring.clone();
+                    object.seams.open(self.layer_of_model(), &mut ring);
+                    self.print_loop(&ring, None, below);
+                } else {
+                    self.print_open_wall(&ring.lines, None, below);
+                }
             }
         }
 
-        self.print_fills(fills, below);
+        for lines in island.iter().filter(|lines| !lines.fills.is_empty()) {
+            self.of_lines = params(&lines);
+            self.print_fills(&lines.fills, below);
+        }
+
+        // OrcaSlicer looks for walls that wait for the infill, which leaves it with their settings.
+        if let Some(last) = island.iter().rfind(|lines| !lines.walls.is_empty()) {
+            self.of_lines = params(&last);
+        }
     }
 
     fn go_to_layer(&mut self, top: f64) {
@@ -1580,55 +1697,26 @@ fn split_retraction(retraction: &crate::Retraction, distance: f64, speed: f64) -
     }
 }
 
-/// The walls and the infill of one region.
-type Island<'a> = (Vec<&'a [Loop]>, Vec<&'a Fill>);
+/// What an outline of a layer has of each region that has anything there, as it is printed.
+type Island<'a> = Vec<Lines<'a>>;
 
-fn is_empty((walls, fills): &Island) -> bool {
-    walls.is_empty() && fills.is_empty()
+/// The walls and the infill of one region in one outline.
+#[derive(Clone)]
+struct Lines<'a> {
+    region: usize,
+    walls: Vec<&'a [Loop]>,
+    fills: Vec<&'a Fill>,
 }
 
-/// Which walls and infill are inside which region. What is in none comes last.
-fn sort_into_islands<'a>(layer: &'a Layer, regions: &[Region]) -> Vec<Island<'a>> {
-    let mut islands: Vec<Island> = (0..=regions.len()).map(|_| (Vec::new(), Vec::new())).collect();
-
-    let bounds: Vec<Bounds> =
-        regions.iter().map(|region| Bounds::of(region.outline.points.iter().copied()).unwrap_or_default()).collect();
-
-    // The smallest first, since a small one may be in a hole of a large one.
-    let size = |index: usize| {
-        let Bounds { min, max } = bounds[index];
-
-        (max.x - min.x) as f64 * (max.y - min.y) as f64
-    };
-
-    let mut order: Vec<usize> = (0..regions.len()).collect();
-    order.sort_by(|&a, &b| size(a).total_cmp(&size(b)));
-
-    let island_of = |point: Point| {
-        let is_inside = |&&index: &&usize| {
-            let Bounds { min, max } = bounds[index];
-
-            (min.x..max.x).contains(&point.x)
-                && (min.y..max.y).contains(&point.y)
-                && regions[index].outline.contains(point)
-        };
-
-        order.iter().find(is_inside).copied().unwrap_or(regions.len())
-    };
-
-    for walls in &layer.islands {
-        if let Some(line) = walls.first().and_then(|ring| ring.lines.first()) {
-            islands[island_of(line.points[0])].0.push(walls);
-        }
+/// Where the lines of a region go, which is the last one that an island has anything of.
+fn lines_of<'a, 'b>(island: &'b mut Island<'a>, region: usize) -> &'b mut Lines<'a> {
+    if island.last().is_none_or(|last| last.region != region) {
+        island.push(Lines { region, walls: Vec::new(), fills: Vec::new() });
     }
 
-    for fill in &layer.fills {
-        if let Some(line) = fill.lines.first() {
-            islands[island_of(line.points[0])].1.push(fill);
-        }
-    }
+    let last = island.len() - 1;
 
-    islands
+    &mut island[last]
 }
 
 fn rounded(value: f64) -> u32 {

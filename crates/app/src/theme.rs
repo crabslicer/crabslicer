@@ -115,6 +115,9 @@ pub const AXES: [Color32; 3] =
 /// Of what is painted on a model: where supports should be, and where not.
 pub const PAINTS: [Color32; 2] = [Color32::from_rgb(0x3d, 0x8b, 0xe8), Color32::from_rgb(0xe5, 0x48, 0x4d)];
 
+/// Of shapes around a model: what is cut out of it, and where it has other settings.
+pub const PARTS: [Color32; 2] = [Color32::from_rgb(0x6f, 0x76, 0x80), Color32::from_rgb(0xa8, 0x5c, 0xe0)];
+
 /// Of discs of brim that were put at a model.
 pub const EARS: Color32 = Color32::from_rgb(0x3f, 0xa8, 0x5a);
 

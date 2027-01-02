@@ -598,10 +598,7 @@ mod tests {
         let model = Model {
             heights: &heights,
             layers: &layers,
-            surfaces: &[],
-            walls: &[],
-            areas: &[],
-            fills: &[],
+            regions: &[],
             bed: &[],
             size: [100 * MM; 2],
             requests: &requests,

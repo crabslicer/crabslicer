@@ -130,6 +130,16 @@ pub fn find_surfaces(
     params: &SurfaceParams,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<Vec<Surface>>, SliceError> {
+    find_surfaces_among(layers, layers, params, is_cancelled)
+}
+
+/// As [`find_surfaces`], for a part of each layer. `whole` is all there is in the layers.
+pub fn find_surfaces_among(
+    layers: &[Vec<Region>],
+    whole: &[Vec<Region>],
+    params: &SurfaceParams,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<Vec<Surface>>, SliceError> {
     let is_usable = |width: f32| width > 0.0 && params.scale.scaled(width.into()) <= MAX_COORDINATE.into();
 
     let widths = [Some(params.outer_wall_width), Some(params.inner_wall_width), params.first_layer_width];
@@ -144,6 +154,10 @@ pub fn find_surfaces(
     });
 
     if !can_expand || !widths.into_iter().flatten().all(is_usable) {
+        return Err(SliceError::OutOfRange);
+    }
+
+    if layers.len() != whole.len() {
         return Err(SliceError::OutOfRange);
     }
 
@@ -163,8 +177,8 @@ pub fn find_surfaces(
             return Ok(all_of(SurfaceKind::Top, regions));
         }
 
-        let below = index.checked_sub(1).map(|below| &layers[below][..]);
-        let above = layers.get(index + 1).map(|above| &above[..]);
+        let below = index.checked_sub(1).map(|below| &whole[below][..]);
+        let above = whole.get(index + 1).map(|above| &above[..]);
 
         Ok(split_layer(regions, below, above, params)?)
     })?;

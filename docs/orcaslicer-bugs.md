@@ -48,6 +48,9 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [37](#37-a-brim-is-printed-with-the-settings-of-another-object) | A brim is printed with the settings of another object | Seen | Kept |
 | [38](#38-a-brim-of-one-object-gives-those-on-a-raft-one-too) | A brim of one object gives those on a raft one too | Seen | Kept |
 | [39](#39-supports-do-not-know-the-flow-of-their-object) | Supports do not know the flow of their object | Seen | Kept |
+| [40](#40-tops-and-bottoms-inside-a-modifier-lose-their-flow) | Tops and bottoms inside a modifier lose their flow | Read | Kept |
+| [41](#41-walls-inside-a-modifier-lose-some-settings) | Walls inside a modifier lose some settings | Read | Kept |
+| [42](#42-supports-do-not-keep-away-from-every-bridge) | Supports do not keep away from every bridge | Read | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -415,6 +418,43 @@ raft that of the print. `first_layer_flow_ratio` and `wipe_speed` are the same.
 
 - **When:** one object has another `print_flow_ratio`, and supports.
 - **Fix:** apply the settings of its first region before the supports, or move these settings to the object.
+
+### 40. Tops and bottoms inside a modifier lose their flow
+
+`Fill/Fill.cpp`, `SurfaceFillParams` and `group_fills()`
+
+Areas of an object's regions are filled as one when all that matters to their lines is the same. For sparse infill,
+`role_flow_ratio` is a part of that, with a comment that a modifier's ratio would be lost otherwise. For the other kinds of
+lines it stays at 1. So two tops that only differ in `top_solid_infill_flow_ratio` become one, and are printed with the
+ratio of the first region. The same goes for `bottom_solid_infill_flow_ratio`, `internal_solid_infill_flow_ratio`, and
+`print_flow_ratio` for all of them, also sparse infill.
+
+- **When:** a modifier or a part has another one of these ratios, and nothing else that changes the lines there.
+- **Fix:** set `role_flow_ratio` for all kinds of lines, times `print_flow_ratio`.
+
+### 41. Walls inside a modifier lose some settings
+
+`Layer.cpp`, `is_perimeter_compatible()`
+
+Regions whose walls have the same settings get walls around all of them together, made with the settings of the one with
+the densest infill. Which settings have to be the same is a list, and some are not on it: `alternate_extra_wall`,
+`precise_outer_wall`, `overhang_reverse_internal_only`, `extra_perimeters_on_overhangs`, `counterbore_hole_bridging`,
+`print_flow_ratio`, and the flow ratios of walls.
+
+- **When:** a modifier or a part only differs in one of these. It has no effect then, or one on all of the object if the
+  modifier has the denser infill.
+- **Fix:** add them to the list.
+
+### 42. Supports do not keep away from every bridge
+
+`Support/SupportMaterial.cpp`, `trim_support_layers_by_object()`
+
+With `thick_bridges`, supports keep away from bridges above them, which hang lower than their layer. How much lower is
+worked out for each region of the object. At the first region whose bridges do not reach down to the support, a `break`
+leaves the loop over the regions, so that those after it are not looked at.
+
+- **When:** a modifier or a part has wider bridges than the regions before it, and there are supports with a gap.
+- **Fix:** `continue` instead of `break`.
 
 ## Harmless
 

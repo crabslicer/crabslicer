@@ -13,6 +13,7 @@
 #include "gcode_text.hpp"
 #include "infill.hpp"
 #include "job.hpp"
+#include "parts.hpp"
 #include "support_areas.hpp"
 #include "surfaces.hpp"
 #include "walls.hpp"
@@ -120,6 +121,20 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (header[4] == 8) {
+        params.trafo = Transform3d::Identity();
+        print_regions(heights, params, "layer\n");
+
+        return 0;
+    }
+
+    if (header[4] == 9) {
+        params.trafo = Transform3d::Identity();
+        print_filled_regions(heights, params, settings, "layer\n");
+
+        return 0;
+    }
+
     std::vector<ExPolygons> layers;
 
     // Objects with other layers come one after the other, each from the bottom up.
@@ -162,7 +177,7 @@ int main(int argc, char **argv)
         for (size_t i = 2; i < vertices.size(); i += 3)
             top = std::max(top, double(vertices[i]));
 
-        print_gcode(layers, heights, settings, top, "=== part ===\n");
+        print_gcode(layers, heights, settings, top, params, "=== part ===\n");
 
         return 0;
     }

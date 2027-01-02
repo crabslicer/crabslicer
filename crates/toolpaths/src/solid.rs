@@ -15,7 +15,7 @@ use crabslicer_slicing::{LayerHeights, Surface, SurfaceKind};
 
 use crate::bridges::bridge_direction;
 use crate::expansion::{Grown, Growth, Seed, find_seeds, grow_seeds, grow_seeds_to_regions, unite_with_grown};
-use crate::infill::{InfillParams, LineKind};
+use crate::infill::{InfillParams, LineKind, LineSpeeds};
 use crate::{LayerWalls, SAFETY_OFFSET, polygons, subtract};
 
 /// Differences in height below this do not count. In millimetres.
@@ -106,6 +106,21 @@ pub(crate) fn inside_walls(
     Ok(areas)
 }
 
+/// What an object has of one set of settings, for every layer from the lowest up.
+#[derive(Clone, Copy, Debug)]
+pub struct FillRegion<'a> {
+    /// As [`crate::anchor_bridges`] leaves them.
+    pub layers: &'a [Vec<Region>],
+
+    /// From [`crabslicer_slicing::find_surfaces_among`].
+    pub surfaces: &'a [Vec<Surface>],
+
+    /// From [`crate::make_region_walls`].
+    pub walls: &'a [LayerWalls],
+    pub params: &'a InfillParams,
+    pub speeds: LineSpeeds,
+}
+
 /// What a layer adds to the shells of those near it.
 #[derive(Clone, Default)]
 pub(crate) struct Exposed {
@@ -115,26 +130,57 @@ pub(crate) struct Exposed {
 }
 
 impl Exposed {
-    pub fn new(
-        layer: usize,
-        surfaces: &[Surface],
-        walls: &LayerWalls,
-        params: &InfillParams,
-    ) -> Result<Self, ClipError> {
-        let growth = params.spacing(LineKind::Solid, layer) as f32 * 0.05;
-
+    /// `whole` is all there is in the layer.
+    pub fn new(layer: usize, regions: &[FillRegion], whole: &[Region]) -> Result<Self, ClipError> {
         let grown = |is_wanted: fn(SurfaceKind) -> bool| {
-            let regions = surfaces.iter().filter(|surface| is_wanted(surface.kind)).map(|surface| &surface.region);
+            let mut all = Vec::new();
 
-            united(&offset(&regions.cloned().collect::<Vec<Region>>(), growth, Corner::default())?)
+            for FillRegion { surfaces, params, .. } in regions {
+                let growth = params.spacing(LineKind::Solid, layer) as f32 * 0.05;
+                let wanted = surfaces[layer].iter().filter(|surface| is_wanted(surface.kind));
+                let wanted: Vec<Region> = wanted.map(|surface| surface.region.clone()).collect();
+                all.append(&mut offset(&wanted, growth, Corner::default())?);
+            }
+
+            united(&all)
         };
+
+        let mut inside: Vec<Polygon> =
+            regions.iter().flat_map(|region| polygons(&region.walls[layer].infill)).cloned().collect();
+
+        if regions.len() > 1 {
+            inside.append(&mut inside_all_walls(layer, regions, whole)?);
+            inside = united(&inside)?;
+        }
 
         Ok(Self {
             tops: grown(|kind| kind == SurfaceKind::Top)?,
             bottoms: grown(|kind| matches!(kind, SurfaceKind::Bottom | SurfaceKind::Bridge))?,
-            inside: polygons(&walls.infill).cloned().collect(),
+            inside,
         })
     }
+}
+
+/// What would be inside if there were walls around all regions together, and none between them.
+fn inside_all_walls(layer: usize, regions: &[FillRegion], whole: &[Region]) -> Result<Vec<Polygon>, ClipError> {
+    let (mut thickness, mut least_spacing) = (0f32, f32::MAX);
+
+    for params in regions.iter().map(|region| region.params).filter(|params| params.walls > 0) {
+        let outer = params.flow(LineKind::OuterWall, layer);
+        let (width, spacing) = (outer.scaled_width(params.scale), outer.scaled_spacing(params.scale));
+        let inner_spacing = params.spacing(LineKind::InnerWall, layer);
+        let own = 0.5 * (width + spacing) as f32 + (params.walls as f32 - 1.0) * inner_spacing as f32;
+        thickness = thickness.max(own);
+        least_spacing = least_spacing.min(spacing.min(inner_spacing) as f32);
+    }
+
+    if thickness <= 0.0 {
+        return Ok(Vec::new());
+    }
+
+    let grown = offset(whole, 0.3 * least_spacing, Corner::default())?;
+
+    offset_polygons(&grown, -thickness - 0.3 * least_spacing, Corner::default())
 }
 
 pub(crate) fn intersection(subject: &[Polygon], other: &[Polygon]) -> Result<Vec<Polygon>, ClipError> {
@@ -342,10 +388,11 @@ struct Zone {
 }
 
 /// Grows bridges, bottoms and tops into the solid and sparse areas beside them, to hold on to those, and finds out
-/// which way the bridges run.
+/// which way the bridges run. `held` is what else can hold a bridge: the parts of other regions that lie on something.
 pub(crate) fn grow_exposed(
     layer: usize,
     areas: &[FillArea],
+    held: &[Polygon],
     params: &InfillParams,
 ) -> Result<Vec<FillArea>, ClipError> {
     let scale = params.scale;
@@ -371,7 +418,8 @@ pub(crate) fn grow_exposed(
 
     let mut zones = vec![zone(FillKind::Solid, far)?, zone(FillKind::Sparse, near)?, zone(FillKind::Top, far)?];
 
-    let bridges = grow_bridges(regions_of(areas, |kind| kind == FillKind::Bridge), &mut zones, closing, params)?;
+    let bridges = regions_of(areas, |kind| kind == FillKind::Bridge);
+    let bridges = grow_bridges(bridges, &mut zones, held, closing, params)?;
 
     // What the bridges left of the tops.
     let tops = zones.pop().map_or_else(Vec::new, |zone| zone.regions);
@@ -427,6 +475,7 @@ fn grow_into(sources: Vec<Region>, zones: &mut [Zone], closing: f32) -> Result<V
 fn grow_bridges(
     bridges: Vec<Region>,
     zones: &mut [Zone],
+    held: &[Polygon],
     closing: f32,
     params: &InfillParams,
 ) -> Result<Vec<FillArea>, ClipError> {
@@ -483,7 +532,9 @@ fn grow_bridges(
 
         anchors.dedup();
         let anchors: Vec<&Region> = anchors.into_iter().map(|target| &targets[target]).collect();
-        let angle = bridge_angle(bridge, &anchors, params)?;
+        let bounds = Bounds::of_polygons([&bridge.outline]).unwrap_or_default();
+        let near = trim_to_bounds(held, bounds.grown((params.scale.scaled(EPSILON) * 2.0) as i64));
+        let angle = bridge_angle(bridge, &near, &anchors, params)?;
 
         result.extend(regions.into_iter().map(|region| FillArea {
             kind: FillKind::Bridge,
@@ -536,9 +587,14 @@ fn group_of(groups: &mut [usize], index: usize) -> usize {
     index
 }
 
-fn bridge_angle(bridge: &Region, anchors: &[&Region], params: &InfillParams) -> Result<f64, ClipError> {
+fn bridge_angle(
+    bridge: &Region,
+    held: &[Polygon],
+    anchors: &[&Region],
+    params: &InfillParams,
+) -> Result<f64, ClipError> {
     let held = offset_polygons(
-        anchors.iter().flat_map(|anchor| anchor.polygons()),
+        held.iter().chain(anchors.iter().flat_map(|anchor| anchor.polygons())),
         params.scale.scaled(EPSILON) as f32,
         Corner::default(),
     )?;

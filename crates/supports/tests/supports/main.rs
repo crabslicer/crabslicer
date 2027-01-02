@@ -11,7 +11,7 @@ mod trees;
 
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_slicing::{LayerHeights, SurfaceParams, find_surfaces};
-use crabslicer_supports::{Model, Requests, SupportParams};
+use crabslicer_supports::{Model, ModelLines, ModelRegion, Requests, SupportParams};
 use crabslicer_toolpaths::{InfillParams, LayerWalls, WallParams, find_fill_areas, make_infill, make_walls};
 
 const MM: f64 = 1e6;
@@ -56,13 +56,19 @@ fn with_model<T>(
     let areas = find_fill_areas(&layers, heights, &surfaces, &walls, &infill, &|| false).unwrap();
     let fills = make_infill(&areas, heights, &infill, &|| false).unwrap();
 
-    make(&Model {
-        heights,
+    let region = ModelRegion {
         layers: &layers,
         surfaces: &surfaces,
         walls: &walls,
         areas: &areas,
         fills: &fills,
+        lines: ModelLines::usual(0.4, params.layer_height).unwrap(),
+    };
+
+    make(&Model {
+        heights,
+        layers: &layers,
+        regions: &[region],
         bed: &[],
         size: [100_000_000; 2],
         requests: &Requests::default(),

@@ -4,6 +4,7 @@
 
 use crabslicer_geometry::{Polygon, Region};
 use crabslicer_slicing::{ExpansionDirection, ExpansionLines, SurfaceParams, TopExpansion};
+use crabslicer_supports::ModelLines;
 use crabslicer_toolpaths::{
     FillArea, FillKind, Flow, Flows, Infill, InfillParams, Length, Pattern, ToolpathError, WallParams,
 };
@@ -23,6 +24,16 @@ pub struct Print {
 }
 
 impl Print {
+    /// What supports need to know of the lines.
+    pub fn lines(&self) -> ModelLines {
+        ModelLines {
+            outer_wall: self.walls.flows.outer,
+            inner_wall: self.walls.flows.inner,
+            bridges: self.infill.bridges,
+            has_overhang_walls: self.walls.finds_overhangs,
+        }
+    }
+
     /// OrcaSlicer has one set of settings, so those of surfaces and of walls follow from those of infill.
     pub fn new(infill: InfillParams, walls: WallParams) -> Result<Self, ToolpathError> {
         let widths = infill.widths;

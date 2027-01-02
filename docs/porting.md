@@ -48,6 +48,9 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 - **Broken 3MF files.** Paint with a letter that means nothing is left out, where OrcaSlicer reads the letter as a zero.
   A setting that cannot be understood is as usual, where OrcaSlicer leaves out all that come after it. Objects that are no
   models, such as supports of other programs, are left out, where OrcaSlicer refuses the file.
+- **The brim of an object with several parts.** OrcaSlicer makes one around each group of parts that touch, and works out
+  the width of an automatic brim for each. Here an object is one group. The lines are then in another order, and an
+  automatic brim can be wider or narrower.
 - **What a profile asks for that is not there yet.** Such a setting is changed to the nearest that is
   (`crates/profiles/src/supported.rs`), and `Plan::changes` says so in plain words. OrcaSlicer gets the changed settings
   too when prints are compared.
@@ -71,7 +74,7 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 
 Left out of the surfaces so far:
 
-- **Several materials.** Tops and bottoms where one material meets another (`interface_shells`).
+- **Tops and bottoms where one part of an object meets another** (`interface_shells`, off unless asked for).
 - **Counterbore holes** that are bridged or filled, which needs walls first.
 - **Cutting the areas to fill** to the new surfaces, which also needs walls.
 - **The order of a layer's islands**, by distance. The surfaces come in the order of the regions they are found in.
@@ -110,7 +113,6 @@ Left out of the G-code so far:
 
 - **Seams** that are aligned, nearest or random. They go to the back, and are lined up from layer to layer.
 - **Ironing**, and several materials, with their tool changes and wipe towers.
-- **Several regions in an object**, for parts and modifiers with other settings. Each object can have its own.
 - **Several objects one after the other** (`print_sequence`), or in the order of their list (`print_order`). They are
   printed layer by layer, in the order that OrcaSlicer usually takes.
 - **Travel around walls** (`reduce_crossing_wall`) and **slower overhangs** (`enable_overhang_speed`).

@@ -9,6 +9,9 @@
 //!     crabslicer-conformance profiles <reference program> <folder of profiles>
 //!     crabslicer-conformance projects <reference program> <3MF file>...
 //!     crabslicer-conformance whole <reference program> <folder of profiles> <model>
+//!     crabslicer-conformance parts <reference program> <rounds> <model>...
+//!     crabslicer-conformance regions <reference program> <folder of profiles> <rounds> <model>...
+//!     crabslicer-conformance prints <reference program> <folder of profiles> <rounds> <model>...
 //!     crabslicer-conformance times <reference program> <folder of profiles> <model> <rounds>
 //!
 //! With `ONLY=infill` in the environment, only the cases with that in their names are compared. With
@@ -19,8 +22,10 @@ mod cases;
 mod clip;
 mod gcode;
 mod infill;
+mod parts;
 mod profiles;
 mod project;
+mod regions;
 mod supports;
 mod times;
 mod versions;
@@ -38,7 +43,7 @@ use crabslicer_slicing::{
     ExpansionDirection, ExpansionLines, LayerHeights, SlicingMode, Surface, SurfaceKind, SurfaceParams, find_surfaces,
     slice_mesh, slice_regions,
 };
-use crabslicer_supports::{Model, SupportParams, draw_supports, find_support_areas};
+use crabslicer_supports::{Model, ModelRegion, SupportParams, draw_supports, find_support_areas};
 use crabslicer_toolpaths::{InfillParams, find_fill_areas, make_infill, make_walls};
 
 use cases::{Case, Job, Part, Stage};
@@ -74,10 +79,20 @@ fn main() -> ExitCode {
         ["times", reference, folder, model, rounds] => {
             times::compare(Path::new(reference), Path::new(folder), Path::new(model), rounds)
         }
+        ["parts", reference, rounds, ref models @ ..] if !models.is_empty() => {
+            parts::compare(Path::new(reference), rounds, models)
+        }
+        ["regions", reference, folder, rounds, ref models @ ..] if !models.is_empty() => {
+            regions::compare(Path::new(reference), Path::new(folder), rounds, models)
+        }
+        ["prints", reference, folder, rounds, ref models @ ..] if !models.is_empty() => {
+            regions::compare_prints(Path::new(reference), Path::new(folder), rounds, models)
+        }
         ["clip", reference, rounds, ref kinds @ ..] => clip::compare(Path::new(reference), rounds, kinds),
         _ => Err("usage: crabslicer-conformance compare <reference program> <model>... | print <model>... | \
                   versions <old reference program> <new reference program> <model>... | \
-                  clip <reference program> <rounds> [<kind>...] | projects <reference program> <3MF file>... | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
+                  clip <reference program> <rounds> [<kind>...] | parts <reference program> <rounds> <model>... | regions|prints <reference program> <folder> <rounds> <model>... | \
+                  projects <reference program> <3MF file>... | profiles <reference program> <folder> | whole <reference program> <folder> <model> | \
                   times <reference program> <folder> <model> <rounds>"
             .into()),
     };
@@ -162,7 +177,8 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
                 })
                 .collect::<Result<_, _>>()?;
 
-            let objects: Vec<Object> = parts.iter().map(MadePart::object).collect();
+            let regions: Vec<_> = parts.iter().map(MadePart::region).collect();
+            let objects: Vec<Object> = parts.iter().zip(&regions).map(|(part, regions)| part.object(regions)).collect();
 
             Ok(named_gcode(make_gcode(&objects, &print.infill, gcode, &CustomGcode::default(), &|| false)?))
         }
@@ -174,13 +190,19 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print.infill, &|| false)?;
             let fills = make_infill(&areas, &heights, &print.infill, &|| false)?;
 
-            let model = Model {
-                heights: &heights,
+            let region = ModelRegion {
                 layers: &layers,
                 surfaces: &surfaces,
                 walls: &walls,
                 areas: &areas,
                 fills: &fills,
+                lines: print.lines(),
+            };
+
+            let model = Model {
+                heights: &heights,
+                layers: &layers,
+                regions: &[region],
                 bed: &place.bed,
                 size: place.size,
                 requests: &asked.requests(&case.mesh, &case.heights, &case.params.slice)?,
@@ -504,12 +526,13 @@ fn encode(case: &Case) -> Vec<u8> {
             bytes.extend((part_lines(&job.parts) + &size.repeat(job.parts.len())).into_bytes());
 
             if let Some(supports) = &job.supports {
-                bytes.extend(lines_with_supports(&job.gcode, supports).into_bytes());
+                bytes.extend(lines_with_supports(&job.print, &job.gcode, supports).into_bytes());
             }
         }
         Stage::Supports(settings) => {
-            let Supported { params, place, asked, .. } = &**settings;
-            let lines = [support_lines(params), bed_line(&place.bed), size_line(place.size), asked.lines()].concat();
+            let Supported { print, params, place, asked } = &**settings;
+            let lines =
+                [support_lines(print, params), bed_line(&place.bed), size_line(place.size), asked.lines()].concat();
             bytes.extend(lines.into_bytes());
         }
         _ => {}

@@ -3,9 +3,9 @@
 // (SupportGridParams).
 
 use crabslicer_geometry::Scale;
-use crabslicer_toolpaths::{BridgeLines, Flow, Length, ToolpathError};
+use crabslicer_toolpaths::{Flow, Length, ToolpathError};
 
-use crate::{EPSILON, Model, ShapeParams, ShapeStyle};
+use crate::{EPSILON, Model, ModelLines, ShapeParams, ShapeStyle};
 
 /// No layer is lower than this, in millimetres.
 const LEAST_HEIGHT: f64 = 0.01;
@@ -280,15 +280,9 @@ pub struct SupportParams {
 
     /// How wide a line is where nothing else is set.
     pub line_width: f64,
-    pub outer_wall: Flow,
-    pub inner_wall: Flow,
-    pub bridges: BridgeLines,
 
     /// Prints bridges with round threads as thick as the nozzle.
     pub has_thick_bridges: bool,
-
-    /// Prints walls with nothing below them as bridges.
-    pub has_overhang_walls: bool,
 }
 
 impl RaftParams {
@@ -409,21 +403,16 @@ impl SupportParams {
             layer_height,
             nozzle_diameter: nozzle_diameter.into(),
             line_width: line.width().into(),
-            outer_wall: line,
-            inner_wall: line,
-            bridges: BridgeLines { width: None, ratio: 1.0 },
             has_thick_bridges: false,
-            has_overhang_walls: true,
         })
     }
 
     pub(crate) fn check(&self) -> Result<(), ToolpathError> {
-        let is_length = |length: f64| (0.0..=MAX_LENGTH).contains(&length);
         let is_height = |height: f64| (LEAST_HEIGHT..=MAX_LENGTH).contains(&height);
 
         let is_threshold = match self.threshold {
             Threshold::Angle(angle) => angle > 0.0 && angle <= 90.0,
-            Threshold::Overlap(overlap) => is_length(overlap.of(self.outer_wall.width().into())),
+            Threshold::Overlap(_) => true,
         };
 
         let brim_gap = self.brim.map_or(0.0, |brim| brim.gap);
@@ -438,11 +427,20 @@ impl SupportParams {
             && is_length(self.expansion.abs())
             && self.angle.is_finite()
             && (1.0..=100.0).contains(&self.first_layer_density)
-            && is_length(self.bridges.ratio)
             && self.tree.is_none_or(|tree| tree.is_usable())
             && self.raft.is_none_or(|raft| raft.is_usable());
 
         if is_usable { Ok(()) } else { Err(ToolpathError::OutOfRange) }
+    }
+
+    /// Whether all that follows from the lines of a region can be printed.
+    pub(crate) fn can_go_with(&self, lines: &ModelLines) -> bool {
+        let is_threshold = match self.threshold {
+            Threshold::Angle(_) => true,
+            Threshold::Overlap(overlap) => is_length(overlap.of(lines.outer_wall.width().into())),
+        };
+
+        is_threshold && is_length(lines.bridges.ratio)
     }
 
     /// How high above the bed the model stands, in millimetres. [`crate::Model::heights`] must be raised by this much.
@@ -474,14 +472,10 @@ impl SupportParams {
             line_width,
         }
     }
+}
 
-    /// As high as a bridge is thick.
-    pub(crate) fn bridge_height(&self) -> f64 {
-        // The average for the six kinds of lines, which rounds.
-        let sum: f64 = std::iter::repeat_n(self.nozzle_diameter, 6).sum();
-
-        sum / 6.0 * self.bridges.ratio.sqrt()
-    }
+fn is_length(length: f64) -> bool {
+    (0.0..=MAX_LENGTH).contains(&length)
 }
 
 pub(crate) trait Degrees {
@@ -529,10 +523,12 @@ impl Sizes {
 
         let gap = |length: f64, is_none: bool| if is_none { 0.0 } else { params.gap(length) };
 
+        let ratio = model.average(|region| region.lines.bridges.ratio);
+
         let bottom = if touches_below || !params.has_thick_bridges {
-            params.flow.with_ratio(params.bridges.ratio)?
+            params.flow.with_ratio(ratio)?
         } else {
-            Flow::bridge((params.bridges.ratio * f64::from(params.nozzle_diameter as f32)) as f32)?
+            Flow::bridge((ratio * f64::from(params.nozzle_diameter as f32)) as f32)?
         };
 
         let lowest = (0..model.heights.count()).map(|layer| model.height(layer));

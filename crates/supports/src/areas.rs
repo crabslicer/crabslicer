@@ -527,15 +527,23 @@ impl Surroundings<'_> {
         }
 
         // The threads of a bridge reach below the layer that they are of.
-        let thickness = params.bridge_height();
+        while layer < model.layers.len() {
+            let heights = model.regions.iter().map(|region| (region, region.bridge_height(params)));
 
-        while layer < model.layers.len() && model.top(layer) - thickness <= highest {
-            let is_beside =
-                self.is_beside(support, layer, if thickness > EPSILON { thickness } else { model.height(layer) });
-            result.extend(bridges::around_areas(model, layer, gap(is_beside))?);
+            // As in OrcaSlicer, one that does not reach down hides those after it.
+            let mut reaching = heights.take_while(|(_, height)| model.top(layer) - height <= highest).peekable();
 
-            if self.knows_walls && params.has_overhang_walls {
-                result.extend(bridges::around_walls(model, layer, side_gap, params)?);
+            if reaching.peek().is_none() {
+                break;
+            }
+
+            for (region, height) in reaching {
+                let height = if height > EPSILON { height } else { model.height(layer) };
+                result.extend(bridges::around_areas(region, layer, gap(self.is_beside(support, layer, height)))?);
+
+                if self.knows_walls && region.lines.has_overhang_walls {
+                    result.extend(bridges::around_walls(region, layer, side_gap, params)?);
+                }
             }
 
             layer += 1;

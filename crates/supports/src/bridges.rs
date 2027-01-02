@@ -12,7 +12,7 @@ use crabslicer_geometry::{Point, Polygon, Region, math, path_length};
 use crabslicer_toolpaths::{FillArea, FillKind, LoopKind, ToolpathError, WallKind, WallLoop, WallPath};
 
 use crate::overhangs::size_of;
-use crate::{EPSILON, Model, SupportParams, grow, polygons, subtract, subtract_safely, unite};
+use crate::{EPSILON, Model, ModelLines, ModelRegion, SupportParams, grow, polygons, subtract, subtract_safely, unite};
 
 /// What a bridge is widened by at least, in millimetres.
 const MARGIN: f64 = 0.001;
@@ -23,21 +23,25 @@ pub(crate) fn has_any(model: &Model, layer: usize) -> bool {
     let is_closed = |path: &WallPath| path.points.first() == path.points.last();
     let is_long = |path: &WallPath| path.points.len() >= if is_closed(path) { 3 } else { 2 };
 
-    let mut loops = model.walls[layer].islands.iter().flatten().filter(|wall| wall.kind != LoopKind::Open);
+    model.regions.iter().any(|region| {
+        let mut loops = region.walls[layer].islands.iter().flatten().filter(|wall| wall.kind != LoopKind::Open);
 
-    loops.any(|wall| wall.paths.iter().find(is_bridge).is_some_and(is_long))
-        || (model.areas[layer].iter().any(|area| area.kind == FillKind::Bridge)
-            && model.fills[layer].iter().any(|fill| matches!(fill.kind, FillKind::Bridge | FillKind::InternalBridge)))
+        loops.any(|wall| wall.paths.iter().find(is_bridge).is_some_and(is_long))
+            || (region.areas[layer].iter().any(|area| area.kind == FillKind::Bridge)
+                && region.fills[layer]
+                    .iter()
+                    .any(|fill| matches!(fill.kind, FillKind::Bridge | FillKind::InternalBridge)))
+    })
 }
 
 /// Where the walls of a layer are, and as far around them.
 pub(crate) fn around_walls(
-    model: &Model,
+    region: &ModelRegion,
     layer: usize,
     margin: f32,
     params: &SupportParams,
 ) -> Result<Vec<Polygon>, ToolpathError> {
-    let loops = model.walls[layer].islands.iter().flatten().filter(|wall| wall.kind != LoopKind::Open);
+    let loops = region.walls[layer].islands.iter().flatten().filter(|wall| wall.kind != LoopKind::Open);
     let mut result = Vec::new();
 
     for path in loops.flat_map(|wall| &wall.paths).filter(|path| path.kind == WallKind::Overhang) {
@@ -68,24 +72,25 @@ pub(crate) fn around_walls(
     Ok(result)
 }
 
-/// The rest of `overhangs`, without what bridges from one part of the layer below to another.
+/// The rest of `overhangs`, without what of a region bridges from one part of the layer below to another.
 pub(crate) fn without_bridges(
     overhangs: &[Polygon],
     model: &Model,
+    region: &ModelRegion,
     layer: usize,
     params: &SupportParams,
 ) -> Result<Vec<Polygon>, ToolpathError> {
     let rules = Rules {
         held: 0.5 * params.scaled(params.nozzle_diameter),
-        reach: params.outer_wall.scaled_width(params.scale) as f32,
+        reach: region.width(params),
         margin: params.scaled(MARGIN),
         longest: None,
     };
 
-    Ok(subtract_safely(overhangs, &find_bridges(model, layer, params, &rules)?)?)
+    Ok(subtract_safely(overhangs, &find_bridges(model, region, layer, params, &rules)?)?)
 }
 
-/// As [`without_bridges`], but what is longer than this many millimetres stays. For trees.
+/// As [`without_bridges`] for all regions, but what is longer than this many millimetres stays. For trees.
 pub(crate) fn without_short_bridges(
     overhangs: &[Region],
     model: &Model,
@@ -98,7 +103,12 @@ pub(crate) fn without_short_bridges(
 
     let width = params.scaled(params.line_width);
     let rules = Rules { held: 0.5 * width, reach: width, margin: MARGIN, longest: Some(params.scaled(longest)) };
-    let bridges = find_bridges(model, layer, params, &rules)?;
+    let mut bridges = Vec::new();
+
+    for region in model.regions {
+        bridges.extend(find_bridges(model, region, layer, params, &rules)?);
+    }
+
     let bridges = offset_polygons(&bridges, MARGIN, Corner::default())?;
     let overhangs = overhangs.iter().flat_map(Region::polygons);
 
@@ -120,16 +130,18 @@ struct Rules {
 
 fn find_bridges(
     model: &Model,
+    region: &ModelRegion,
     layer: usize,
     params: &SupportParams,
     rules: &Rules,
 ) -> Result<Vec<Polygon>, ToolpathError> {
     let below = &model.layers[layer - 1];
     let grown = grow(&polygons(below), rules.held)?;
-    let walls: Vec<Vec<Point>> = model.walls[layer].islands.iter().flatten().map(whole_path).collect();
+    let walls: Vec<Vec<Point>> = region.walls[layer].islands.iter().flatten().map(whole_path).collect();
     let in_air = cut_paths(Operation::Difference, walls.iter().map(Vec::as_slice), &grown)?;
 
-    let thread = params.bridges.flow(params.nozzle_diameter as f32, params.inner_wall, params.has_thick_bridges)?;
+    let ModelLines { inner_wall, bridges, .. } = region.lines;
+    let thread = bridges.flow(params.nozzle_diameter as f32, inner_wall, params.has_thick_bridges)?;
     let width = thread.scaled_width(params.scale).max(thread.scaled_spacing(params.scale));
     let half = (0.5 * width as f64) as f32 + rules.margin;
     let reach = f64::from(rules.reach);
@@ -162,7 +174,7 @@ fn find_bridges(
     };
 
     let mut bridges = unite(&bridges)?;
-    let areas = model.areas[layer].iter().filter(|area| area.kind == FillKind::Bridge);
+    let areas = region.areas[layer].iter().filter(|area| area.kind == FillKind::Bridge);
     let areas = areas.filter(|area| area.bridge_angle.is_some_and(|angle| angle >= 0.0)).filter(is_short);
     bridges.extend(areas.flat_map(|area| area.region.polygons()).cloned());
 
@@ -219,8 +231,8 @@ fn beyond(from: Point, to: Point, distance: f64) -> Point {
 }
 
 /// Where the areas printed in the air are, and as far around them.
-pub(crate) fn around_areas(model: &Model, layer: usize, margin: f32) -> Result<Vec<Polygon>, ToolpathError> {
-    let areas = model.areas[layer].iter().filter(|area| area.kind == FillKind::Bridge);
+pub(crate) fn around_areas(region: &ModelRegion, layer: usize, margin: f32) -> Result<Vec<Polygon>, ToolpathError> {
+    let areas = region.areas[layer].iter().filter(|area| area.kind == FillKind::Bridge);
     let areas: Vec<Region> = areas.map(|area| area.region.clone()).collect();
 
     Ok(crabslicer_clipper::offset(&areas, margin, Corner::Square)?)

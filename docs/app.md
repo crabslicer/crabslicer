@@ -26,12 +26,12 @@ printer, process or filament goes back to the profiles. When there are models al
 and the settings stay as they are.
 
 Of a file from another program, or for a printer of Bambu Lab, only the models are used. So are those of a project that are
-on its first plate, with the first filament. Parts of an object are put together to one model. Supports that are painted
-and shapes that ask for them or block them come along. So do the settings that an object has of its own, and brim ears,
+on its first plate, with the first filament. Parts of an object are put together to one model, and keep their settings.
+Supports that are painted come along, and so do modifiers, parts that cut something out, and shapes that ask for supports
+or block them. So do the settings that an object has of its own, and brim ears,
 which are printed when the brim of the project or of their object is Painted ears.
 
-What is in the file and not used is listed below the profiles: negative parts, modifiers, settings that not all parts
-of an object have, seams, colors, fuzzy skin, other plates and filaments, models that are not to be printed, and supports that are
+What is in the file and not used is listed below the profiles: seams, colors, fuzzy skin, other plates and filaments, models that are not to be printed, and supports that are
 painted on a mirrored part. Projects cannot be saved yet.
 
 ## egui and wgpu
@@ -97,6 +97,10 @@ timed there.
 - **Box, Cylinder and Sphere**, beside the brush in the same tool, are shapes that say the same as paint. A click on a
   model puts one there. Drag it to move it over the bed, or up and down when looking from the side, and type its size,
   its place and how it is turned. It belongs to the model, and moves, turns, grows and is copied with it.
+- **Modify** puts the same shapes into a model for something else. One for **Settings** has settings of its own, for what of
+  the model is inside: they are under Shape in the settings, beside those of all objects and of the one object. One for
+  **Cut out** is taken out of the model. All cuts are made before the settings count. The model is see-through while this
+  tool is chosen, and shapes inside can be clicked.
 - **Ears** puts discs of brim under a model, where it could come off the bed, such as at a corner. A click on a model
   puts one below the pointer. Drag it to move it, and type how wide it is. It belongs to the model, and moves, turns and
   is copied with it, but keeps its width. Ears are printed when the brim is set to Painted ears, and are pale until
@@ -211,11 +215,14 @@ worker uses one processor core; the desktop uses them all.
 ## What it does not do yet
 
 - The browser has to fetch 4.0 MB, compressed, and then the profiles.
-- All models are printed together, layer by layer, and a part of a model cannot have settings of its own.
+- All models are printed together, layer by layer.
+- The parts of a model from a project keep their settings, but cannot be chosen one by one. The app says how many parts
+  have some, and can take those away. In OrcaSlicer, a model that comes after a modifier in the file is not changed by it;
+  here it is, and the app says so.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".
 - Profiles of your own cannot be opened.
-- Shapes that say where supports should be are boxes, cylinders and spheres. Others only come with a project.
+- Shapes around a model are boxes, cylinders and spheres. Others only come with a project.
 - In a browser, screen readers find nothing in the app: egui draws it as one picture.
 - On a phone the page is the desktop's, made smaller.
 - Linux and Windows have not been tried.

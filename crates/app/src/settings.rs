@@ -130,6 +130,11 @@ pub fn may_differ(key: &str) -> bool {
     definition(key).is_some_and(Definition::may_differ_per_object)
 }
 
+/// Whether a part of an object can have another value than the rest of it.
+pub fn may_differ_in_part(key: &str) -> bool {
+    definition(key).is_some_and(Definition::may_differ_per_part)
+}
+
 /// The settings with the changes, which is what those of one object go over. What cannot be set is left out.
 pub fn changed(plan: &Plan, changes: &Changes) -> Settings {
     let mut settings = plan.settings.clone();
