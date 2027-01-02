@@ -176,7 +176,7 @@ fn numbers<const COUNT: usize>(text: &str) -> Option<[f64; COUNT]> {
 }
 
 /// The longest beginning of a text that is a number.
-fn leading(text: &str) -> &str {
+pub fn leading(text: &str) -> &str {
     let bytes = text.as_bytes();
     let digits = |from: usize| bytes[from.min(bytes.len())..].iter().take_while(|byte| byte.is_ascii_digit()).count();
     let sign = text.starts_with(['-', '+']) as usize;

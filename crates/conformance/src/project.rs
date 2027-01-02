@@ -2,12 +2,13 @@
 
 //! 3MF files: every number that OrcaSlicer's own reader finds in one.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
 
 use crabslicer_profiles::{Settings, definition};
-use crabslicer_project::{PartKind, Project, combined};
+use crabslicer_project::{Bed, PartKind, Project, combined};
 
 use crate::Failure;
 
@@ -119,12 +120,36 @@ fn listed(project: &Project) -> Result<String, Failure> {
             write!(text, " {object}/{copy}")?;
         }
 
+        // The last of several is used.
+        let own: BTreeMap<&String, &String> = plate.settings.iter().map(|(key, value)| (key, value)).collect();
+
+        for key in ["curr_bed_type", "print_sequence", "spiral_mode", "skirt_start_angle"] {
+            if let Some(value) = own.get(&key.to_owned()) {
+                write!(text, " {key}={value}")?;
+            }
+        }
+
         writeln!(text)?;
     }
 
     if let Some(json) = &project.settings {
         let (settings, _) = Settings::read_project(json)?;
         let told: serde_json::Value = serde_json::from_slice(json)?;
+
+        if project.is_project && ["printable_area", "printable_height"].iter().all(|key| told.get(key).is_some()) {
+            let (low, high) = settings.bed();
+            let bed = Bed { low, high, height: settings.number("printable_height", 0) };
+
+            for (plate, copies) in project.on_plates(&bed).into_iter().enumerate() {
+                write!(text, "on {plate}")?;
+
+                for (object, copy) in copies {
+                    write!(text, " {object}/{copy}")?;
+                }
+
+                writeln!(text)?;
+            }
+        }
 
         for (known, value) in settings.iter() {
             if told.get(known.key).is_some() && definition(known.key).is_some() {

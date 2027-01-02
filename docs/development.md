@@ -114,7 +114,8 @@ cargo run --release -p crabslicer-conformance -- projects reference/build/projec
 ```
 
 - **`projects`** compares every number that is read from them: the meshes, where each part of each copy is, what is painted,
-  brim ears, plates and settings, and how far each copy is moved up or down when it is opened.
+  brim ears, settings, the plates with theirs, which copies are on each, and how far each copy is moved up or down when it
+  is opened.
 - **`compare`** slices each model 544 ways: upright, turned, cut exactly along flat faces, with triangles missing or
   flipped, torn into loose triangles, overlapping themselves, grown and shrunk, with tops, bottoms and bridges found for
   different walls and settings. Then, each with classic and with Arachne walls: 24 kinds of walls, 38 kinds of solid

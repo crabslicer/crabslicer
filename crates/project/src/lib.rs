@@ -6,6 +6,7 @@
 //! so it needs no file system.
 
 mod model;
+mod plates;
 mod settings;
 mod xml;
 mod zip;
@@ -20,10 +21,14 @@ use crate::model::{Id, Package};
 use crate::settings::ModelSettings;
 use crate::zip::Archive;
 
+pub use crate::plates::Bed;
 pub use crate::settings::Texts;
 
 /// In all objects together, each counted once.
 const MOST_TRIANGLES: usize = 50_000_000;
+
+/// OrcaSlicer has no more either.
+pub const MOST_PLATES: usize = 36;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectError(String);
@@ -118,8 +123,11 @@ pub struct Copy {
 pub struct Plate {
     pub name: String,
 
-    /// The number of an object, and which of its copies.
+    /// The number of an object, and which of its copies. OrcaSlicer goes by [`Project::on_plates`] instead.
     pub copies: Vec<(i32, usize)>,
+
+    /// Its own, where it differs from the project.
+    pub settings: Texts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,31 +208,46 @@ impl Project {
 
         // All copies are moved as the first one is. OrcaSlicer makes an object of each copy from another program.
         let first = if self.is_project { object.copies.first().unwrap_or(copy) } else { copy };
-        let solids = || object.parts.iter().filter(|part| part.kind == PartKind::Model);
 
-        let heights = solids().flat_map(|part| {
-            let [_, _, [x, y, z, up]] = combined(&first.transform, &part.transform).0;
-
-            part.mesh.vertices.iter().map(move |vertex| {
-                let [a, b, c] = vertex.map(f64::from);
-
-                x * a + y * b + z * c + up
-            })
-        });
-
-        let (low, high) = heights.fold((f64::MAX, f64::MIN), |(low, high), height| (low.min(height), high.max(height)));
-
-        if object.keeps_height || low > high {
+        let Some(([_, _, low], [_, _, high])) = object.bounds(first).filter(|_| !object.keeps_height) else {
             return 0.0;
-        }
+        };
 
-        match solids().count() {
+        match object.solids().count() {
             _ if !self.is_project => -low,
             1 if low >= SUNK || high < 0.0 => -low,
             1 => 0.0,
             _ if high < LEAST => LEAST - high,
             _ => 0.0,
         }
+    }
+}
+
+impl Object {
+    fn solids(&self) -> impl Iterator<Item = &Part> {
+        self.parts.iter().filter(|part| part.kind == PartKind::Model)
+    }
+
+    /// The corners of the smallest box around what is solid of a copy, where the file has it.
+    fn bounds(&self, copy: &Copy) -> Option<([f64; 3], [f64; 3])> {
+        let corners = self.solids().flat_map(|part| {
+            let place = combined(&copy.transform, &part.transform).0;
+
+            part.mesh.vertices.iter().map(move |vertex| {
+                let [a, b, c] = vertex.map(f64::from);
+
+                place.map(|[x, y, z, shift]| x * a + y * b + z * c + shift)
+            })
+        });
+
+        let (low, high) = corners.fold(([f64::MAX; 3], [f64::MIN; 3]), |(low, high), corner| {
+            (
+                std::array::from_fn(|axis| low[axis].min(corner[axis])),
+                std::array::from_fn(|axis| high[axis].max(corner[axis])),
+            )
+        });
+
+        (low[0] <= high[0]).then_some((low, high))
     }
 }
 

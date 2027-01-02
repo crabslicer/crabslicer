@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crabslicer_profiles::{
-    Brand, Kind, LocalTime, Memory, Placeholders, Preset, PrintFacts, Settings, Values, Variable,
+    Brand, Kind, LocalTime, Memory, Placeholders, PlateName, Preset, PrintFacts, Settings, Values, Variable,
 };
 
 use crate::Failure;
@@ -188,6 +188,7 @@ fn facts() -> PrintFacts {
         center: [110.0, 110.0],
         first_layer_area: 400.0,
         time: LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 },
+        plate: PlateName::default(),
     }
 }
 

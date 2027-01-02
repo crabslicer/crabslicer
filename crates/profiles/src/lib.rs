@@ -24,7 +24,7 @@ pub use definitions::{Definition, Kind, definition, definitions};
 pub use library::{Brand, Preset, PrinterModel};
 pub use placeholders::{Memory, PlaceholderError, Placeholders, Variable};
 pub use plan::Plan;
-pub use start::{LocalTime, PrintFacts};
+pub use start::{LocalTime, PlateName, PrintFacts};
 pub use text::escape;
 pub use value::{Item, Settings, Value};
 

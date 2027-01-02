@@ -115,7 +115,7 @@ mod web {
     use bytemuck::Zeroable;
     use crabslicer_gcode::Ear;
     use crabslicer_mesh::{Paint, TriangleMesh};
-    use crabslicer_profiles::{Settings, definition};
+    use crabslicer_profiles::{PlateName, Settings, definition};
     use crabslicer_view::Lines;
     use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
     use wasm_bindgen::prelude::*;
@@ -183,6 +183,8 @@ mod web {
                 wasm_bindgen::module(),
                 objects.iter().map(to_parts).collect::<Array>().into(),
                 plan.settings.to_texts().into_iter().map(JsValue::from).collect::<Array>().into(),
+                JsValue::from(plan.plate.index as u32),
+                plan.plate.name.as_str().into(),
             ]);
 
             if worker.post_message(&order).is_err() {
@@ -322,7 +324,7 @@ mod web {
 
     /// Runs in the worker. Sends how many percent are done. Gives what went wrong in words, or what `read` takes.
     #[wasm_bindgen]
-    pub fn slice_in_worker(objects: Array, settings: Vec<String>) -> JsValue {
+    pub fn slice_in_worker(objects: Array, settings: Vec<String>, plate: u32, plate_name: String) -> JsValue {
         let objects: Vec<Object> = objects.iter().map(|parts| from_parts(parts.unchecked_ref())).collect();
 
         let told = AtomicU8::new(0);
@@ -341,6 +343,7 @@ mod web {
 
         let sliced = Plan::from_settings(Settings::from_texts(&settings))
             .map_err(crate::choice::in_words)
+            .map(|plan| plan.on_plate(PlateName { index: plate as usize, name: plate_name }))
             .and_then(|plan| slice(&objects, &plan, now(), &watch));
 
         match sliced {

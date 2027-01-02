@@ -28,6 +28,7 @@ mod rings;
 #[cfg(not(target_arch = "wasm32"))]
 mod send;
 mod settings;
+mod sheets;
 mod task;
 mod theme;
 #[cfg(not(target_arch = "wasm32"))]

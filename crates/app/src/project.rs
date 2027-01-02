@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crabslicer_mesh::{Paint, Transform, TriangleMesh};
 use crabslicer_profiles::{Definition, Settings, definition};
-use crabslicer_project::{BrimEar, Copy, Object, Part, PartKind, Project, combined};
+use crabslicer_project::{Bed, BrimEar, Copy, MOST_PLATES, Object, Part, PartKind, Project, combined};
 use crabslicer_view::glam::{Mat3, Vec3};
 
 use crate::ear;
@@ -24,12 +24,15 @@ const MOST_MODELS: usize = 1000;
 /// Of one object.
 const MOST_EARS: usize = 1000;
 
+const NOT_PRINTED: &str = "Models that are not to be printed";
+
 /// What a turned and scaled model may be off by, where it is one unit long.
 const PRECISION: f32 = 1e-4;
 
 /// What a 3MF file has for the bed.
 pub struct Opening {
-    pub models: Vec<Found>,
+    /// Also those without models, so that the others keep their numbers.
+    pub plates: Vec<FoundPlate>,
 
     /// Of the printer, the process and the filament.
     pub settings: Option<Settings>,
@@ -39,6 +42,15 @@ pub struct Opening {
 
     /// What is in the file but not used, in words.
     pub unused: BTreeSet<String>,
+}
+
+pub struct FoundPlate {
+    /// Empty for most.
+    pub name: String,
+
+    /// What it is printed with that is not as in the settings of the project.
+    pub settings: Changes,
+    pub models: Vec<Found>,
 }
 
 /// A model, and where its copies are.
@@ -76,73 +88,6 @@ impl Opening {
     pub fn read(name: &str, bytes: &[u8]) -> Result<Self, String> {
         let project = Project::read(bytes).map_err(|error| error.to_string())?;
         let mut unused = BTreeSet::new();
-        let mut note = |is_there: bool, what: &str| is_there.then(|| unused.insert(what.to_owned()));
-
-        // Only the first bed that has anything on it.
-        let plates = || project.plates.iter().enumerate().filter(|(_, plate)| !plate.copies.is_empty());
-        let plate = plates().next();
-        note(plates().count() > 1, "All plates but the first");
-
-        let is_on_plate =
-            |object: &Object, copy: usize| plate.is_none_or(|(_, plate)| plate.copies.contains(&(object.id, copy)));
-
-        let mut chosen: Vec<(&Object, Vec<&Copy>)> = Vec::new();
-
-        for object in &project.objects {
-            let on_plate = object.copies.iter().enumerate().filter(|(index, _)| is_on_plate(object, *index));
-            let (printed, others): (Vec<&Copy>, Vec<&Copy>) =
-                on_plate.map(|(_, copy)| copy).partition(|copy| copy.is_printed);
-
-            note(!others.is_empty(), "Models that are not to be printed");
-
-            if printed.is_empty() {
-                continue;
-            }
-
-            if !object.parts.iter().any(is_solid) {
-                note(true, "Objects without a model in them");
-
-                continue;
-            }
-
-            let has = |kind: PartKind| object.parts.iter().any(|part| part.kind == kind);
-            note(!has_usual_order(object), "The order of parts: a cut or a modifier is before a model in the file");
-            note(has(PartKind::Seam) || object.parts.iter().any(|part| part.has_seam), "Where seams should be");
-            note(object.parts.iter().any(|part| part.has_colors), "Colors");
-            note(object.parts.iter().any(|part| part.has_fuzzy_skin), "Painted fuzzy skin");
-
-            chosen.push((object, printed));
-        }
-
-        let models: usize = chosen.iter().map(|(_, copies)| copies.len()).sum();
-        let triangles = |object: &Object| -> usize {
-            object.parts.iter().filter(|part| is_used(part)).map(|part| part.mesh.triangles.len()).sum()
-        };
-
-        if models == 0 {
-            return Err("there is nothing in it to print".into());
-        }
-
-        if models > MOST_MODELS
-            || chosen.iter().map(|(object, copies)| triangles(object) * copies.len()).sum::<usize>() > MOST_TRIANGLES
-        {
-            return Err("it has more in it than can be shown".into());
-        }
-
-        let mut found = Vec::new();
-
-        for (object, copies) in &chosen {
-            let name = match &object.name[..] {
-                // The name of the file says more than that of the only model in it.
-                "" => name,
-                _ if !project.is_project && project.objects.len() == 1 => name,
-                own => own,
-            };
-
-            let copies: Vec<(&Copy, f64)> = copies.iter().map(|&copy| (copy, project.rise(object, copy))).collect();
-
-            add(name, object, &copies, &mut found, &mut unused)?;
-        }
 
         let settings = match project.settings.as_deref().map(Settings::of_project).transpose() {
             Ok(Some((settings, unknown))) => {
@@ -152,16 +97,6 @@ impl Opening {
 
                 if !unknown.is_empty() {
                     unused.insert(format!("Settings that could not be understood: {}", unknown.join(", ")));
-                }
-
-                let has_loose_ears = |found: &Found| {
-                    let brim = found.settings.get("brim_type").map_or(settings.choice("brim_type"), String::as_str);
-
-                    !found.ears.is_empty() && brim != "painted"
-                };
-
-                if found.iter().any(has_loose_ears) {
-                    unused.insert("Brim ears, as the brim is of another kind".into());
                 }
 
                 Some(settings)
@@ -174,11 +109,138 @@ impl Opening {
             }
         };
 
-        // The other beds are beside the first one, and not where the printer's is.
-        let has_places = project.is_project && plate.is_none_or(|(index, _)| index == 0);
+        let bed = settings.as_ref().map(bed_of).filter(|bed| project.is_project && is_usable(bed));
+        let plates = bed.map_or_else(|| project.listed_on_plates(), |bed| project.on_plates(&bed));
+        let mut note = |is_there: bool, what: &str| is_there.then(|| unused.insert(what.to_owned()));
+        let is_printed = |&&(object, copy): &&(usize, usize)| project.objects[object].copies[copy].is_printed;
+        let on_plates: BTreeSet<&(usize, usize)> = plates.iter().flatten().filter(is_printed).collect();
+        let printed = project.objects.iter().flat_map(|object| &object.copies).filter(|copy| copy.is_printed).count();
 
-        Ok(Self { models: found, settings, has_places, unused })
+        note(project.plates.len() > MOST_PLATES, "Some plates, as there are too many");
+        note(on_plates.len() < printed, "Models beside the plates");
+        note(project.objects.iter().any(|object| object.copies.iter().any(|copy| !copy.is_printed)), NOT_PRINTED);
+
+        for object in &project.objects {
+            let has = |kind: PartKind| object.parts.iter().any(|part| part.kind == kind);
+            note(!object.parts.iter().any(is_solid), "Objects without a model in them");
+            note(!has_usual_order(object), "The order of parts: a cut or a modifier is before a model in the file");
+            note(has(PartKind::Seam) || object.parts.iter().any(|part| part.has_seam), "Where seams should be");
+            note(object.parts.iter().any(|part| part.has_colors), "Colors");
+            note(object.parts.iter().any(|part| part.has_fuzzy_skin), "Painted fuzzy skin");
+        }
+
+        let chosen = |&&(object, copy): &&(usize, usize)| {
+            let object = &project.objects[object];
+
+            object.copies[copy].is_printed && object.parts.iter().any(is_solid)
+        };
+
+        let triangles = |&(object, _): &(usize, usize)| -> usize {
+            let used = project.objects[object].parts.iter().filter(|part| is_used(part));
+
+            used.map(|part| part.mesh.triangles.len()).sum()
+        };
+
+        let all = || plates.iter().flatten().filter(chosen);
+
+        if all().next().is_none() {
+            return Err("there is nothing in it to print".into());
+        }
+
+        if all().count() > MOST_MODELS || all().map(triangles).sum::<usize>() > MOST_TRIANGLES {
+            return Err("it has more in it than can be shown".into());
+        }
+
+        let mut found_plates = Vec::new();
+
+        for (number, on_plate) in plates.iter().enumerate() {
+            // The other beds are beside the first one, and not where the printer's is.
+            let shift = bed.map_or([0.0; 2], |bed| project.plate_shift(number, &bed));
+            let mut models = Vec::new();
+
+            for (index, object) in project.objects.iter().enumerate() {
+                let name = match &object.name[..] {
+                    // The name of the file says more than that of the only model in it.
+                    "" => name,
+                    _ if !project.is_project && project.objects.len() == 1 => name,
+                    own => own,
+                };
+
+                let copies = on_plate.iter().filter(chosen).filter(|(object, _)| *object == index);
+
+                let copies: Vec<(&Copy, f64)> = copies
+                    .map(|&(_, copy)| &object.copies[copy])
+                    .map(|copy| (copy, project.rise(object, copy)))
+                    .collect();
+
+                let first = models.len();
+                add(name, object, &copies, &mut models, &mut unused)?;
+
+                for placement in models[first..].iter_mut().flat_map(|found| &mut found.placements) {
+                    placement.at = [0, 1].map(|axis| (f64::from(placement.at[axis]) - shift[axis]) as f32);
+                }
+            }
+
+            let (name, settings) = match project.plates.get(number) {
+                Some(plate) => (plate.name.clone(), settings_of_plate(number, plate, settings.as_ref(), &mut unused)),
+                None => Default::default(),
+            };
+
+            found_plates.push(FoundPlate { name, settings, models });
+        }
+
+        if let Some(settings) = &settings {
+            let has_loose_ears = |found: &Found| {
+                let brim = found.settings.get("brim_type").map_or(settings.choice("brim_type"), String::as_str);
+
+                !found.ears.is_empty() && brim != "painted"
+            };
+
+            if found_plates.iter().flat_map(|plate| &plate.models).any(has_loose_ears) {
+                unused.insert("Brim ears, as the brim is of another kind".into());
+            }
+        }
+
+        Ok(Self { plates: found_plates, has_places: project.is_project, settings, unused })
     }
+}
+
+fn bed_of(settings: &Settings) -> Bed {
+    let (low, high) = settings.bed();
+
+    Bed { low, high, height: settings.number("printable_height", 0) }
+}
+
+fn is_usable(bed: &Bed) -> bool {
+    (0..2).all(|axis| bed.high[axis] - bed.low[axis] >= 1.0) && bed.height > 0.0
+}
+
+/// What a plate has that is the same in the project says nothing.
+fn settings_of_plate(
+    number: usize,
+    plate: &crabslicer_project::Plate,
+    settings: Option<&Settings>,
+    unused: &mut BTreeSet<String>,
+) -> Changes {
+    /// The bed of the project.
+    const USUAL_BED: &str = "Default Plate";
+
+    let mut own = Changes::new();
+
+    for (key, text) in plate.settings.iter().filter(|(_, text)| text != USUAL_BED) {
+        let (Some(definition), Some(settings)) = (definition(key), settings) else { continue };
+        let mut changed = settings.clone();
+
+        if changed.set(key, text).is_err() {
+            unused.insert(format!("A setting of plate {} that could not be understood: {key}", number + 1));
+        } else if changed.get(key) != settings.get(key) {
+            own.insert(definition.key, text.clone());
+        } else {
+            own.remove(definition.key);
+        }
+    }
+
+    own
 }
 
 fn is_solid(part: &Part) -> bool {
@@ -437,6 +499,7 @@ mod tests {
 
     const TIME: LocalTime = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
     const WRITTEN: &[u8] = include_bytes!("../../../tests/data/project.3mf");
+    const SEVERAL: &[u8] = include_bytes!("../../../tests/data/several_plates.3mf");
 
     fn cube() -> Arc<TriangleMesh> {
         let mut mesh = Model::read("a.obj", include_bytes!("../../../tests/data/20mm_cube.obj")).unwrap().mesh;
@@ -649,10 +712,38 @@ mod tests {
         let plan = Plan::from_settings(settings).unwrap();
 
         assert!(opening.has_places);
-        assert_eq!(opening.models.iter().map(|found| found.placements.len()).sum::<usize>(), 2);
-        assert!(opening.models.iter().any(|found| !found.ears.is_empty()));
+        assert_eq!(opening.plates.len(), 1);
+
+        let models = &opening.plates[0].models;
+
+        // The other copy is beside the bed.
+        assert_eq!(models.iter().map(|found| found.placements.len()).sum::<usize>(), 1);
+        assert!(opening.unused.contains("Models beside the plates"));
+        assert!(models.iter().any(|found| !found.ears.is_empty()));
         assert!(!opening.unused.contains("Brim ears"));
         assert!(plan.gcode.temperatures.nozzle > 0);
+    }
+
+    #[test]
+    fn opens_all_plates() {
+        let opening = Opening::read("project", SEVERAL).unwrap();
+        let bed = bed_of(&opening.settings.unwrap());
+        let found: Vec<usize> = opening.plates.iter().map(|plate| plate.models.len()).collect();
+        let named = opening.plates.iter().filter(|plate| !plate.name.is_empty()).count();
+        let with_settings = opening.plates.iter().filter(|plate| !plate.settings.is_empty()).count();
+
+        assert_eq!((found, named, with_settings), (vec![1, 1, 0], 2, 3));
+        assert_eq!(opening.plates[0].settings["print_sequence"], "by object");
+        assert!(opening.unused.contains(NOT_PRINTED) && !opening.unused.contains("Models beside the plates"));
+
+        // Each is at the bed of the printer, and not where its own was in the file.
+        for placement in opening.plates.iter().flat_map(|plate| &plate.models).flat_map(|found| &found.placements) {
+            for axis in 0..2 {
+                let at = f64::from(placement.at[axis]);
+
+                assert!((bed.low[axis] - 150.0..bed.high[axis] + 150.0).contains(&at), "{at}");
+            }
+        }
     }
 
     #[test]

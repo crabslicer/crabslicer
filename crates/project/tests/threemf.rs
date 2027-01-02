@@ -5,7 +5,7 @@
 use std::io::Write;
 
 use crabslicer_mesh::{Color, Transform};
-use crabslicer_project::{Part, PartKind, Project, combined};
+use crabslicer_project::{Bed, Part, PartKind, Project, combined};
 use flate2::{Compression, Crc, write::DeflateEncoder};
 
 /// Written by OrcaSlicer's own code, with `reference/project.cpp`.
@@ -225,6 +225,92 @@ fn only_projects_keep_heights_and_not_all() {
     // The same with several.
     assert_eq!([5.0, -4.0, -11.0].map(|up| risen(up, orca, "", 2)), [0.0, 0.0, 1.05]);
     assert_eq!([5.0, -11.0].map(|up| risen(up, orca, "auto_drop=\"0\"", 1)), [0.0, 0.0]);
+}
+
+/// A cube for each place, in a file with so many plates. The settings are those of the second one.
+fn with_plates(count: usize, places: &[[f32; 3]], settings: &[(&str, &str)]) -> Project {
+    let cube = cuboid([10.0; 3], false, "");
+    let item = |[x, y, z]: &[f32; 3]| format!("<item objectid=\"1\" transform=\"1 0 0 0 1 0 0 0 1 {x} {y} {z}\"/>");
+    let items: String = places.iter().map(item).collect();
+    let application = "<metadata name=\"Application\">OrcaSlicer-2.5.5</metadata><resources>";
+
+    let text = model("", &format!("<object id=\"1\">{cube}</object>"), &items).replace("<resources>", application);
+
+    let plate = |number: usize| {
+        let data = |(key, value): &(&str, &str)| format!("<metadata key=\"{key}\" value=\"{value}\"/>");
+        let own: String = settings.iter().filter(|_| number == 2).map(data).collect();
+        let name = format!("No. {number}");
+
+        format!("<plate>{}{}{own}</plate>", data(&("plater_id", &number.to_string())), data(&("plater_name", &name)))
+    };
+
+    let plates: String = (1..=count).map(plate).collect();
+    let config = format!("<?xml version=\"1.0\"?><config>{plates}</config>");
+
+    let files =
+        [("_rels/.rels", RELS), ("3D/3dmodel.model", &text[..]), ("Metadata/model_settings.config", &config[..])];
+
+    Project::read(&zip(&files, true)).unwrap()
+}
+
+#[test]
+fn copies_are_on_the_plate_where_they_stand() {
+    let bed = Bed { low: [0.0; 2], high: [200.9, 100.0], height: 150.0 };
+
+    // Three plates are in two columns, and two are 240 mm apart, as OrcaSlicer takes the bed as 200 mm wide.
+    let places = [
+        [50.0, 50.0, 0.0],
+        [290.0, 50.0, 0.0],
+        [50.0, -70.0, 0.0],
+        // Between two, and where a fourth would be.
+        [220.0, 50.0, 0.0],
+        [290.0, -70.0, 0.0],
+        // Over an edge.
+        [199.0, 50.0, 0.0],
+    ];
+
+    let project = with_plates(3, &places, &[]);
+    let copies = |plate: usize| project.on_plates(&bed)[plate].iter().map(|copy| copy.1).collect::<Vec<_>>();
+
+    assert_eq!(project.plate_shift(1, &bed), [240.0, 0.0]);
+    assert_eq!(project.plate_shift(2, &bed), [0.0, -120.0]);
+    assert_eq!([0, 1, 2].map(copies), [vec![0, 5], vec![1], vec![2]]);
+
+    // A file without plates has one.
+    let alone = with_plates(0, &places, &[]);
+
+    assert_eq!(alone.on_plates(&bed), [vec![(0, 0), (0, 5)]]);
+    assert_eq!(alone.listed_on_plates()[0].len(), places.len());
+}
+
+#[test]
+fn reads_the_settings_of_a_plate() {
+    let own = |settings: &[(&str, &str)]| {
+        let plates = with_plates(2, &[[0.0; 3]], settings).plates;
+
+        assert_eq!((&plates[0].settings[..], &plates[1].name[..]), (&[][..], "No. 2"));
+
+        plates[1].settings.iter().map(|(key, value)| format!("{key}={value}")).collect::<Vec<_>>().join(", ")
+    };
+
+    let usual = [
+        ("locked", "false"),
+        ("bed_type", "SuperTack Plate"),
+        ("print_sequence", "by object"),
+        ("spiral_mode", "true"),
+        ("skirt_start_angle", "-90.5"),
+    ];
+
+    assert_eq!(
+        own(&usual),
+        "curr_bed_type=Supertack Plate, print_sequence=by object, spiral_mode=1, skirt_start_angle=-90.5"
+    );
+
+    let strange =
+        [("bed_type", "Ice"), ("print_sequence", "at once"), ("spiral_mode", "1"), ("skirt_start_angle", "200")];
+
+    assert_eq!(own(&strange), "curr_bed_type=Cool Plate, print_sequence=by layer, spiral_mode=0");
+    assert_eq!(own(&[("skirt_start_angle", "left")]), "");
 }
 
 #[test]

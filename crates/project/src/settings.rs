@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 
-use crate::xml::{Step, float, int, walk};
+use crate::xml::{Step, float, int, leading, walk};
 use crate::zip::Archive;
 use crate::{BrimEar, PartKind, Plate, Result, error};
 
@@ -121,7 +121,7 @@ impl ModelSettings {
                             "plater_name" => plate.name = value.to_owned(),
                             "object_id" => copy.0 = int(value),
                             "instance_id" => copy.1 = int(value),
-                            _ => (),
+                            _ => plate.settings.extend(plate_setting(key, value)),
                         }
                     } else if let (false, Some(id)) = (key.is_empty(), object) {
                         let own = part.as_mut().map(|part| &mut part.texts);
@@ -140,6 +140,32 @@ impl ModelSettings {
 
         Ok(settings)
     }
+}
+
+/// Some are called otherwise on a plate. What is left out here depends on there being several filaments or print heads.
+fn plate_setting(key: &str, value: &str) -> Option<(String, String)> {
+    const BEDS: [&str; 7] = [
+        "Cool Plate",
+        "Default Plate",
+        "Engineering Plate",
+        "High Temp Plate",
+        "Supertack Plate",
+        "Textured Cool Plate",
+        "Textured PEI Plate",
+    ];
+
+    let is_angle = || leading(value).parse().is_ok_and(|angle: f64| (-180.0..=180.0).contains(&angle));
+
+    let (key, value) = match key {
+        "bed_type" if value == "SuperTack Plate" => ("curr_bed_type", "Supertack Plate"),
+        "bed_type" => ("curr_bed_type", if BEDS.contains(&value) { value } else { BEDS[0] }),
+        "print_sequence" => (key, if value == "by object" { value } else { "by layer" }),
+        "spiral_mode" => (key, if value.trim_start().starts_with("true") { "1" } else { "0" }),
+        "skirt_start_angle" if is_angle() => (key, leading(value)),
+        _ => return None,
+    };
+
+    Some((key.to_owned(), value.to_owned()))
 }
 
 /// The settings of the printer, the process and the filaments, as JSON.

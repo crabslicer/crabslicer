@@ -42,6 +42,17 @@ pub struct PrintFacts {
 
     /// When this is, for the comments of some printers.
     pub time: LocalTime,
+    pub plate: PlateName,
+}
+
+/// Which plate of a project is printed. Some printers with two print heads go by its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlateName {
+    /// Zero is the first.
+    pub index: usize,
+
+    /// Empty for most.
+    pub name: String,
 }
 
 impl PrintFacts {
@@ -184,8 +195,8 @@ impl Placeholders {
         self.set("input_filename", &format!("{}.gcode", facts.name)[..]);
         self.set("input_filename_base", &facts.name[..]);
         self.set("model_name", &facts.name[..]);
-        self.set("plate_name", "");
-        self.set("plate_number", "01");
+        self.set("plate_name", &facts.plate.name[..]);
+        self.set("plate_number", &format!("{:02}", facts.plate.index + 1)[..]);
         self.set("total_layer_count", facts.layer_count() as i32);
         self.set("max_print_z", facts.height.ceil() as i32);
         self.set("current_object_idx", 0);

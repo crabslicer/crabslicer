@@ -4,7 +4,7 @@
 
 use crabslicer_gcode::{BrimKind, Ear, Flavor, Solid};
 use crabslicer_geometry::{Point, Polygon, Region};
-use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
+use crabslicer_profiles::{Brand, LocalTime, Plan, PlateName, Settings};
 use crabslicer_slicing::ExpansionDirection;
 use crabslicer_slicing::LayerHeights;
 use crabslicer_supports::{PrintedSupport, ShapeStyle, SupportLine, SupportPart, SupportPiece, TreeKind};
@@ -290,6 +290,24 @@ fn fills_in_the_printers_own_commands() {
     assert!(custom.timelapse.is_empty());
     assert_eq!(custom.end, "; 0.65 mm high\nTURN_OFF_HEATERS");
     assert!((facts.first_layer_area - 400.0).abs() < 1e-6);
+}
+
+#[test]
+fn commands_know_their_plate() {
+    let layers = blocks(20.0, 3);
+
+    let start = |plan: Plan| {
+        let facts = plan.facts("block", LocalTime::default(), &[alone(&layers, &heights(&layers))]).unwrap();
+
+        plan.custom_gcode(&facts).unwrap().start.lines().last().unwrap_or_default().to_owned()
+    };
+
+    let commands = "; plate [plate_number] {if plate_name =~/.*Copy.*/}twice{else}once{endif} [plate_name]";
+    let plan = with_settings(&[("machine_start_gcode", commands)]);
+    let other = PlateName { index: 11, name: "Copy of it".into() };
+
+    assert_eq!(start(plan.clone()), "; plate 01 once ");
+    assert_eq!(start(plan.on_plate(other)), "; plate 12 twice Copy of it");
 }
 
 #[test]

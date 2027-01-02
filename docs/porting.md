@@ -71,7 +71,7 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 | Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
 | Print time | `GCodeProcessor` | Done, but for what is listed below |
 | Supports | `SupportMaterial`, `SupportCommon`, `SupportParameters`, `TriangleSelector`, `TreeSupport3D`, `TreeModelVolumes`, `TreeSupportCommon`, `TreeSupport`, part of `MutablePolygon` and of Anti-Grain Geometry; for the lines `Fill/FillConcentric` and parts of `FillBase` and `FillRectilinear` | Normal supports, grid and snug, trees that are organic, slim, strong or hybrid, and rafts below any of them or alone, from the model down to the bed, with dense layers next to the model, also where supports were painted, blocked or asked for with a shape, the lines of them all and their G-code, but for what is listed below |
-| 3MF files | `bbs_3mf`, parts of `Model` and `TriangleMesh` | Models, parts, copies, plates, painted supports, brim ears and settings are read. Nothing is written |
+| 3MF files | `bbs_3mf`, parts of `Model`, `TriangleMesh` and `PartPlate` | Models, parts, copies, plates, painted supports, brim ears and settings are read. Nothing is written. Plates of projects from before version 1.5.9 of Bambu Studio were a little further apart, which is not accounted for |
 | Multi-material | | |
 
 Left out of the surfaces so far:

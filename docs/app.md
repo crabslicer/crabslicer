@@ -20,23 +20,30 @@ this repository, and an app that is built without them has three generic Marlin 
 
 ## Projects
 
-A 3MF file of OrcaSlicer's is opened as a project when nothing is on the bed: the models stand where they did, and are
+A 3MF file of OrcaSlicer's is opened as a project when nothing is on any plate: the models stand where they did, and are
 printed with the settings of the project, whose names are shown in place of those of the profiles. Choosing another
-printer, process or filament goes back to the profiles. When there are models already, those of the file are added to them,
-and the settings stay as they are.
+printer, process or filament goes back to the profiles. When there are models already, those of its first plate are
+added to them, its other plates go after those that are there, and the settings stay as they are.
 
-Of a file from another program, or for a printer of Bambu Lab, only the models are used. So are those of a project that
-are on its first plate, with the first filament. Parts of an object are put together to one model, and keep their
-settings. Supports that are painted come along, and so do modifiers, parts that cut something out, and shapes that ask
-for supports or block them. So do the settings that an object has of its own, and brim ears, which are printed when the
-brim of the project or of their object is Painted ears.
+A project with several plates has a button for each at the top of the window, with its name if it has one. One plate is
+on the bed at a time, and is sliced and saved by itself. Each keeps its models, its steps to undo, and its own bed type
+and start of the skirt. Only one is kept sliced, so another has to be sliced again after coming back to it. The number
+and the name of the plate are in the G-code of printers that ask for them; some with two print heads go by the name. As
+in OrcaSlicer, a model is on the plate where it stands, whatever the file lists, and one beside all plates is left out.
+Plates cannot be added, removed or named here yet, nor can models be moved from one to another.
+
+Of a file from another program, or for a printer of Bambu Lab, only the models are used. All is printed with the first
+filament. Parts of an object are put together to one model, and keep their settings. Supports that are painted come
+along, and so do modifiers, parts that cut something out, and shapes that ask for supports or block them. So do the
+settings that an object has of its own, and brim ears, which are printed when the brim of the project or of their object
+is Painted ears.
 
 Heights are kept as OrcaSlicer keeps them. What is below the bed is cut off. An object that is a single part and hangs
 above the bed is put down on it, unless the project says otherwise; one of several parts stays where it is. Models of
 other programs all stand on the bed.
 
-What is in the file and not used is listed below the profiles: seams, colors, fuzzy skin, other plates and filaments,
-and models that are not to be printed. Projects cannot be saved yet.
+What is in the file and not used is listed below the profiles: seams, colors, fuzzy skin, other filaments, models beside
+the plates, and models that are not to be printed. Projects cannot be saved yet.
 
 ## egui and wgpu
 

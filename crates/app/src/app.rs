@@ -27,12 +27,13 @@ use crate::plate::{Hit, Item, Placed, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::printers_tab::Printers;
-use crate::project::{Found, Opening};
+use crate::project::{FoundPlate, Opening};
 use crate::reader::{Asked, Reader};
 use crate::rings::{Rings, Screen, Turning};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::send::Parcel;
 use crate::settings::{self, Changes, Field, ROWS, Row, Tab};
+use crate::sheets::{Sheet, Sheets};
 use crate::task::Task;
 use crate::theme::{self, Icon, Look};
 #[cfg(not(target_arch = "wasm32"))]
@@ -417,7 +418,10 @@ pub struct App {
     texture: Option<TextureId>,
     camera: Camera,
     arrived: (Sender<Arrived>, Receiver<Arrived>),
+
+    /// What is on the bed.
     plate: Plate,
+    sheets: Sheets,
 
     /// The model that the page starts with, which makes room for the first one of your own.
     starter: Option<u64>,
@@ -598,6 +602,7 @@ impl App {
             camera: Camera::home(Place::ZERO, 90.0),
             arrived,
             plate: Plate::default(),
+            sheets: Sheets::default(),
             starter: None,
             choice,
             before_project: None,
@@ -688,7 +693,7 @@ impl App {
 
         let id = match opening {
             Ok(project) => {
-                self.open_project(project, is_first);
+                self.open_project(project);
 
                 None
             }
@@ -713,39 +718,157 @@ impl App {
         }
     }
 
-    /// Its settings and places are only used on an empty bed. Otherwise its models are added to those that are there.
-    fn open_project(&mut self, project: Opening, is_first: bool) {
-        let Opening { models, settings, has_places, mut unused } = project;
+    /// Its settings and places are only used if there is nothing yet on any plate. Otherwise the models of its first
+    /// plate are added to those on the bed, and its other plates to the plates.
+    fn open_project(&mut self, project: Opening) {
+        let Opening { mut plates, settings, has_places, mut unused } = project;
         let has_settings = settings.is_some();
+        let is_new = self.plate.is_empty() && self.sheets.are_others_empty();
         let mut middle = None;
+        let mut uses_settings = false;
 
-        if let (Some(settings), true) = (settings, is_first) {
+        if let (Some(settings), true) = (settings, is_new) {
             let (low, high) = settings.bed();
             middle = Some([0, 1].map(|axis| (high[axis] + low[axis]) as f32 / 2.0));
 
-            if let Err(error) = self.use_project(settings) {
-                unused.insert(format!("Its settings: {error}"));
+            match self.use_project(settings) {
+                Ok(()) => uses_settings = true,
+                Err(error) => {
+                    unused.insert(format!("Its settings: {error}"));
+                }
             }
         } else if has_settings {
             unused.insert("Its settings, as there were models on the plate".into());
         }
 
-        unused.extend(self.changed_for_objects(&models));
+        if !uses_settings {
+            for plate in &mut plates {
+                plate.settings.clear();
+            }
+        }
+
+        unused.extend(self.changed_for_objects(&plates));
+        unused.extend(self.changed_for_plates(&plates));
 
         let middle = middle.filter(|_| has_places);
-        let stays = self.plate.add_found(models, middle, self.bed.size);
+        let first = plates.iter().position(|plate| !plate.models.is_empty()).unwrap_or_default();
 
-        if has_places && !stays {
+        // Without the empty ones it is still known which is which, as they go after those that are there.
+        if !is_new {
+            plates.retain(|plate| !plate.models.is_empty());
+        }
+
+        let mut stay = true;
+        let mut sheets = Vec::new();
+
+        for (index, FoundPlate { name, settings, models }) in plates.into_iter().enumerate() {
+            let is_on_bed = if is_new { index == first } else { index == 0 };
+            let mut waiting = Plate::default();
+
+            if !models.is_empty() {
+                let plate = if is_on_bed { &mut self.plate } else { &mut waiting };
+                stay &= plate.add_found(models, middle, self.bed.size);
+            }
+
+            waiting.forget_steps();
+
+            if is_new || !is_on_bed {
+                sheets.push(Sheet { name, settings, plate: waiting });
+            }
+        }
+
+        if is_new {
+            self.sheets = Sheets::new(sheets, first);
+        } else if !self.sheets.add(sheets) {
+            unused.insert("Some plates, as there are too many".into());
+        }
+
+        if has_places && !stay {
             unused.insert("Where the models stand".into());
         }
 
+        self.starter = None;
         self.unused = unused.into_iter().collect();
     }
 
-    /// What is not done here of the settings that models have of their own, in words.
-    fn changed_for_objects(&self, models: &[Found]) -> BTreeSet<String> {
+    /// What is not done here of the settings that plates have of their own, in words.
+    fn changed_for_plates(&self, plates: &[FoundPlate]) -> BTreeSet<String> {
         let Ok(plan) = &self.choices.plan else { return BTreeSet::new() };
-        let own: BTreeSet<&Changes> = models.iter().map(|found| &found.settings).collect();
+        let mut words = BTreeSet::new();
+
+        for (index, plate) in plates.iter().enumerate().filter(|(_, plate)| !plate.settings.is_empty()) {
+            let name = format!("Of plate {}", index + 1);
+
+            match settings::change(plan, &plate.settings) {
+                Ok(own) => {
+                    let more = own.changes.into_iter().filter(|change| !plan.changes.contains(change));
+                    words.extend(more.map(|change| format!("{name}: {change}")));
+                }
+                Err(error) => {
+                    words.insert(format!("{name}: {error}"));
+                }
+            }
+        }
+
+        words
+    }
+
+    /// Puts another plate on the bed. What was sliced goes, as only one plate is kept sliced.
+    fn go_to_plate(&mut self, index: usize) {
+        if index == self.sheets.index() {
+            return;
+        }
+
+        self.plate.settle();
+        self.sheets.go_to(index, &mut self.plate);
+
+        // The same numbers stand for other shapes there.
+        self.view.keep_shapes(|_| false);
+
+        self.running = None;
+        self.finished = None;
+        self.grabbed = None;
+        self.turning = None;
+        self.brush.carried = None;
+        self.brush.spot = None;
+        self.ears.carried = None;
+        self.playing = None;
+        self.simulating = None;
+        self.error = None;
+        self.tool = None;
+        self.mode = Mode::Prepare;
+        self.look_at_all();
+    }
+
+    /// What the settings of the panel go over on this plate. None where they are those of the profiles.
+    fn settings_of_plate(&self) -> Option<&Changes> {
+        Some(&self.sheets.current().settings).filter(|own| !own.is_empty())
+    }
+
+    /// What is changed from the profiles for all that is on this plate. What is set here goes before what its file says.
+    fn all_changes(&self) -> Changes {
+        let mut changes = self.sheets.current().settings.clone();
+        changes.extend(self.changes.clone());
+
+        changes
+    }
+
+    /// For its file, without an ending.
+    fn gcode_name(&self) -> Option<String> {
+        let name = &self.plate.items().first()?.model.name;
+
+        // The same model can be first on several plates.
+        Some(match self.sheets.len() {
+            1 => name.clone(),
+            _ => format!("{name}_plate_{}", self.sheets.index() + 1),
+        })
+    }
+
+    /// What is not done here of the settings that models have of their own, in words.
+    fn changed_for_objects(&self, plates: &[FoundPlate]) -> BTreeSet<String> {
+        let Ok(plan) = &self.choices.plan else { return BTreeSet::new() };
+        let models = plates.iter().flat_map(|plate| &plate.models);
+        let own: BTreeSet<&Changes> = models.map(|found| &found.settings).collect();
 
         let in_words = |own| match settings::own_plan(plan, own) {
             Ok(own) => {
@@ -864,7 +987,10 @@ impl App {
         self.grabbed = None;
 
         if self.plate.is_empty() {
-            self.unused.clear();
+            if self.sheets.are_others_empty() {
+                self.unused.clear();
+            }
+
             self.running = None;
             self.finished = None;
             self.tool = None;
@@ -916,8 +1042,9 @@ impl App {
             return;
         }
 
-        match settings::change(plan, &self.changes) {
+        match settings::change(plan, &self.all_changes()) {
             Ok(plan) => {
+                let plan = plan.on_plate(self.sheets.plate_name());
                 self.error = None;
 
                 self.running = Some(Running {
@@ -1002,7 +1129,10 @@ impl App {
                     self.changes.clear();
                 }
 
-                self.before_project = None;
+                // Those of its plates are not shown anywhere, and go with the rest of the project.
+                if self.before_project.take().is_some() {
+                    self.sheets.forget_settings();
+                }
 
                 match &choices.plan {
                     Ok(plan) => {
@@ -1958,9 +2088,8 @@ impl App {
                 ui.label(RichText::new("CrabSlicer").color(look.bar_accent).heading());
                 ui.add_space(10.0);
 
-                if let Some(item) = self.plate.items().first() {
-                    ui.label(RichText::new(&item.model.name).color(look.bar_ink));
-                }
+                // Before the name, so that they stay where they are when another is chosen.
+                self.show_plates(ui, look);
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let is_dark = ui.ctx().theme() == Theme::Dark;
@@ -1980,9 +2109,51 @@ impl App {
 
                     #[cfg(not(target_arch = "wasm32"))]
                     self.updates.show_notice(ui, look);
+
+                    if let Some(item) = self.plate.items().first() {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let name = RichText::new(&item.model.name).color(look.bar_ink);
+                            ui.add(egui::Label::new(name).truncate());
+                        });
+                    }
                 });
             });
         });
+    }
+
+    /// A button for each, if there are several.
+    fn show_plates(&mut self, ui: &mut Ui, look: &Look) {
+        /// For the name of the model, and the buttons at the other end of the bar.
+        const OTHERS: f32 = 340.0;
+
+        if self.sheets.len() == 1 || self.is_at_printers() {
+            return;
+        }
+
+        let current = self.sheets.index();
+        let mut wanted = current;
+        let room = (ui.available_width() - OTHERS).max(80.0);
+
+        // So that a wheel reaches those that have no room.
+        ui.style_mut().always_scroll_the_only_direction = true;
+
+        egui::ScrollArea::horizontal().max_width(room).show(ui, |ui| {
+            for (index, (name, hint)) in self.sheets.labels(&self.plate).into_iter().enumerate() {
+                let is_chosen = index == current;
+                let text = RichText::new(name).color(if is_chosen { look.bar } else { look.bar_ink });
+                let fill = if is_chosen { look.bar_accent } else { look.bar };
+                let button = ui.add(egui::Button::new(text).fill(fill).selected(false)).on_hover_text(&hint);
+
+                button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, is_chosen, &hint));
+
+                if button.clicked() {
+                    wanted = index;
+                }
+            }
+        });
+
+        ui.add_space(10.0);
+        self.go_to_plate(wanted);
     }
 
     fn show_modes(&mut self, ui: &mut Ui, look: &Look, rect: Rect) {
@@ -2425,13 +2596,14 @@ impl App {
             });
 
             // Those of all are what those of one object go over.
-            let mut beneath = self.changes.clone();
+            let mut beneath = if is_own { self.all_changes() } else { self.sheets.current().settings.clone() };
 
             if let Some(item) = self.plate.only_selected().filter(|_| is_of_shape) {
                 beneath.extend(item.settings().clone());
             }
 
-            let with_changes = is_own.then(|| settings::changed(plan, &beneath));
+            let goes_over = is_own || self.settings_of_plate().is_some();
+            let with_changes = goes_over.then(|| settings::changed(plan, &beneath));
             let usual = with_changes.as_ref().unwrap_or(&plan.settings);
 
             let before = match (of_shape.filter(|_| is_of_shape), self.plate.selected().next()) {
@@ -3650,12 +3822,12 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn ask_to_print(&mut self) {
-        let (Some(finished), Some(item)) = (&self.finished, self.plate.items().first()) else { return };
+        let (Some(finished), Some(name)) = (&self.finished, self.gcode_name()) else { return };
         let volume = finished.playback.totals.all().volume;
         let (length, amount) = (finished.filament.metres(volume), finished.filament.amount(volume));
 
         self.printers.ask_to_print(Parcel {
-            name: item.model.name.clone(),
+            name,
             gcode: finished.gcode.clone(),
             time: clock(finished.playback.time()),
             filament: if length == amount { length } else { format!("{length}, {amount}") },
@@ -3664,9 +3836,9 @@ impl App {
     }
 
     fn save_gcode(&mut self) {
-        let (Some(finished), Some(item)) = (&self.finished, self.plate.items().first()) else { return };
+        let (Some(finished), Some(name)) = (&self.finished, self.gcode_name()) else { return };
 
-        if let Err(error) = files::save(&format!("{}.gcode", item.model.name), &finished.gcode) {
+        if let Err(error) = files::save(&format!("{name}.gcode"), &finished.gcode) {
             self.error = Some(error);
         }
     }

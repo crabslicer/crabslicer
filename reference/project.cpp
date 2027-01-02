@@ -39,6 +39,44 @@ static void print_bits(double value)
     std::printf(" %016llx", (unsigned long long) bits);
 }
 
+// As PartPlateList does, which is not in the library: how far each plate is from the first, and the first plate whose box
+// meets that of an instance.
+struct Places
+{
+    BoundingBoxf3      bed;
+    std::vector<Vec2d> shifts;
+
+    Places(const DynamicPrintConfig &config, size_t count)
+    {
+        const BoundingBoxf  area(config.option<ConfigOptionPoints>("printable_area")->values);
+        const double        height = config.opt_float("printable_height");
+        const float         value = std::sqrt(float(count)), rounded = std::round(value);
+        const int           columns = value > rounded ? int(rounded) + 1 : int(rounded);
+        const int           width = int(area.size().x()), depth = int(area.size().y());
+
+        bed = {{area.min.x() - EPSILON, area.min.y() - EPSILON, -EPSILON},
+            {area.max.x() + EPSILON, area.max.y() + EPSILON, height + EPSILON}};
+
+        for (int plate = 0; plate < int(count); ++plate)
+            shifts.emplace_back((plate % columns) * (width * (1. + 1. / 5.)), -(plate / columns) * (depth * (1. + 1. / 5.)));
+    }
+
+    int of(const ModelObject &object, size_t copy) const
+    {
+        const BoundingBoxf3 box = object.instance_convex_hull_bounding_box(copy);
+
+        for (size_t plate = 0; plate < shifts.size(); ++plate) {
+            BoundingBoxf3 moved = bed;
+            moved.translate(shifts[plate].x(), shifts[plate].y(), 0.);
+
+            if (moved.intersects(box))
+                return int(plate);
+        }
+
+        return -1;
+    }
+};
+
 static int read(const char *path, const std::string &temporary)
 {
     Model model;
@@ -58,6 +96,9 @@ static int read(const char *path, const std::string &temporary)
         return 0;
     }
 
+    std::vector<std::string> on_plates(std::max<size_t>(plates.size(), 1));
+    const bool               has_bed = (is_bbl || is_orca) && config.has("printable_area") && config.has("printable_height");
+
     for (ModelObject *object : model.objects) {
         // As Plater::load_files() does, which is not in the library.
         std::vector<double> heights;
@@ -66,6 +107,15 @@ static int read(const char *path, const std::string &temporary)
             heights.push_back(instance->get_offset().z());
 
         object->ensure_on_bed(is_bbl || is_orca);
+
+        if (has_bed) {
+            const Places places(config, on_plates.size());
+            const size_t index = std::find(model.objects.begin(), model.objects.end(), object) - model.objects.begin();
+
+            for (size_t i = 0; i < object->instances.size(); ++i)
+                if (const int plate = places.of(*object, i); plate >= 0)
+                    on_plates[plate] += " " + std::to_string(index) + "/" + std::to_string(i);
+        }
 
         for (size_t i = 0; i < heights.size(); ++i) {
             Vec3d moved = object->instances[i]->get_offset();
@@ -112,8 +162,16 @@ static int read(const char *path, const std::string &temporary)
         for (const auto &[object, copy] : plate->obj_inst_map)
             std::printf(" %d/%d", object, copy.first);
 
+        for (const char *key : {"curr_bed_type", "print_sequence", "spiral_mode", "skirt_start_angle"})
+            if (plate->config.has(key))
+                std::printf(" %s=%s", key, plate->config.opt_serialize(key).c_str());
+
         std::puts("");
     }
+
+    if (has_bed)
+        for (size_t plate = 0; plate < on_plates.size(); ++plate)
+            std::printf("on %zu%s\n", plate, on_plates[plate].c_str());
 
     for (const std::string &key : config.keys())
         std::printf("setting %s = %s\n", key.c_str(), escape_string_cstyle(config.opt_serialize(key)).c_str());
@@ -129,9 +187,38 @@ static int write(unsigned number, const char *path, const std::string &temporary
 
     Model model;
     model.set_backup_path(temporary);
-    PlateData *plate = new PlateData();
-    plate->plate_index = 0;
-    plate->plate_name  = below(2) ? "First & <best>" : "";
+
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    const double       width = between(100, 300), depth = between(100, 300), left = below(2) ? 0 : between(-150, 20);
+    const double       right = left + width;
+
+    auto corner = [](double x, double y) { return std::to_string(x) + "x" + std::to_string(y); };
+
+    config.set_deserialize_strict("printable_area",
+        corner(left, 0) + "," + corner(right, 0) + "," + corner(right, depth) + "," + corner(left, depth));
+
+    PlateDataPtrs plates;
+    const int     count = below(3) ? 1 + below(10) : 1;
+    const Places  places(config, count);
+
+    for (int index = 0; index < count; ++index) {
+        PlateData *plate = new PlateData();
+        plate->plate_index = index;
+        plate->plate_name  = below(2) ? "No. " + std::to_string(index) + " & <best>" : "";
+        plates.push_back(plate);
+
+        if (below(3) == 0)
+            plate->config.set_key_value("curr_bed_type", new ConfigOptionEnum<BedType>(BedType(below(7))));
+
+        if (below(3) == 0)
+            plate->config.set_key_value("print_sequence", new ConfigOptionEnum<PrintSequence>(PrintSequence(below(2))));
+
+        if (below(3) == 0)
+            plate->config.set_key_value("spiral_mode", new ConfigOptionBool(below(2) == 1));
+
+        if (below(3) == 0)
+            plate->config.set_key_value("skirt_start_angle", new ConfigOptionFloat(below(361) - 180));
+    }
 
     for (int objects = 1 + below(4); objects > 0; --objects) {
         ModelObject *object = model.add_object();
@@ -186,7 +273,10 @@ static int write(unsigned number, const char *path, const std::string &temporary
 
         for (int copies = 1 + below(3); copies > 0; --copies) {
             ModelInstance *instance = object->add_instance();
-            instance->set_offset({between(0, 250), between(0, 250), between(lowest, 40)});
+            const int plate = below(count);
+            // Some are between two plates, and some beside all.
+            instance->set_offset({places.shifts[plate].x() + between(left - 40, right + 40),
+                places.shifts[plate].y() + between(-40, depth + 40), between(lowest, 40)});
             instance->printable = below(5) != 0;
 
             if (below(2)) {
@@ -197,14 +287,13 @@ static int write(unsigned number, const char *path, const std::string &temporary
             if (below(4) == 0)
                 instance->set_mirror({1, -1, 1});
 
-            plate->objects_and_instances.emplace_back(int(model.objects.size()) - 1, int(object->instances.size()) - 1);
+            plates[plate]->objects_and_instances.emplace_back(int(model.objects.size()) - 1, int(object->instances.size()) - 1);
         }
 
         for (int ears = below(4); ears > 0; --ears)
             object->brim_points.emplace_back(float(between(-20, 20)), float(between(-20, 20)), 0.f, float(between(1, 9)));
     }
 
-    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_deserialize_strict("layer_height", std::to_string(0.1 + 0.01 * below(15)));
     config.set_deserialize_strict("enable_support", below(2) ? "1" : "0");
     config.set_deserialize_strict("machine_start_gcode", "G28 ; \"home\"\\nM117 a;b\\tc");
@@ -213,7 +302,7 @@ static int write(unsigned number, const char *path, const std::string &temporary
     params.path            = path;
     params.model           = &model;
     params.config          = &config;
-    params.plate_data_list = {plate};
+    params.plate_data_list = plates;
     params.strategy        = SaveStrategy::Zip64 | SaveStrategy::Silence;
 
     // Everything in one file, as it once was, or each object in its own.

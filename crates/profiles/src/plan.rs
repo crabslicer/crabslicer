@@ -30,7 +30,7 @@ use crabslicer_toolpaths::{
 use crate::combine::Values;
 use crate::definitions::{Definition, definition};
 use crate::placeholders::{Placeholders, Variable};
-use crate::start::{LocalTime, PrintFacts};
+use crate::start::{LocalTime, PlateName, PrintFacts};
 use crate::value::{Item, Settings, Value};
 use crate::{Preset, ProfileError};
 
@@ -54,6 +54,9 @@ pub struct Plan {
 
     /// With the origin of the models in the middle of the bed.
     pub gcode: GcodeParams,
+
+    /// The first one, unless the caller says otherwise.
+    pub plate: PlateName,
 
     /// The outline of what of the bed can be printed on, as the printer counts.
     bed: Vec<Point>,
@@ -185,9 +188,15 @@ impl Plan {
             walls,
             infill,
             changes,
+            plate: PlateName::default(),
             bed,
             settings,
         })
+    }
+
+    /// For another plate of a project than the first.
+    pub fn on_plate(self, plate: PlateName) -> Self {
+        Self { plate, ..self }
     }
 
     /// For one object that is printed with others, but not with quite the same settings: those of `own`, each with its
@@ -385,6 +394,7 @@ impl Plan {
 
         Ok(PrintFacts {
             name: name.to_owned(),
+            plate: self.plate.clone(),
             count: solids.iter().map(|solid| solid.copies.len()).sum(),
             layer_tops: layers.iter().map(|layer| layer.top).collect(),
             empty_layers: empty.map(|(number, _)| number).collect(),
