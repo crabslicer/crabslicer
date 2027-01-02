@@ -10,7 +10,7 @@ use std::io::Read;
 
 use crate::xml::{Step, float, int, leading, walk};
 use crate::zip::Archive;
-use crate::{BrimEar, PartKind, Plate, Result, error};
+use crate::{BrimEar, PartKind, Plate, Result, SeamKind, error};
 
 const MODEL_SETTINGS: &str = "Metadata/model_settings.config";
 const PROJECT_SETTINGS: &str = "Metadata/project_settings.config";
@@ -229,8 +229,21 @@ impl PartKind {
             "modifier_part" => Self::Modifier,
             "support_enforcer" => Self::SupportWanted,
             "support_blocker" => Self::SupportBlocked,
-            _ if name.starts_with("precise_seam_") => Self::Seam,
-            _ => Self::Model,
+            _ => SeamKind::read(name).map_or(Self::Model, Self::Seam),
         }
+    }
+}
+
+impl SeamKind {
+    pub(crate) fn read(name: &str) -> Option<Self> {
+        Some(match name {
+            "precise_seam_center" => Self::Center,
+            "precise_seam_left" => Self::Left,
+            "precise_seam_right" => Self::Right,
+            "precise_seam_enforced" => Self::Wanted,
+            "precise_seam_blocked" => Self::Blocked,
+            "precise_seam_neutral" => Self::Neutral,
+            _ => return None,
+        })
     }
 }

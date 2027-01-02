@@ -147,6 +147,10 @@ static int read(const char *path, const std::string &temporary)
                 for (size_t i = 0; i < mesh.indices.size(); ++i)
                     if (std::string text = volume->supported_facets.get_triangle_as_string(int(i)); !text.empty())
                         std::printf(" %zu:%s", i, text.c_str());
+
+                for (size_t i = 0; i < mesh.indices.size(); ++i)
+                    if (std::string text = volume->seam_facets.get_triangle_as_string(int(i)); !text.empty())
+                        std::printf(" seam %zu:%s", i, text.c_str());
             }
 
             for (const BrimPoint &ear : object->brim_points)
@@ -239,7 +243,7 @@ static int write(unsigned number, const char *path, const std::string &temporary
 
             // The first is always a model.
             if (object->volumes.size() > 1)
-                volume->set_type(ModelVolumeType(below(5)));
+                volume->set_type(ModelVolumeType(below(int(ModelVolumeType::PRECISE_SEAM_NEUTRAL) + 1)));
 
             if (below(2)) {
                 volume->set_rotation({between(-3, 3), between(-3, 3), between(-3, 3)});
@@ -249,7 +253,10 @@ static int write(unsigned number, const char *path, const std::string &temporary
             if (below(4) == 0)
                 volume->set_mirror({-1, 1, 1});
 
-            if (volume->is_model_part() && below(2)) {
+            for (FacetsAnnotation *painted : { &volume->supported_facets, &volume->seam_facets }) {
+                if (!volume->is_model_part() && !volume->is_negative_volume() || below(2))
+                    continue;
+
                 TriangleSelector selector(volume->mesh());
 
                 for (int spots = 1 + below(4); spots > 0; --spots) {
@@ -262,7 +269,7 @@ static int write(unsigned number, const char *path, const std::string &temporary
                     selector.select_patch(facet, std::move(cursor), EnforcerBlockerType(1 + below(2)), still, true);
                 }
 
-                volume->supported_facets.set(selector);
+                painted->set(selector);
             }
         }
 

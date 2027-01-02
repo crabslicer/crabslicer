@@ -113,9 +113,9 @@ for n in $(seq 200); do ./reference/build/project write $n target/projects/$n.3m
 cargo run --release -p crabslicer-conformance -- projects reference/build/project target/projects/*.3mf
 ```
 
-- **`projects`** compares every number that is read from them: the meshes, where each part of each copy is, what is painted,
-  brim ears, settings, the plates with theirs, which copies are on each, and how far each copy is moved up or down when it
-  is opened.
+- **`projects`** compares every number that is read from them: the meshes, where each part of each copy is, which
+  supports and seams are painted, brim ears, settings, the plates with theirs, which copies are on each, and how far
+  each copy is moved up or down when it is opened.
 - **`compare`** slices each model 544 ways: upright, turned, cut exactly along flat faces, with triangles missing or
   flipped, torn into loose triangles, overlapping themselves, grown and shrunk, with tops, bottoms and bridges found for
   different walls and settings. Then, each with classic and with Arachne walls: 24 kinds of walls, 38 kinds of solid
@@ -131,7 +131,8 @@ cargo run --release -p crabslicer-conformance -- projects reference/build/projec
 - **`whole`** makes a print of the model with every printer, each with a quality and a filament that go with it, and
   compares all of the G-code. The original works out its own layers from the height of the model. A third of the prints
   have several objects of different heights, a third have supports, a fifth have a raft, and a fourth have objects with
-  settings of their own. A seventh of the models are sunk into the bed, and a seventh hang above it. `ONLY="their own
+  settings of their own. A seventh of the models are sunk into the bed, and a seventh hang above it. In a third, seams
+  are painted or asked for with shapes, which `SEAMS=all` does in every one and `SEAMS=none` in none. `ONLY="their own
   settings"` takes those, `ONLY=Voron` takes only the printers with that in their name, and `EVERY=10` every tenth.
 - **`parts`**, **`regions`** and **`prints`** put random parts together to objects, with cuts and modifiers: how they are
   split into regions, all lines of those, and the G-code of up to three such objects with supports, rafts and settings of

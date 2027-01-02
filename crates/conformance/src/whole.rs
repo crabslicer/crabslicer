@@ -13,6 +13,7 @@ use crabslicer_mesh::TriangleMesh;
 use crabslicer_profiles::{Definition, Kind, LocalTime, Plan, Preset, Settings};
 use crabslicer_slicing::slice_regions;
 
+use crate::asked::AskedSeams;
 use crate::cases::{Case, Job, Part, Stage};
 use crate::gcode::MadePart;
 use crate::infill::Print;
@@ -44,6 +45,9 @@ pub struct Task {
 
     /// Of each of several objects.
     own: Vec<Own>,
+
+    /// In which way something is asked of its seams.
+    seams: Option<usize>,
 }
 
 pub type Own = &'static [(&'static str, &'static str)];
@@ -84,10 +88,12 @@ pub const OWN: [Own; 20] = [
 ];
 
 /// Prints on every printer, each with another process and filament that go with it. Every third one has several objects, every third
-/// one supports, and every fifth one a raft. Every fourth one has objects with settings of their own.
+/// one supports, and every fifth one a raft. Every fourth one has objects with settings of their own. For every third one
+/// seams are asked for, or for all with `SEAMS=all`, and for none with `SEAMS=none`.
 pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
     let brands = read_brands(folder)?;
     let mut tasks = Vec::new();
+    let with_seams = std::env::var("SEAMS").unwrap_or_default();
 
     for brand in &brands[1..] {
         for printer in &brand.printers {
@@ -150,6 +156,7 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
                 has_several: number % 2 == 1 && number % 3 != 0 || number % 4 == 2,
                 lift: [0.0, 0.0, -0.3, 0.0, 0.0, 0.25, 0.0][number % 7],
                 own: if number % 4 == 2 { own_settings(number / 4) } else { Vec::new() },
+                seams: (with_seams == "all" || with_seams != "none" && number % 3 == 2).then_some(number),
             });
         }
     }
@@ -186,6 +193,7 @@ pub struct Made {
     mesh: TriangleMesh,
     heights: Vec<f32>,
     parts: Vec<Part>,
+    seams: AskedSeams,
     own: Vec<BTreeMap<String, String>>,
     custom: CustomGcode,
     gcode: Gcode,
@@ -239,6 +247,10 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
         cuts.extend(middles);
     }
 
+    let seams = task
+        .seams
+        .map_or_else(AskedSeams::default, |number| AskedSeams::new(&mesh, number / 3 % AskedSeams::WAYS, number));
+
     let made: Vec<MadePart> = parts
         .iter()
         .enumerate()
@@ -255,7 +267,8 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
 
             let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
             let place = Place { bed: plan.bed_around(&part.copies), size: size_around(&mesh, &plan.regions) };
-            let mut made = MadePart::new(&layers, heights, height, part, &print, plan.supports.as_ref(), &place)?;
+            let made = MadePart::new(&layers, heights, height, part, &print, plan.supports.as_ref(), &place)?;
+            let mut made = made.with_seams(&seams, &mesh, &plan.regions.slice)?;
 
             made.own = own;
 
@@ -280,7 +293,7 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let custom = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom };
     let gcode = make_gcode(&objects, &plan.infill, &plan.gcode, &custom, &never)?;
 
-    Ok(Ok(Made { plan, mesh, heights: cuts, parts, own, custom, gcode }))
+    Ok(Ok(Made { plan, mesh, heights: cuts, parts, seams, own, custom, gcode }))
 }
 
 /// The settings of an object, which was asked for `own`. As the plan has them, which leaves out what the port cannot do.
@@ -315,12 +328,12 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
         std::fs::write(job.with_extension("gcode"), made.text())?;
     }
 
-    let Made { plan, mesh, heights, parts, own, custom, gcode: actual } = made;
+    let Made { plan, mesh, heights, parts, seams, own, custom, gcode: actual } = made;
 
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
     let layers = custom.before_layer.len().max(custom.timelapse.len()).max(custom.after_layer.len());
     // Its settings have the supports.
-    let stage = Stage::Gcode(Box::new(Job { print, gcode: plan.gcode, supports: None, parts }));
+    let stage = Stage::Gcode(Box::new(Job { print, gcode: plan.gcode, supports: None, parts, seams }));
     let case = Case { name: "whole", mesh, stage, params: plan.regions, heights };
     let mut bytes = encode(&case);
     bytes.extend(settings_and_texts(&plan.settings, &custom, layers, task.asks_for_places).into_bytes());

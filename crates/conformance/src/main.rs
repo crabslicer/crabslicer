@@ -161,7 +161,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             Ok(areas.into_iter().zip(fills).map(named).collect())
         }
         Stage::Gcode(settings) => {
-            let Job { print, gcode, supports, parts } = &**settings;
+            let Job { print, gcode, supports, parts, seams } = &**settings;
             let heights = |part: &Part| even_heights(&print.infill, supports.as_ref(), part.layers.len());
 
             let parts: Vec<MadePart> = parts
@@ -173,7 +173,11 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
                     let bed = gcode.bed.iter().map(around).collect();
                     let place = Place { bed, size: size_around(&case.mesh, &case.params) };
 
-                    MadePart::new(&layers, heights(part), None, part, print, supports.as_ref(), &place)
+                    MadePart::new(&layers, heights(part), None, part, print, supports.as_ref(), &place)?.with_seams(
+                        seams,
+                        &case.mesh,
+                        &case.params.slice,
+                    )
                 })
                 .collect::<Result<_, _>>()?;
 
@@ -524,6 +528,8 @@ fn encode(case: &Case) -> Vec<u8> {
         Stage::Gcode(job) => {
             let size = size_line(size_around(&case.mesh, &case.params));
             bytes.extend((part_lines(&job.parts) + &size.repeat(job.parts.len())).into_bytes());
+
+            bytes.extend(job.seams.lines().into_bytes());
 
             if let Some(supports) = &job.supports {
                 bytes.extend(lines_with_supports(&job.print, &job.gcode, supports).into_bytes());

@@ -71,7 +71,7 @@ The bugs that were found on the way have [a list of their own](orcaslicer-bugs.m
 | Profiles | `PresetBundle`, `Preset`, `PrintConfig`, `PlaceholderParser` | Done, but for what is listed below |
 | Print time | `GCodeProcessor` | Done, but for what is listed below |
 | Supports | `SupportMaterial`, `SupportCommon`, `SupportParameters`, `TriangleSelector`, `TreeSupport3D`, `TreeModelVolumes`, `TreeSupportCommon`, `TreeSupport`, part of `MutablePolygon` and of Anti-Grain Geometry; for the lines `Fill/FillConcentric` and parts of `FillBase` and `FillRectilinear` | Normal supports, grid and snug, trees that are organic, slim, strong or hybrid, and rafts below any of them or alone, from the model down to the bed, with dense layers next to the model, also where supports were painted, blocked or asked for with a shape, the lines of them all and their G-code, but for what is listed below |
-| 3MF files | `bbs_3mf`, parts of `Model`, `TriangleMesh` and `PartPlate` | Models, parts, copies, plates, painted supports, brim ears and settings are read. Nothing is written. Plates of projects from before version 1.5.9 of Bambu Studio were a little further apart, which is not accounted for |
+| 3MF files | `bbs_3mf`, parts of `Model`, `TriangleMesh` and `PartPlate` | Models, parts, copies, plates, painted supports and seams, brim ears and settings are read. Nothing is written. Plates of projects from before version 1.5.9 of Bambu Studio were a little further apart, which is not accounted for |
 | Multi-material | | |
 
 Left out of the surfaces so far:
@@ -113,7 +113,9 @@ And where it differs:
 
 Left out of the G-code so far:
 
-- **Seams** that are aligned, nearest or random. They go to the back, and are lined up from layer to layer.
+- **Seams** that are aligned, nearest or random. They go to the back, or to where they were painted or asked for with a
+  shape, and are lined up from layer to layer. OrcaSlicer's warnings about shapes that change nothing, or not all that
+  they should, are left out too.
 - **Ironing**, and several materials, with their tool changes and wipe towers.
 - **Several objects one after the other** (`print_sequence`), or in the order of their list (`print_order`). They are
   printed layer by layer, in the order that OrcaSlicer usually takes.
@@ -127,8 +129,6 @@ Left out of the supports so far:
 - **Dense layers drawn as loops** (`support_interface_loop_pattern`), **ironed** or from another filament, and supports
   filled with a **honeycomb**.
 - **Slim, strong and hybrid trees filled with lightning.** They are filled with straight lines instead.
-- **Painted supports that are broken in a project file.** They are an error here. OrcaSlicer leaves out that triangle and
-  goes on.
 - **Painting by angle, by height or by filling.** The app has a round brush.
 - **Printers with a belt**, and beds that are tilted to make up for a crooked printer.
 
@@ -197,7 +197,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_printobject.cpp` | `crates/toolpaths/tests/infill.rs` | All but those of solid layers and bridges |
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
 | `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs`, `crates/profiles/tests/plan.rs` | Arcs, belt printers, turned axes, and more than one nozzle |
-| `fff_print/test_seam_placer.cpp` | `crates/gcode/src/seams.rs` | Painted and precise seams |
+| `fff_print/test_seam_placer.cpp`, both `test_precise_seam.cpp` | `crates/gcode/src/seams.rs`, `seam_paint.rs`, `seam_shapes.rs` | Those of seams that are not at the back, and of warnings |
 | `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
 | `fff_print/test_printgcode.cpp` of 2.4.2, `test_gcode.cpp`, `test_skirt_brim.cpp`, `test_cooling.cpp`, `test_wipe.cpp` | `crates/gcode/tests/gcode.rs`, `crates/gcode/src/brim.rs` | Those of brims on belts, a skirt for each object, estimates, arcs, wiping inwards, overhang fans and the list of settings |

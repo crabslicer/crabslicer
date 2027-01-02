@@ -6,11 +6,14 @@
 
 use std::f32::consts::PI;
 
+use crabslicer_clipper::ClipError;
 use crabslicer_geometry::{Point, PointTree, Polygon, Region, Scale, math};
 
 use crate::contours::{Contour, Contours};
 use crate::lines::{Loop, Place, Role};
 use crate::outline_tree::OutlineTree;
+use crate::seam_paint::{OVERSAMPLED, Outline, PaintedOutline, SAME, SeamPaint, Wish};
+use crate::seam_shapes::{SeamShape, Shaped, Zone, shape_wall};
 use crate::spline::Spline;
 use crate::writer::EPSILON;
 use crate::{GcodeError, for_each_layer};
@@ -33,6 +36,16 @@ const REACH: f32 = 4.0;
 /// How far from the back a seam may be to be in line with others, in millimetres.
 const TOLERANCE: f32 = 0.3 * 5.0;
 
+/// Where somebody wants the seams of a model, or does not want them.
+#[derive(Clone, Debug, Default)]
+pub struct SeamRequests {
+    pub paint: SeamPaint,
+
+    /// Where two say something else of the same place, the first one counts. One that gives a single place counts more
+    /// than any that does not.
+    pub shapes: Vec<SeamShape>,
+}
+
 /// A place where a wall could start, in millimetres.
 #[derive(Clone, Debug)]
 struct Candidate {
@@ -47,6 +60,10 @@ struct Candidate {
 
     /// How far out of the layer it is, negative inside. Known only where regions meet.
     outside: f32,
+    wish: Wish,
+
+    /// Whether it is the best place of those that are wanted.
+    is_center: bool,
 }
 
 /// The candidates of one outer wall.
@@ -59,6 +76,12 @@ struct Wall {
     is_hole: bool,
     is_reliable: bool,
     width: f32,
+
+    /// Whether it is known where the paint for wanted seams ends.
+    has_exact_ends: bool,
+
+    /// Where a shape puts the seam, whatever else there is.
+    fixed: Option<usize>,
     seam: usize,
 
     /// Where the smooth line goes, once there is one.
@@ -66,7 +89,7 @@ struct Wall {
 }
 
 struct Layer {
-    nozzle_diameter: f64,
+    widest_nozzle: f64,
 
     /// How high its middle is.
     height: f32,
@@ -91,6 +114,9 @@ pub struct LayerInput<'a> {
     pub height: f64,
 
     pub nozzle_diameter: f32,
+
+    /// Of all nozzles of the printer.
+    pub widest_nozzle: f64,
 }
 
 pub struct Seams {
@@ -101,6 +127,7 @@ pub struct Seams {
 impl Seams {
     pub fn new(
         input: &[LayerInput],
+        requests: Option<&SeamRequests>,
         scale: Scale,
         is_cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Self, GcodeError> {
@@ -109,11 +136,22 @@ impl Seams {
                 return Err(GcodeError::Cancelled);
             }
 
-            Ok(Layer::new(&input[number], number.checked_sub(1).map(|below| input[below].regions), scale))
+            let below = number.checked_sub(1).map(|below| input[below].regions);
+
+            Ok(Layer::new(&input[number], below, requests.map(|requests| (requests, number)), scale)?)
         })?;
 
         let mut seams = Self { layers, scale };
         seams.align(is_cancelled)?;
+
+        for layer in &mut seams.layers {
+            for wall in &mut layer.walls {
+                if let Some(fixed) = wall.fixed {
+                    wall.seam = fixed;
+                    wall.aligned = None;
+                }
+            }
+        }
 
         Ok(seams)
     }
@@ -237,11 +275,16 @@ impl Seams {
         }
 
         let wall = &layer.walls[candidate(nearest).wall];
+        let seam = candidate(wall.seam);
+
+        if seam.is_center && length_squared(minus(seam.position, place)) < (3.0 * reach) * (3.0 * reach) {
+            return Some(wall.seam);
+        }
 
         let is_good = |index: usize| {
             let width = layer.walls[candidate(index).wall].width;
 
-            candidate(index).is_not_much_worse_than(candidate(wall.seam), width)
+            candidate(index).is_not_much_worse_than(seam, width)
         };
 
         [nearest, best].into_iter().find(|&index| is_good(index))
@@ -256,8 +299,13 @@ impl Seams {
 
         let heights: Vec<f32> = candidates.iter().map(|candidate| candidate.position[2]).collect();
 
-        let weights: Vec<f32> =
-            candidates.iter().map(|candidate| 1.0 / (0.1 + corner_penalty(candidate.angle))).collect();
+        let weight = |candidate: &&Candidate| {
+            let extra = if candidate.wish == Wish::Wanted { 3.0 } else { 0.0 };
+
+            1.0 / (0.1 + corner_penalty(candidate.angle)) + extra
+        };
+
+        let weights: Vec<f32> = candidates.iter().map(weight).collect();
 
         let mut length = 0.0f32;
 
@@ -272,7 +320,8 @@ impl Seams {
             });
 
             // A row that goes to and fro gets a stiffer line.
-            let share = if bend > 2.0 * candidate.angle.abs() { -0.8 } else { 1.0 };
+            let is_bent = bend > 2.0 * candidate.angle.abs() && candidate.wish != Wish::Wanted;
+            let share = if is_bent { -0.8 } else { 1.0 };
             length += share * length_squared(step).sqrt();
         }
 
@@ -283,19 +332,27 @@ impl Seams {
         let curve = Spline::fit(&places, &heights, &weights, segments);
 
         for &(layer, index) in row {
-            let Candidate { position, angle, wall, .. } = self.layers[layer].candidates[index];
-            let own = math::powf(angle.abs() / SHARP, 3.0).min(1.0);
+            let Candidate { position, angle, wall, wish, .. } = self.layers[layer].candidates[index];
+            let mut own = math::powf(angle.abs() / SHARP, 3.0).min(1.0);
             let [x, y] = curve.at(position[2]);
             let smooth = [x, y, position[2]];
             let layer = &mut self.layers[layer];
             let wall = &mut layer.walls[wall];
+
+            let candidates = &layer.candidates[wall.start..wall.end];
+
+            if wish == Wish::Wanted && own < 1.0 {
+                let reach = wall.width.max(layer.widest_nozzle as f32);
+                let reach = if reach > 0.0 { reach } else { 0.5 };
+                own = own.max(0.4 * corner_nearby(candidates, index - wall.start, reach));
+            }
 
             let aligned = if own >= 1.0 {
                 position
             } else {
                 let target = [0, 1].map(|axis| own * position[axis] + (1.0 - own) * smooth[axis]);
 
-                place_on_wall(&layer.candidates[wall.start..wall.end], index - wall.start, target)
+                place_on_wall(candidates, index - wall.start, target, wall.has_exact_ends)
             };
 
             wall.seam = index;
@@ -391,9 +448,15 @@ impl Seams {
 }
 
 impl Layer {
-    fn new(input: &LayerInput, below: Option<&[Region]>, scale: Scale) -> Self {
+    /// What is asked for comes with the number of the layer.
+    fn new(
+        input: &LayerInput,
+        below: Option<&[Region]>,
+        requests: Option<(&SeamRequests, usize)>,
+        scale: Scale,
+    ) -> Result<Self, ClipError> {
         let mut layer = Self {
-            nozzle_diameter: input.nozzle_diameter.into(),
+            widest_nozzle: input.widest_nozzle,
             height: input.middle as f32,
             candidates: Vec::new(),
             walls: Vec::new(),
@@ -427,12 +490,12 @@ impl Layer {
             has_outline = true;
 
             for (outline, is_hole) in outlines {
-                layer.add_wall(outline, is_hole, width, input.nozzle_diameter, scale);
+                layer.add_wall(outline, is_hole, width, input.nozzle_diameter, requests, scale)?;
             }
         }
 
         if !has_outline {
-            layer.add_wall(vec![Point::default()], None, 0.0, 0.5, scale);
+            layer.add_wall(vec![Point::default()], None, 0.0, 0.5, None, scale)?;
         }
 
         if let Some(below) = below {
@@ -471,7 +534,7 @@ impl Layer {
         let places: Vec<[f32; 3]> = layer.candidates.iter().map(|candidate| candidate.position).collect();
         layer.tree = PointTree::new(&places);
 
-        layer
+        Ok(layer)
     }
 
     /// As [`Contours`] takes them.
@@ -480,35 +543,89 @@ impl Layer {
             let points = self.candidates[wall.start..wall.end].iter();
             let points = points.map(|&Candidate { position: [x, y, _], .. }| [f64::from(x), f64::from(y)]);
 
-            Contour::new(points.collect(), wall.is_hole, wall.is_reliable, wall.width.into(), self.nozzle_diameter)
+            Contour::new(points.collect(), wall.is_hole, wall.is_reliable, wall.width.into(), self.widest_nozzle)
         };
 
         self.walls.iter().map(contour).collect()
     }
 
-    fn add_wall(&mut self, points: Vec<Point>, is_hole: Option<bool>, width: f32, nozzle_diameter: f32, scale: Scale) {
+    fn add_wall(
+        &mut self,
+        mut points: Vec<Point>,
+        is_hole: Option<bool>,
+        width: f32,
+        nozzle_diameter: f32,
+        requests: Option<(&SeamRequests, usize)>,
+        scale: Scale,
+    ) -> Result<(), ClipError> {
+        let requests = requests.map(|(requests, layer)| (&requests.paint, &requests.shapes[..], layer));
+        let (paint, shapes, layer) = requests.unwrap_or((const { &SeamPaint::NONE }, &[], 0));
+
+        if !shapes.is_empty() {
+            points.dedup();
+
+            while points.len() > 1 && points.first() == points.last() {
+                points.pop();
+            }
+        }
+
         if points.is_empty() {
-            return;
+            return Ok(());
         }
 
         let mut outline = Polygon::new(points);
         let is_clockwise = !outline.is_counter_clockwise();
         outline.make_counter_clockwise();
 
+        let shaped = shape_wall(shapes, layer, &mut outline.points, scale)?;
+
         let start = self.candidates.len();
         let angles = angles(&outline.points, nozzle_diameter, scale);
 
-        for (point, angle) in outline.points.iter().zip(angles) {
-            let [x, y] = [point.x, point.y].map(|value| (value as f64 * scale.mm_per_unit()) as f32);
-            let angle = if is_clockwise { -angle } else { angle };
+        let places =
+            outline.points.iter().map(|point| [point.x, point.y].map(|value| value as f64 * scale.mm_per_unit()));
+        let painted =
+            paint.along(&Outline::new(places.collect(), self.height.into()), width, shaped != Shaped::Nothing);
+
+        for point in &painted.points {
+            let angle = point.corner.map_or(0.0, |corner| angles[corner]);
 
             self.candidates.push(Candidate {
-                position: [x, y, self.height],
+                position: point.place,
                 wall: self.walls.len(),
-                angle,
+                angle: if is_clockwise && point.corner.is_some() { -angle } else { angle },
                 overhang: 0.0,
                 outside: 0.0,
+                wish: point.wish,
+                is_center: false,
             });
+        }
+
+        let place = |point: Point| {
+            let [x, y] = [point.x, point.y].map(|value| (value as f64 * scale.mm_per_unit()) as f32);
+
+            [x, y, self.height]
+        };
+
+        let candidates = &mut self.candidates[start..];
+        let mut fixed = None;
+
+        if let Shaped::Zones(zones) = &shaped {
+            apply_zones(candidates, zones, place);
+        }
+
+        if let Shaped::Seam(seam) = shaped {
+            for (index, candidate) in candidates.iter_mut().enumerate() {
+                let is_seam = candidate.position == place(seam);
+                candidate.is_center = is_seam;
+                candidate.wish = if is_seam { Wish::Wanted } else { Wish::Blocked };
+
+                if is_seam {
+                    fixed = Some(start + index);
+                }
+            }
+        } else {
+            choose_center(candidates, &painted);
         }
 
         self.walls.push(Wall {
@@ -517,10 +634,79 @@ impl Layer {
             is_hole: is_hole.unwrap_or(is_clockwise),
             is_reliable: is_hole.is_some(),
             width,
+            has_exact_ends: painted.has_exact_ends,
+            fixed,
             seam: start,
             aligned: None,
         });
+
+        Ok(())
     }
+}
+
+/// What shapes say counts more than paint.
+fn apply_zones(candidates: &mut [Candidate], zones: &[Zone], place: impl Fn(Point) -> [f32; 3]) {
+    let count = candidates.len();
+
+    for zone in zones {
+        let Some(ends) = zone.ends else {
+            candidates.iter_mut().for_each(|candidate| candidate.wish = zone.wish);
+            continue;
+        };
+
+        let index_of = |end: Point| candidates.iter().position(|candidate| candidate.position == place(end));
+
+        if let [Some(mut index), Some(last)] = ends.map(index_of) {
+            candidates[index].wish = zone.wish;
+
+            while index != last {
+                index = (index + 1) % count;
+                candidates[index].wish = zone.wish;
+            }
+        }
+    }
+}
+
+/// Finds the best place where seams are wanted, if that is not everywhere: a sharp corner, or else the middle.
+fn choose_center(candidates: &mut [Candidate], painted: &PaintedOutline) {
+    let count = candidates.len();
+    let is_wanted = |index: usize| candidates[index % count].wish == Wish::Wanted;
+    let mut longest = 0..0;
+
+    // The first one comes last, as its neighbor is the last one.
+    for start in (1..=count).filter(|&start| is_wanted(start) && !is_wanted(start - 1)) {
+        let length = (0..count).take_while(|&step| is_wanted(start + step)).count();
+
+        if length > longest.len() {
+            longest = start..start + length;
+        }
+    }
+
+    if longest.is_empty() {
+        return;
+    }
+
+    let all: Vec<usize> = longest.map(|index| index % count).collect();
+    let corners: Vec<usize> = all.iter().copied().filter(|&index| candidates[index].angle.abs() > SHARP).collect();
+    let mut center = all[all.len() / 2];
+
+    if !corners.is_empty() {
+        center = corners[corners.len() / 2];
+    } else {
+        let mut best = -1.0;
+
+        for &index in &all {
+            for &(middle, length) in &painted.middles {
+                let distance = length_squared(minus(candidates[index].position, middle)).sqrt();
+
+                if length > best && f64::from(distance) <= SAME {
+                    (center, best) = (index, length);
+                }
+            }
+        }
+    }
+
+    candidates[center].is_center = true;
 }
 
 impl Candidate {
@@ -530,6 +716,10 @@ impl Candidate {
     }
 
     fn is_better_than(&self, other: &Self) -> bool {
+        if self.wish != other.wish {
+            return self.wish > other.wish;
+        }
+
         if self.overhang > 0.0 || other.overhang > 0.0 {
             return self.overhang < other.overhang;
         }
@@ -549,6 +739,14 @@ impl Candidate {
     }
 
     fn is_not_much_worse_than(&self, other: &Self, width: f32) -> bool {
+        if self.wish != other.wish {
+            return self.wish > other.wish;
+        }
+
+        if self.wish == Wish::Wanted {
+            return true;
+        }
+
         let is_hanging = self.overhang > 0.0 || other.overhang > 0.0;
 
         if is_hanging && (self.overhang - other.overhang).abs() > 0.1 * width {
@@ -563,14 +761,67 @@ impl Candidate {
     }
 }
 
+/// How much of a corner is at a place on a wall or near it: all of it up to `reach`, and nothing twice as far away.
+fn corner_nearby(wall: &[Candidate], start: usize, reach: f32) -> f32 {
+    /// In radians. Less than the first is no corner, and more than the second is one.
+    const LEAST: f32 = 15.0 * PI / 180.0;
+    const MOST: f32 = 30.0 * PI / 180.0;
+
+    let count = wall.len();
+
+    let smooth = |share: f32| {
+        let share = share.clamp(0.0, 1.0);
+
+        share * share * (3.0 - 2.0 * share)
+    };
+
+    let corner = |index: usize, distance: f32| {
+        let corner = smooth((wall[index].angle.abs() - LEAST) / (MOST - LEAST));
+        let weight = if distance <= reach { 1.0 } else { 1.0 - smooth((distance - reach) / (2.0 * reach - reach)) };
+
+        corner * weight
+    };
+
+    if wall[start].angle.abs() >= MOST {
+        return 1.0;
+    }
+
+    let mut most = corner(start, 0.0);
+
+    for step in [count - 1, 1] {
+        let mut index = start;
+        let mut distance = 0.0;
+
+        for _ in 1..count {
+            if most >= 1.0 {
+                break;
+            }
+
+            let next = (index + step) % count;
+            let [x, y, _] = minus(wall[next].position, wall[index].position);
+            distance += (x * x + y * y).sqrt();
+
+            if distance >= 2.0 * reach {
+                break;
+            }
+
+            most = most.max(corner(next, distance));
+            index = next;
+        }
+    }
+
+    most
+}
+
 /// The place on a wall that is straight across from `target`, as one goes around the wall: of those the closest, or else
-/// the candidate `start` itself.
-fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3] {
+/// the candidate `start` itself. A seam that is wanted at `start` stays where it is wanted, and one that is not blocked
+/// there stays out of where it is. If it is not known where that ends, it may go a little further than the candidates.
+fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2], has_exact_ends: bool) -> [f32; 3] {
     /// In millimetres, to tell apart equations that have no square or no slope.
     const NOTHING: f64 = 1e-12;
 
     let count = wall.len();
-    let Candidate { position, .. } = wall[start];
+    let Candidate { position, wish, .. } = wall[start];
 
     if count < 2 {
         return position;
@@ -608,8 +859,52 @@ fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3]
         if length > 0.0 { [sum[0] / length, sum[1] / length] } else { [0.0; 2] }
     };
 
+    // How far it may go to one side, and where that is. None if it may go all around.
+    let limit = |next: &dyn Fn(usize) -> usize| {
+        let mut gone = 0.0;
+        let mut extra = if wish == Wish::Wanted && !has_exact_ends { f64::from(OVERSAMPLED) } else { 0.0 };
+        let mut is_within = true;
+        let mut index = start;
+
+        for _ in 0..count {
+            let other = next(index);
+
+            is_within &= match wish {
+                Wish::Wanted => wall[other].wish == Wish::Wanted,
+                Wish::Neutral => wall[other].wish != Wish::Blocked,
+                Wish::Blocked => true,
+            };
+
+            if !is_within && (wish != Wish::Wanted || wall[other].wish == Wish::Blocked) {
+                return Some((gone, place(index)));
+            }
+
+            let along = minus(place(other), place(index));
+            let length = length(along);
+
+            if !is_within {
+                let reach = extra.min(length);
+                extra -= reach;
+
+                if reach < length {
+                    let [x, y] = place(index);
+                    let share = reach / length;
+
+                    return Some((gone + reach, [x + share * along[0], y + share * along[1]]));
+                }
+            }
+
+            gone += length;
+            index = other;
+        }
+
+        None
+    };
+
     let target = target.map(f64::from);
     let mut best = (None, f64::INFINITY);
+    // Which way the best one is, and how far.
+    let mut way = (true, 0.0);
     // How far it has gone back and ahead, and where it is. The shorter side is next.
     let mut gone = [0.0; 2];
     let mut ends = [start; 2];
@@ -623,6 +918,7 @@ fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3]
 
         let along = minus(place(b), place(a));
         let whole = length(along);
+        let gone_before = gone[usize::from(is_ahead)];
         gone[usize::from(is_ahead)] += whole;
 
         if whole <= 0.0 {
@@ -668,11 +964,27 @@ fn place_on_wall(wall: &[Candidate], start: usize, target: [f32; 2]) -> [f32; 3]
             if distance(share) < best.1 {
                 let [x, y] = place(a);
                 best = (Some([x + share * along[0], y + share * along[1]]), distance(share));
+                way = (is_ahead, gone_before + if is_ahead { share } else { 1.0 - share } * whole);
             }
         }
     }
 
-    best.0.map_or(position, |[x, y]| [x as f32, y as f32, position[2]])
+    let Some(mut best) = best.0 else {
+        return position;
+    };
+
+    let whole = gone[0] + gone[1];
+    let ahead = if way.0 { way.1 } else { whole - way.1 };
+
+    if let (Some((most_ahead, end_ahead)), Some((most_back, end_back))) = (limit(&after), limit(&before))
+        && ahead > most_ahead
+        && whole - ahead > most_back
+    {
+        let distance = |end: [f64; 2]| dot(minus(end, best), minus(end, best));
+        best = if distance(end_ahead) <= distance(end_back) { end_ahead } else { end_back };
+    }
+
+    [best[0] as f32, best[1] as f32, position[2]]
 }
 
 /// How well a seam can be seen at a corner: least in dents, and less at sharp corners than on a straight wall.
@@ -830,10 +1142,11 @@ mod tests {
                 middle: 0.1 + 0.2 * number as f64,
                 height: 0.2,
                 nozzle_diameter: 0.4,
+                widest_nozzle: 0.4,
             })
             .collect();
 
-        Seams::new(&inputs, Scale::STANDARD, &|| false).unwrap()
+        Seams::new(&inputs, None, Scale::STANDARD, &|| false).unwrap()
     }
 
     /// The first corner of each outer wall of a single layer.
@@ -958,13 +1271,15 @@ mod tests {
             angle: 0.0,
             overhang: 0.0,
             outside: 0.0,
+            wish: Wish::Neutral,
+            is_center: false,
         };
 
         corners.iter().map(candidate).collect()
     }
 
     fn placed(wall: &[Candidate], start: usize, [x, y]: [f64; 2]) -> [f64; 2] {
-        let [x, y, _] = place_on_wall(wall, start, [x as f32, y as f32]).map(f64::from);
+        let [x, y, _] = place_on_wall(wall, start, [x as f32, y as f32], false).map(f64::from);
         [x, y]
     }
 
@@ -1006,5 +1321,154 @@ mod tests {
         let [x, y] = placed(&wall, 2, [0.0, 0.5]);
 
         assert!(x.hypot(y) < 1e-5);
+    }
+    /// With a wish for each candidate.
+    fn wished(corners: Corners, wishes: &[Wish]) -> Vec<Candidate> {
+        let mut wall = candidates(corners);
+
+        for (candidate, &wish) in wall.iter_mut().zip(wishes) {
+            candidate.wish = wish;
+        }
+
+        wall
+    }
+
+    fn is_near([ax, ay]: [f64; 2], [bx, by]: [f64; 2], most: f64) -> bool {
+        (ax - bx).hypot(ay - by) < most
+    }
+
+    #[test]
+    fn a_seam_stays_where_it_may_be() {
+        let corner = |index: usize| {
+            let angle = 2.0 * std::f64::consts::PI * index as f64 / 60.0;
+
+            (10.0 * angle.cos(), 10.0 * angle.sin())
+        };
+
+        let corners: Vec<(f64, f64)> = (0..60).map(corner).collect();
+        let (target, end, next) = (<[f64; 2]>::from(corner(16)), <[f64; 2]>::from(corner(13)), corner(14));
+        let way = [next.0 - end[0], next.1 - end[1]];
+        let past = [0, 1].map(|axis| end[axis] + 0.2 * way[axis] / way[0].hypot(way[1]));
+
+        let found = |wishes: &[Wish], has_exact_ends: bool| {
+            let [x, y] = target.map(|value| value as f32);
+            let [x, y, _] = place_on_wall(&wished(&corners, wishes), 12, [x, y], has_exact_ends);
+
+            [f64::from(x), f64::from(y)]
+        };
+
+        let mut wishes = [Wish::Neutral; 60];
+        wishes[10..14].fill(Wish::Wanted);
+
+        // A bit further than it is wanted, unless it is known where that ends.
+        assert!(is_near(found(&wishes, false), past, 1e-5));
+        assert!(is_near(found(&wishes, true), end, 1e-5));
+
+        wishes[14] = Wish::Blocked;
+
+        assert!(is_near(found(&wishes, false), end, 1e-5));
+
+        // Between two that are blocked.
+        wishes[10..14].fill(Wish::Neutral);
+        wishes[40] = Wish::Blocked;
+
+        assert!(is_near(found(&wishes, false), end, 1e-5));
+
+        // With only one of them, it gets there the other way around.
+        wishes[40] = Wish::Neutral;
+
+        assert!(is_near(found(&wishes, false), target, 1e-5));
+    }
+
+    #[test]
+    fn on_a_small_wall_the_closest_place_stays_it() {
+        let wall = wished(&[(-1.0, 0.0), (0.0, 0.0), (1.0, 0.0), (1.0, 2.0), (-1.0, 2.0)], &[Wish::Wanted; 5]);
+        let mut before = placed(&wall, 1, [-0.1, 1.0]);
+
+        for step in 1..=1000 {
+            let found = placed(&wall, 1, [-0.1, 1.0 + 0.0001 * f64::from(step)]);
+
+            assert!((found[0] + 1.0).abs() < 1e-5 && is_near(found, before, 0.0011), "{step}: {found:?}");
+
+            before = found;
+        }
+    }
+
+    #[test]
+    fn a_seam_may_be_wanted_up_to_the_last_line() {
+        let mut corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (-10.0, 10.0), (-10.0, 0.1), (-10.0, 0.0)];
+        let mut wishes = [Wish::Wanted; 6];
+        wishes[5] = Wish::Neutral;
+
+        for (turns, start) in [(0, 0), (3, 3)] {
+            corners.rotate_left(turns);
+            wishes.rotate_left(turns);
+
+            assert!(is_near(placed(&wished(&corners, &wishes), start, [-5.0, 0.0]), [-0.2, 0.0], 1e-5));
+        }
+    }
+
+    #[test]
+    fn a_seam_does_not_change_ends() {
+        let mut wishes = [Wish::Neutral; 5];
+        wishes[0] = Wish::Wanted;
+        let wall = wished(&[(0.0, 0.0), (10.0, 0.0), (10.0, 1.0), (-1.0, 1.0), (-1.0, 0.0)], &wishes);
+
+        for step in 0..=200 {
+            let found = placed(&wall, 0, [8.9 + 0.001 * f64::from(step), 1.0]);
+
+            assert!(is_near(found, [0.2, 0.0], 1e-5), "{step}: {found:?}");
+        }
+
+        let corners = [(0.0, 0.0), (3.0, 0.0), (4.2, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        let mut wishes = [Wish::Wanted; 6];
+        wishes[1] = Wish::Neutral;
+        let wall = wished(&corners, &wishes);
+        let slope = 0.5_f64.sqrt();
+
+        for step in 0..=200 {
+            let x = 0.1 + 0.001 * f64::from(step);
+            let normal = [slope * (1.0 - x / 3.0), slope + (1.0 - slope) * x / 3.0];
+            let found = placed(&wall, 2, [x + 2.15 * normal[0] / normal[1], 2.15]);
+
+            assert!(is_near(found, [x.min(0.2), 0.0], 1e-4), "{x}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_seam_does_not_jump_where_a_point_is_twice() {
+        let wall = candidates(&[(0.0, 0.0), (9.0, 0.0), (10.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let mut before = placed(&wall, 1, [10.1, 0.0]);
+
+        for step in 1..=200 {
+            let found = placed(&wall, 1, [10.1, -0.001 * f64::from(step)]);
+
+            assert!(is_near(found, before, 0.0011) && is_near(found, [10.0, 0.0], 0.11), "{step}: {found:?}");
+
+            before = found;
+        }
+    }
+
+    #[test]
+    fn a_corner_counts_less_further_from_it() {
+        let row = (0..=30).map(|step| (0.1 * f64::from(step), 0.0));
+        let corners: Vec<(f64, f64)> = row.chain([(3.0, 3.0), (0.0, 3.0)]).collect();
+
+        for (degrees, start, expected) in [
+            (45.0, 10, 1.0),
+            (-45.0, 14, 1.0),
+            (45.0, 6, 1.0),
+            (45.0, 16, 0.5),
+            (45.0, 18, 0.0),
+            (45.0, 25, 0.0),
+            (22.5, 10, 0.5),
+            (10.0, 10, 0.0),
+        ] {
+            let mut wall = candidates(&corners);
+            wall[10].angle = f32::to_radians(degrees);
+            let found = corner_nearby(&wall, start, 0.4);
+
+            assert!((found - expected).abs() < 1e-4, "{degrees}° from {start}: {found}");
+        }
     }
 }

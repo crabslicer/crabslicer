@@ -191,6 +191,7 @@ mod tests {
                     copies: &[Point::default()],
                     supports: &[],
                     ears: &[],
+                    seams: None,
                     own: None,
                 }],
                 [],

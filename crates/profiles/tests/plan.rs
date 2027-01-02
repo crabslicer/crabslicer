@@ -49,6 +49,7 @@ fn alone<'a>(layers: &'a [Vec<Region>], heights: &'a LayerHeights) -> Solid<'a> 
         copies: &[Point { x: 0, y: 0 }],
         supports: &[],
         ears: &[],
+        seams: None,
         own: None,
     }
 }
@@ -414,6 +415,13 @@ fn an_object_has_settings_of_its_own() {
 }
 
 #[test]
+fn a_print_knows_the_widest_nozzle_of_the_printer() {
+    let plan = with_settings(&[("nozzle_diameter", "0.4,0.6")]);
+
+    assert_eq!((plan.infill.nozzle_diameter, plan.gcode.widest_nozzle), (0.4, 0.6));
+}
+
+#[test]
 fn a_part_can_have_settings_of_its_own() {
     let plan = plan();
 
@@ -543,6 +551,7 @@ fn knows_all_models_of_a_print() {
             copies: &two,
             supports: &[],
             ears: &[],
+            seams: None,
             own: None,
         },
         Solid {
@@ -553,6 +562,7 @@ fn knows_all_models_of_a_print() {
             copies: &one,
             supports: &[],
             ears: &[],
+            seams: None,
             own: None,
         },
     ];
@@ -574,6 +584,7 @@ fn knows_all_models_of_a_print() {
         copies: &[at(0), at(105)],
         supports: &[],
         ears: &[],
+        seams: None,
         own: None,
     }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();

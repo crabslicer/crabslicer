@@ -499,6 +499,10 @@ pub struct GcodeParams {
     /// How far before its start a wall ends, in millimetres, so that the seam is not a bump.
     pub seam_gap: f64,
 
+    /// How wide the widest nozzle of the printer is, in millimetres, also if this print does without it. Seams are kept near
+    /// corners by it.
+    pub widest_nozzle: f64,
+
     /// Added to every height, in millimetres.
     pub height_offset: f64,
 
@@ -648,6 +652,7 @@ impl GcodeParams {
                 chamber: 0,
             },
             seam_gap: 0.1 * nozzle_diameter,
+            widest_nozzle: nozzle_diameter,
             height_offset: 0.0,
             position: Point::default(),
             bed: Vec::new(),
@@ -730,6 +735,7 @@ impl GcodeParams {
             skirt.least_filament,
             brim.resolution,
             self.seam_gap,
+            self.widest_nozzle,
             self.resolution,
             retraction.lift_above,
             retraction.lift_below,

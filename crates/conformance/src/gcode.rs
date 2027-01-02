@@ -6,12 +6,13 @@ use std::collections::BTreeMap;
 
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, Gcode, GcodeParams,
-    LiftKind, Object, OtherFlowRatios, OwnSettings, PrintedRegion, Retraction, Skirt, Solid, SpeedShare, Speeds,
-    Temperatures, starts_with_lines,
+    LiftKind, Object, OtherFlowRatios, OwnSettings, PrintedRegion, Retraction, SeamRequests, Skirt, Solid, SpeedShare,
+    Speeds, Temperatures, starts_with_lines,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_mesh::TriangleMesh;
 use crabslicer_profiles::Plan;
-use crabslicer_slicing::{LayerHeights, find_surfaces};
+use crabslicer_slicing::{LayerHeights, SliceParams, find_surfaces};
 use crabslicer_supports::{
     BrimRoom, InterfacePattern, Model, ModelRegion, PrintedSupport, RaftParams, Requests, ShapeStyle, SupportParams,
     Threshold, TreeKind, TreeParams, draw_supports, find_support_areas,
@@ -21,6 +22,7 @@ use crabslicer_toolpaths::{
     WallSequence, find_fill_areas, make_infill, make_walls,
 };
 
+use crate::asked::AskedSeams;
 use crate::cases::Part;
 use crate::infill::{Print, infill_numbers};
 use crate::supports::{Place, on_raft, own_width, support_lines, supports_for};
@@ -36,6 +38,7 @@ pub struct MadePart<'a> {
     infill: Vec<Vec<Infill>>,
     supports: Vec<PrintedSupport>,
     ears: &'a [Ear],
+    seams: Option<SeamRequests>,
 
     /// If it has settings of its own.
     pub own: Option<&'a Plan>,
@@ -91,8 +94,23 @@ impl<'a> MadePart<'a> {
             infill,
             supports,
             ears: &part.ears,
+            seams: None,
             own: None,
         })
+    }
+
+    /// `params` are those that `mesh` was cut with.
+    pub fn with_seams(
+        mut self,
+        asked: &AskedSeams,
+        mesh: &TriangleMesh,
+        params: &SliceParams,
+    ) -> Result<Self, Failure> {
+        if !asked.is_empty() {
+            self.seams = Some(asked.requests(mesh, &self.heights.middles(), params)?);
+        }
+
+        Ok(self)
     }
 
     pub fn region(&self) -> [PrintedRegion<'_>; 1] {
@@ -109,6 +127,7 @@ impl<'a> MadePart<'a> {
             copies: self.copies,
             supports: &self.supports,
             ears: self.ears,
+            seams: self.seams.as_ref(),
             own: self.own.map(|plan| OwnSettings { print: &plan.infill, gcode: &plan.gcode }),
         };
 

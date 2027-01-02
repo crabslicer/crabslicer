@@ -128,8 +128,6 @@ mod web {
     use crate::zone::Purpose;
 
     /// By the numbers that the worker is told.
-    const PURPOSES: [Purpose; 4] = [Purpose::Wanted, Purpose::Blocked, Purpose::Cut, Purpose::Modify];
-
     /// The address of worker.js.
     static SCRIPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -204,20 +202,16 @@ mod web {
         }
     }
 
-    /// The vertices, the triangles, the size with how far it is above the bed, the name, the places, what is painted: the number of each triangle and its
-    /// text, the shapes around it: what each is for, the vertices, the triangles, and its settings, the ears of its brim: the
+    /// The vertices, the triangles, the size with how far it is above the bed, the name, the places, what is painted for
+    /// supports, the shapes around it: what each is for, the vertices, the triangles, and its settings, the ears of its brim: the
     /// place and the radius of each, its own settings: each key with its value after it, its parts: how many triangles
-    /// each has, and its settings, and where the triangles of mirrored parts begin and end.
+    /// each has, and its settings, and what is painted for seams.
     fn to_parts(object: &Object) -> Array {
-        let Object { model, pieces, paint, zones, ears, settings, places } = object;
-        let mirrored: Vec<u32> =
-            paint.mirrored().iter().flat_map(|part| [part.start as u32, part.end as u32]).collect();
-
-        let paint: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
+        let Object { model, pieces, paint, seams, zones, ears, settings, places } = object;
 
         let zones = zones.iter().map(|Shape { purpose, mesh, settings }| {
             Array::of(&[
-                JsValue::from(PURPOSES.iter().position(|other| other == purpose).unwrap_or_default() as u32),
+                JsValue::from(Purpose::ALL.iter().position(|other| other == purpose).unwrap_or_default() as u32),
                 Float32Array::from(mesh.vertices.as_flattened()).into(),
                 Uint32Array::from(mesh.triangles.as_flattened()).into(),
                 texts_of(settings).into(),
@@ -236,13 +230,42 @@ mod web {
             Float32Array::from(&[&model.size[..], &[model.lift]].concat()[..]).into(),
             model.name.as_str().into(),
             Float32Array::from(places.as_flattened()).into(),
-            paint.join("\n").into(),
+            painted_parts(paint).into(),
             zones.collect::<Array>().into(),
             Float32Array::from(&ears[..]).into(),
             texts_of(settings).into(),
             pieces.collect::<Array>().into(),
-            Uint32Array::from(&mirrored[..]).into(),
+            painted_parts(seams).into(),
         ])
+    }
+
+    /// The number of each triangle and its text, and where the triangles of mirrored parts begin and end.
+    fn painted_parts(paint: &Paint) -> Array {
+        let texts: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
+        let mirrored = paint.mirrored().iter().flat_map(|part| [part.start as u32, part.end as u32]);
+        let mirrored: Vec<u32> = mirrored.collect();
+
+        Array::of(&[texts.join("\n").into(), Uint32Array::from(&mirrored[..]).into()])
+    }
+
+    fn paint_from(parts: &Array, index: u32) -> Paint {
+        let parts = parts.get(index).unchecked_into::<Array>();
+        let mut paint = Paint::default();
+
+        for line in parts.get(0).as_string().unwrap_or_default().lines() {
+            // It was written by this same program.
+            if let Some((triangle, text)) = line.split_once(' ')
+                && let Ok(triangle) = triangle.parse()
+            {
+                let _ = paint.set_text(triangle, text);
+            }
+        }
+
+        for &[first, end] in parts.get(1).unchecked_into::<Uint32Array>().to_vec().as_chunks().0 {
+            paint.mirror(first as usize..end as usize);
+        }
+
+        paint
     }
 
     /// Each key with its value after it.
@@ -272,21 +295,6 @@ mod web {
         let name = parts.get(3).as_string().unwrap_or_default();
         let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]], lift: size[3] };
 
-        let mut paint = Paint::default();
-
-        for line in parts.get(5).as_string().unwrap_or_default().lines() {
-            // It was written by this same program.
-            if let Some((triangle, text)) = line.split_once(' ')
-                && let Ok(triangle) = triangle.parse()
-            {
-                let _ = paint.set_text(triangle, text);
-            }
-        }
-
-        for &[first, end] in parts.get(10).unchecked_into::<Uint32Array>().to_vec().as_chunks().0 {
-            paint.mirror(first as usize..end as usize);
-        }
-
         let zones = parts.get(6).unchecked_into::<Array>();
 
         let zones = zones.iter().map(|zone| {
@@ -294,7 +302,7 @@ mod web {
             let purpose = zone.get(0).as_f64().unwrap_or_default() as usize;
 
             Shape {
-                purpose: PURPOSES.get(purpose).copied().unwrap_or(PURPOSES[0]),
+                purpose: Purpose::ALL.get(purpose).copied().unwrap_or(Purpose::ALL[0]),
                 mesh: mesh_from(zone, 1).into(),
                 settings: settings_from(zone, 3).into(),
             }
@@ -314,7 +322,8 @@ mod web {
         Object {
             model,
             pieces: Arc::new(pieces.collect()),
-            paint: paint.into(),
+            paint: paint_from(parts, 5).into(),
+            seams: paint_from(parts, 10).into(),
             zones: zones.collect(),
             ears: ears.collect(),
             settings: settings_from(parts, 8).into(),

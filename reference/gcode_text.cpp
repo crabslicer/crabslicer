@@ -66,7 +66,6 @@ bool wipe_tower_layer_is_combined_away(const std::vector<WipeTower::ToolChangeRe
 bool WipeTower2::use_gap_wall(const PrintConfig &) { not_here(); }
 bool WipeTower2::wait_for_temp_enabled(const PrintConfig &) { not_here(); }
 const char *flush_planner_queue_command(GCodeFlavor) { not_here(); }
-std::vector<ExPolygons> PrintObject::slice_single_volume_regions(const ModelVolume *) const { not_here(); }
 bool TimelapsePosPicker::get_is_clear_to_x0(const PosPickCtx &) { not_here(); }
 ExclusionVolumeTravelAvoidance::Result ExclusionVolumeTravelAvoidance::route(const Polyline &, double, double, int) { not_here(); }
 bool ExclusionVolumeTravelAvoidance::empty() const { return true; }
@@ -629,6 +628,12 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float>
         file.write(gcode.m_writer.set_exhaust_fan(config.during_print_exhaust_fan_speed.get_at(0)));
 
     file.write(gcode.preamble());
+
+    // What the brim wanted to know of the models is not what the seams want to know.
+    if (!job_text.texts["seams"].empty())
+        for (PrintObject *object : print.m_objects)
+            object->m_model_object = asked_seams();
+
     gcode.m_seam_placer.init(print, [] {});
     file.write(gcode.set_extruder(0, 0.));
 

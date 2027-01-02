@@ -99,6 +99,7 @@ fn print_on_raft(
         copies,
         supports: &supports,
         ears: &[],
+        seams: None,
         own: None,
     };
 

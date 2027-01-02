@@ -230,9 +230,9 @@ fn paint_is_mirrored_with_its_part() {
         assert!(!triangles.is_empty());
         assert_eq!((found.vertices, found.triangles), (corners, triangles));
 
-        // The same for what is shown.
+        // The same for the pieces, which begin with another corner.
         let shown: Vec<_> =
-            before.pieces(&mesh, color).into_iter().map(|[a, b, c]| [a, c, b].map(mirrored_at)).collect();
+            before.pieces(&mesh, color).into_iter().map(|[a, b, c]| [b, a, c].map(mirrored_at)).collect();
 
         assert_eq!(after.pieces(&mirrored, color), shown);
     }

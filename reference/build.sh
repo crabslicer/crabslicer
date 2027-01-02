@@ -179,12 +179,13 @@ grep -q 'smooth_outward(closing(' build/support_grid.inc
 {
     awk '/^(indexed_triangle_set|void|bool|std::string) FacetsAnnotation::(get_facets|get_facets_strict|has_facets|set_triangle_from_string)\(const ModelVolume& mv, EnforcerBlockerType|^void FacetsAnnotation::set_triangle_from_string\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
         "$SOURCE/src/libslic3r/Model.cpp"
-    awk '/^static std::vector<ExPolygons> slice_volume\(/ && !seen { seen = inside = 1 } /^std::vector<Polygons> PrintObject::slice_support_volumes\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
+    awk '/^static std::vector<ExPolygons> slice_volume\(/ && !seen { seen = inside = 1 } /^std::vector<(Polygons> PrintObject::slice_support_volumes|ExPolygons> PrintObject::slice_single_volume_regions)\(/ { inside = 1 } inside { print } /^}/ { inside = 0 }' \
         "$SOURCE/src/libslic3r/PrintObjectSlice.cpp"
 } | copy build/asked_supports.inc
 grep -q 'selector.get_facets_strict(type)' build/asked_supports.inc
 grep -q 'bitstream.insert\|bitstream.push_back' build/asked_supports.inc
 grep -q 'merge_layers\[i\] = true' build/asked_supports.inc
+grep -q 'return slice_volume(\*volume, zs, params' build/asked_supports.inc
 
 # How an object of several parts is split into regions, for parts.cpp. There are no printers with a belt here.
 {

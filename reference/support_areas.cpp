@@ -162,15 +162,12 @@ static ModelVolume *volume_of(ModelObject &model, ModelVolumeType type, indexed_
     return &volume;
 }
 
-// What is painted comes as the number of a triangle and the text that a project file has for it. A shape is the word
-// "wanted" or "blocked", how many corners and triangles it has, and then those.
-static ModelObject *asked_supports(PrintObject &object)
+// The model itself, or as it was before it was mirrored.
+static ModelVolume &part_of(ModelObject &model, bool is_mirrored)
 {
-    ModelObject &model = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
-    ModelVolume &part  = *volume_of(model, ModelVolumeType::MODEL_PART, job_model.mesh);
+    ModelVolume &part = *volume_of(model, ModelVolumeType::MODEL_PART, job_model.mesh);
 
-    // The part as it was before it was mirrored.
-    if (!job_text.texts["mirrored"].empty()) {
+    if (is_mirrored) {
         indexed_triangle_set mesh = job_model.mesh;
         Transform3d          back = Transform3d::Identity();
         back(0, 0) = -1;
@@ -185,31 +182,71 @@ static ModelObject *asked_supports(PrintObject &object)
         new (&part.m_transformation) Geometry::Transformation(job_model.place * back);
     }
 
-    for (const std::string &text : job_text.texts["paint"]) {
+    return part;
+}
+
+// What is painted comes as the number of a triangle and the text that a project file has for it.
+static void paint(FacetsAnnotation &facets, const std::vector<std::string> &texts)
+{
+    for (const std::string &text : texts) {
         size_t space = text.find(' ');
-        part.supported_facets.set_triangle_from_string(std::stoi(text.substr(0, space)), text.substr(space + 1));
+        facets.set_triangle_from_string(std::stoi(text.substr(0, space)), text.substr(space + 1));
     }
+}
+
+// A shape is a word, how many corners and triangles it has, and then those.
+static indexed_triangle_set read_shape(const std::string &text, std::string &word)
+{
+    std::istringstream   from(text);
+    size_t               corners, triangles;
+    indexed_triangle_set mesh;
+    from >> word >> corners >> triangles;
+    mesh.vertices.resize(corners);
+    mesh.indices.resize(triangles);
+
+    for (stl_vertex &corner : mesh.vertices)
+        from >> corner.x() >> corner.y() >> corner.z();
+
+    for (stl_triangle_vertex_indices &triangle : mesh.indices)
+        from >> triangle[0] >> triangle[1] >> triangle[2];
+
+    if (!from)
+        throw std::logic_error("a shape is cut short");
+
+    return mesh;
+}
+
+// The word of a shape is "wanted" or "blocked".
+static ModelObject *asked_supports(PrintObject &object)
+{
+    ModelObject &model = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+    paint(part_of(model, !job_text.texts["mirrored"].empty()).supported_facets, job_text.texts["paint"]);
 
     for (const std::string &text : job_text.texts["shape"]) {
-        std::istringstream   from(text);
         std::string          wish;
-        size_t               corners, triangles;
-        indexed_triangle_set mesh;
-        from >> wish >> corners >> triangles;
-        mesh.vertices.resize(corners);
-        mesh.indices.resize(triangles);
-
-        for (stl_vertex &corner : mesh.vertices)
-            from >> corner.x() >> corner.y() >> corner.z();
-
-        for (stl_triangle_vertex_indices &triangle : mesh.indices)
-            from >> triangle[0] >> triangle[1] >> triangle[2];
-
-        if (!from)
-            throw std::logic_error("a shape is cut short");
+        indexed_triangle_set mesh = read_shape(text, wish);
 
         volume_of(model, wish == "wanted" ? ModelVolumeType::SUPPORT_ENFORCER : ModelVolumeType::SUPPORT_BLOCKER,
                   std::move(mesh));
+    }
+
+    return &model;
+}
+
+// The word of a shape is the number of its kind. One that is cut out is painted on all sides.
+ModelObject *asked_seams()
+{
+    ModelObject &model = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
+    paint(part_of(model, job_text.text("seams") == "1").seam_facets, job_text.texts["seam_paint"]);
+
+    for (const std::string &text : job_text.texts["seam_shape"]) {
+        std::string          kind;
+        indexed_triangle_set mesh   = read_shape(text, kind);
+        ModelVolume         &volume = *volume_of(model, ModelVolumeType(std::stoi(kind)), std::move(mesh));
+
+        if (volume.is_negative_volume())
+            for (size_t i = 0; i < volume.mesh().its.indices.size(); ++ i)
+                volume.seam_facets.set_triangle_from_string(int(i), i % 2 == 0 ? "4" : "8");
     }
 
     return &model;

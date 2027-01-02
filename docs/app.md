@@ -33,17 +33,17 @@ in OrcaSlicer, a model is on the plate where it stands, whatever the file lists,
 Plates cannot be added, removed or named here yet, nor can models be moved from one to another.
 
 Of a file from another program, or for a printer of Bambu Lab, only the models are used. All is printed with the first
-filament. Parts of an object are put together to one model, and keep their settings. Supports that are painted come
-along, and so do modifiers, parts that cut something out, and shapes that ask for supports or block them. So do the
-settings that an object has of its own, and brim ears, which are printed when the brim of the project or of their object
-is Painted ears.
+filament. Parts of an object are put together to one model, and keep their settings. Supports and seams that are painted
+come along, and so do modifiers, parts that cut something out, and shapes that say where supports or seams should be. So
+do the settings that an object has of its own, and brim ears, which are printed when the brim of the project or of their
+object is Painted ears.
 
 Heights are kept as OrcaSlicer keeps them. What is below the bed is cut off. An object that is a single part and hangs
 above the bed is put down on it, unless the project says otherwise; one of several parts stays where it is. Models of
 other programs all stand on the bed.
 
-What is in the file and not used is listed below the profiles: seams, colors, fuzzy skin, other filaments, models beside
-the plates, and models that are not to be printed. Projects cannot be saved yet.
+What is in the file and not used is listed below the profiles: colors, fuzzy skin, seams painted on a part that is cut
+out, other filaments, models beside the plates, and models that are not to be printed. Projects cannot be saved yet.
 
 ## egui and wgpu
 
@@ -104,12 +104,16 @@ timed there.
   it, which turns in steps of 5°, or 1° with Shift, or type the angles.
 - **Lay flat** shows the side under the pointer, and puts it on the bed with a click. A side that another part sticks out
   past cannot be chosen.
-- **Paint** marks on a model where it should have supports, in blue, and where not, in red. The brush is round, and does
-  not reach through thin walls. The view can be turned to see a model from below. Supports have to be on. With the type
-  Normal (manual) or Tree (manual), there are none but those that are asked for.
+- **Paint**, under Supports, marks on a model where it should have supports, in blue, and where not, in red. The brush
+  is round, and does not reach through thin walls. The view can be turned to see a model from below. Supports have to be
+  on. With the type Normal (manual) or Tree (manual), there are none but those that are asked for.
 - **Box, Cylinder and Sphere**, beside the brush in the same tool, are shapes that say the same as paint. A click on a
   model puts one there. Drag it to move it over the bed, or up and down when looking from the side, and type its size,
   its place and how it is turned. It belongs to the model, and moves, turns, grows and is copied with it.
+- **Paint**, under Seams, has the same brush and the same shapes for where seams should be, in teal, and where not, in
+  orange. Each wall has one seam in each layer. Where nothing is marked, it is at the back. A shape can also say where
+  inside of it the seam goes: in the middle, or at the left or the right edge, which count more than all else. Of other
+  shapes, the one that was added last counts most, and all of them count more than paint.
 - **Modify** puts the same shapes into a model for something else. One for **Settings** has settings of its own, for what of
   the model is inside: they are under Shape in the settings, beside those of all objects and of the one object. One for
   **Cut out** is taken out of the model. All cuts are made before the settings count. The model is see-through while this

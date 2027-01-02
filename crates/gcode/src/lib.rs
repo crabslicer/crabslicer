@@ -16,6 +16,8 @@ mod lines;
 mod outline_tree;
 mod overhangs;
 mod params;
+mod seam_paint;
+mod seam_shapes;
 mod seams;
 mod skirt;
 mod spline;
@@ -39,6 +41,9 @@ pub use params::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, GcodeParams, Jerks,
     LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, SpeedShare, Speeds, Temperatures,
 };
+pub use seam_paint::SeamPaint;
+pub use seam_shapes::{SeamKind, SeamShape};
+pub use seams::SeamRequests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GcodeError {

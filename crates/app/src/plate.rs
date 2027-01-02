@@ -13,7 +13,7 @@ use crate::job::{Model, Object, Piece, Shape};
 use crate::place::{self, Placement};
 use crate::project::{Found, FoundShape};
 use crate::settings::Changes;
-use crate::zone::{Form, Frame, Kept, Purpose, Zone};
+use crate::zone::{Form, Frame, Kept, Purpose, Topic, Zone};
 
 /// Between models, and around them on the bed, in millimetres.
 const GAP: f32 = 5.0;
@@ -49,14 +49,8 @@ pub struct Item {
     outline: Vec<Vec2>,
     pub placement: Placement,
 
-    /// Where it should have supports, and where not.
-    paint: Arc<Paint>,
-
-    /// The same only if `paint` is. Zero if nothing is painted.
-    strokes: u64,
-
-    /// Shapes of what is painted, for each of [`PAINTS`] that there is any of.
-    marks: [Option<u64>; 2],
+    /// For each of [`Topic::ALL`].
+    painted: [Painted; 2],
 
     /// The triangles beside each, which are the same for all copies and sizes.
     neighbors: Arc<OnceLock<Vec<[Option<usize>; 3]>>>,
@@ -64,7 +58,7 @@ pub struct Item {
     /// Its solid parts, if it has several.
     pieces: Arc<Vec<Piece>>,
 
-    /// Shapes around it. Later ones go over those before them.
+    /// Shapes around it. Later ones go over those before them, except that the first one for seams counts most.
     zones: Arc<Vec<Kept>>,
 
     /// What each of `zones` is drawn and sliced from, as `model` is.
@@ -80,6 +74,18 @@ pub struct Item {
     discs: Vec<(u64, Vec2, Solid)>,
 }
 
+/// What is painted on a model, such as where it should have supports and where not.
+#[derive(Clone, Default)]
+struct Painted {
+    paint: Arc<Paint>,
+
+    /// The same only if `paint` is. Zero if nothing is painted.
+    strokes: u64,
+
+    /// Shapes of what is painted, for each of [`PAINTS`] that there is any of.
+    marks: [Option<u64>; 2],
+}
+
 #[derive(Clone)]
 pub struct Solid {
     /// The same only if `mesh` is.
@@ -90,7 +96,7 @@ pub struct Solid {
 impl PartialEq for Item {
     /// The rest follows from these.
     fn eq(&self, other: &Self) -> bool {
-        (self.id, self.placement, self.strokes) == (other.id, other.placement, other.strokes)
+        (self.id, self.placement, self.strokes()) == (other.id, other.placement, other.strokes())
             && (&self.zones, &self.ears, &self.settings) == (&other.zones, &other.ears, &other.settings)
             && self.pieces == other.pieces
     }
@@ -101,9 +107,13 @@ impl Item {
         self.placement.at.into()
     }
 
-    /// Whether anything says where it should have supports, or where not.
-    pub fn is_marked(&self) -> bool {
-        self.strokes != 0 || self.zones.iter().any(|zone| zone.purpose().wish().is_some())
+    /// Whether anything says where it should have this, or where not.
+    pub fn is_marked(&self, topic: Topic) -> bool {
+        self.painted[topic as usize].strokes != 0 || self.zones.iter().any(|zone| zone.purpose().topic() == Some(topic))
+    }
+
+    fn strokes(&self) -> [u64; 2] {
+        [0, 1].map(|topic| self.painted[topic].strokes)
     }
 
     /// How many of its parts have settings of their own.
@@ -136,21 +146,26 @@ impl Item {
     }
 
     /// The shapes of what is painted, each with the color of [`PAINTS`].
-    pub fn marks(&self) -> impl Iterator<Item = (u64, Color)> {
-        self.marks.into_iter().zip(PAINTS).filter_map(|(shape, color)| Some((shape?, color)))
+    pub fn marks(&self) -> impl Iterator<Item = (u64, Topic, Color)> {
+        self.painted.iter().zip(Topic::ALL).flat_map(|(painted, topic)| {
+            let marks = painted.marks.into_iter().zip(PAINTS);
+
+            marks.filter_map(move |(shape, color)| Some((shape?, topic, color)))
+        })
     }
 
     /// The corners of all triangles of a mark, which is just above the model so that it can be seen.
-    pub fn mark_corners(&self, color: Color) -> Vec<[f32; 3]> {
-        /// In millimetres.
-        const ABOVE: f32 = 0.03;
+    pub fn mark_corners(&self, topic: Topic, color: Color) -> Vec<[f32; 3]> {
+        /// In millimetres. What is painted for seams is above what is painted for supports.
+        const ABOVE: [f32; 2] = [0.03, 0.05];
 
-        let lifted = self.paint.pieces(&self.model.mesh, color).into_iter().flat_map(|corners| {
-            let [a, b, c] = corners.map(Vec3::from);
-            let up = (b - a).cross(c - a).normalize_or_zero() * ABOVE;
+        let lifted =
+            self.painted[topic as usize].paint.pieces(&self.model.mesh, color).into_iter().flat_map(|corners| {
+                let [a, b, c] = corners.map(Vec3::from);
+                let up = (b - a).cross(c - a).normalize_or_zero() * ABOVE[topic as usize];
 
-            [a, b, c].map(|corner| (corner + up).to_array())
-        });
+                [a, b, c].map(|corner| (corner + up).to_array())
+            });
 
         lifted.collect()
     }
@@ -239,7 +254,7 @@ pub struct Hit {
 
 /// The file of a model, what is painted on it, where it stands, the shapes and the ears around it, its settings, and its
 /// parts.
-pub type Placed = (u64, u64, Placement, Arc<Vec<Kept>>, Arc<Vec<Ear>>, Arc<Changes>, Arc<Vec<Piece>>);
+pub type Placed = (u64, [u64; 2], Placement, Arc<Vec<Kept>>, Arc<Vec<Ear>>, Arc<Changes>, Arc<Vec<Piece>>);
 
 #[derive(Default)]
 pub struct Plate {
@@ -332,10 +347,15 @@ impl Plate {
     pub fn add_found(&mut self, found: Vec<Found>, middle: Option<[f32; 2]>, bed: [f32; 2]) -> bool {
         let mut new = Vec::new();
 
-        for Found { model, pieces, paint, zones, ears, settings, placements } in found {
+        for Found { model, pieces, paint, seams, zones, ears, settings, placements } in found {
             let mut first = self.item(model);
-            first.strokes = if paint.is_empty() { 0 } else { self.next_number() };
-            first.paint = paint.into();
+
+            first.painted = [paint, seams].map(|paint| Painted {
+                strokes: if paint.is_empty() { 0 } else { self.next_number() },
+                paint: paint.into(),
+                marks: [None; 2],
+            });
+
             first.settings = settings.into();
             first.pieces = pieces.into();
 
@@ -399,9 +419,7 @@ impl Plate {
             shape,
             outline,
             placement: Placement::default(),
-            paint: Arc::default(),
-            strokes: 0,
-            marks: [None; 2],
+            painted: Default::default(),
             neighbors: Arc::default(),
             pieces: Arc::default(),
             zones: Arc::default(),
@@ -492,38 +510,37 @@ impl Plate {
     }
 
     /// Paints around a place on a model, which is in this triangle. `radius` is in millimetres.
-    pub fn paint(&mut self, hit: &Hit, radius: f32, color: Color) {
+    pub fn paint(&mut self, hit: &Hit, radius: f32, topic: Topic, color: Color) {
         let strokes = self.last_number + 1;
         let Some(item) = self.items.iter_mut().find(|item| item.id == hit.id) else { return };
         let mesh = &item.model.mesh;
         let neighbors = item.neighbors.get_or_init(|| face_neighbors(mesh));
         let brush = Brush { middle: (hit.place - item.at().extend(0.0)).to_array(), radius };
+        let painted = &mut item.painted[topic as usize];
 
-        if Arc::make_mut(&mut item.paint).brush(mesh, neighbors, hit.triangle, &brush, color) {
-            item.strokes = if item.paint.is_empty() { 0 } else { strokes };
+        if Arc::make_mut(&mut painted.paint).brush(mesh, neighbors, hit.triangle, &brush, color) {
+            painted.strokes = if painted.paint.is_empty() { 0 } else { strokes };
             self.last_number = strokes;
             self.renew_marks(hit.id);
         }
     }
 
-    /// Takes all that is said of supports off the models that are selected: what is painted, and shapes.
-    pub fn clear_marks(&mut self) {
+    /// Takes all that is said of this off the models that are selected: what is painted, and shapes.
+    pub fn clear_marks(&mut self, topic: Topic) {
         let selected = &self.selected;
 
         for item in self.items.iter_mut().filter(|item| selected.contains(&item.id)) {
-            item.paint = Arc::default();
-            item.strokes = 0;
-            item.marks = [None; 2];
+            item.painted[topic as usize] = Painted::default();
         }
 
-        self.clear_zones(|purpose| purpose.wish().is_some());
+        self.clear_zones(Some(topic));
     }
 
-    /// Takes shapes for some purposes away from the models that are selected.
-    pub fn clear_zones(&mut self, is_cleared: fn(Purpose) -> bool) {
+    /// Takes shapes of a topic away from the models that are selected, or those that cut and modify.
+    pub fn clear_zones(&mut self, topic: Option<Topic>) {
         for id in self.selected.clone() {
             if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
-                Arc::make_mut(&mut item.zones).retain(|kept| !is_cleared(kept.purpose()));
+                Arc::make_mut(&mut item.zones).retain(|kept| kept.purpose().topic() != topic);
                 self.renew_zones(id);
             }
         }
@@ -537,7 +554,13 @@ impl Plate {
         let kept = Kept::new(id, zone, &item.frame());
 
         // As OrcaSlicer sorts them: a modifier changes what is left of the model.
-        let is_after = |other: &Kept| purpose == Purpose::Cut && other.purpose() == Purpose::Modify;
+        let is_after = |other: &Kept| match purpose {
+            Purpose::Cut => other.purpose() == Purpose::Modify,
+            // So that the last one that is added counts.
+            Purpose::Seam(_) => other.purpose().topic() == Some(Topic::Seams),
+            _ => false,
+        };
+
         let place = item.zones.iter().position(is_after).unwrap_or(item.zones.len());
 
         Arc::make_mut(&mut item.zones).insert(place, kept);
@@ -610,10 +633,10 @@ impl Plate {
         }
     }
 
-    /// The shape for supports that a ray meets first, and where, if no model is before it.
-    pub fn pick_zone(&self, origin: Vec3, direction: Vec3) -> Option<([u64; 2], Vec3)> {
+    /// The shape of this topic that a ray meets first, and where, if no model is before it.
+    pub fn pick_zone(&self, topic: Topic, origin: Vec3, direction: Vec3) -> Option<([u64; 2], Vec3)> {
         let zone = self.pick_solid(origin, direction, |item| {
-            let zones = item.zones().filter(|(_, purpose, _)| purpose.wish().is_some());
+            let zones = item.zones().filter(|(_, purpose, _)| purpose.topic() == Some(topic));
 
             zones.map(|(zone, _, solid)| (zone, solid)).collect()
         });
@@ -624,7 +647,7 @@ impl Plate {
     /// The shape that cuts or modifies, also inside a model.
     pub fn pick_part(&self, origin: Vec3, direction: Vec3) -> Option<([u64; 2], Vec3)> {
         self.pick_solid(origin, direction, |item| {
-            let zones = item.zones().filter(|(_, purpose, _)| purpose.wish().is_none());
+            let zones = item.zones().filter(|(_, purpose, _)| purpose.topic().is_none());
 
             zones.map(|(zone, _, solid)| (zone, solid)).collect()
         })
@@ -640,7 +663,7 @@ impl Plate {
         &self,
         origin: Vec3,
         direction: Vec3,
-        solids: fn(&Item) -> Vec<(u64, &Solid)>,
+        solids: impl Fn(&Item) -> Vec<(u64, &Solid)>,
     ) -> Option<([u64; 2], Vec3)> {
         let hits = self.items.iter().flat_map(|item| {
             let at = item.at().extend(0.0);
@@ -801,7 +824,9 @@ impl Plate {
     }
 
     fn renew_marks_of(&mut self, item: &mut Item) {
-        item.marks = PAINTS.map(|color| item.paint.has(color).then(|| self.next_number()));
+        for painted in &mut item.painted {
+            painted.marks = PAINTS.map(|color| painted.paint.has(color).then(|| self.next_number()));
+        }
     }
 
     fn renew(&mut self, id: u64, change: fn(&mut Self, &mut Item)) {
@@ -912,7 +937,7 @@ impl Plate {
         let placed = |item: &Item| {
             let (zones, ears, settings) = (item.zones.clone(), item.ears.clone(), item.settings.clone());
 
-            (item.file, item.strokes, item.placement, zones, ears, settings, item.pieces.clone())
+            (item.file, item.strokes(), item.placement, zones, ears, settings, item.pieces.clone())
         };
 
         self.items.iter().map(placed).collect()
@@ -927,8 +952,8 @@ impl Plate {
             let at = item.placement.at;
 
             let is_same = |other: &Item| {
-                (other.file, other.strokes, &other.zones, &other.ears, &other.settings, &other.pieces)
-                    == (item.file, item.strokes, &item.zones, &item.ears, &item.settings, &item.pieces)
+                (other.file, other.strokes(), &other.zones, &other.ears, &other.settings, &other.pieces)
+                    == (item.file, item.strokes(), &item.zones, &item.ears, &item.settings, &item.pieces)
                     && Placement { at, ..other.placement } == item.placement
             };
 
@@ -941,7 +966,8 @@ impl Plate {
                         settings: zone.settings.clone(),
                     });
 
-                    let (model, pieces, paint) = (item.model.clone(), item.pieces.clone(), item.paint.clone());
+                    let (model, pieces) = (item.model.clone(), item.pieces.clone());
+                    let [paint, seams] = [0, 1].map(|topic: usize| item.painted[topic].paint.clone());
 
                     let on_bed = item.discs.iter().filter_map(|(number, at, _)| {
                         let ear = item.ears.iter().find(|ear| ear.id == *number)?;
@@ -951,7 +977,8 @@ impl Plate {
 
                     let (zones, ears, settings) = (zones.collect(), on_bed.collect(), item.settings.clone());
 
-                    objects.push((item, Object { model, pieces, paint, zones, ears, settings, places: vec![at] }));
+                    objects
+                        .push((item, Object { model, pieces, paint, seams, zones, ears, settings, places: vec![at] }));
                 }
             }
         }
@@ -1079,6 +1106,8 @@ fn free_place(taken: &[Area], size: Vec2, bed: Vec2, from: Start) -> Vec2 {
 
 #[cfg(test)]
 mod tests {
+    use crabslicer_gcode::SeamKind;
+
     use super::*;
 
     const BED: [f32; 2] = [220.0, 200.0];
@@ -1355,7 +1384,7 @@ mod tests {
         let above = plate.items()[index].at().extend(100.0);
         let hit = plate.pick(above, Vec3::NEG_Z).unwrap();
 
-        plate.paint(&hit, 3.0, color);
+        plate.paint(&hit, 3.0, Topic::Supports, color);
     }
 
     #[test]
@@ -1371,13 +1400,13 @@ mod tests {
 
         let painted = plate.contents();
         let item = &plate.items()[0];
-        let marks: Vec<(u64, Color)> = item.marks().collect();
+        let marks: Vec<(u64, Topic, Color)> = item.marks().collect();
 
-        assert!(painted != plain && item.is_marked());
-        assert!(matches!(marks[..], [(_, Color::WANTED)]));
+        assert!(painted != plain && item.is_marked(Topic::Supports) && !item.is_marked(Topic::Seams));
+        assert!(matches!(marks[..], [(_, Topic::Supports, Color::WANTED)]));
 
         // Just above the top, and no wider than the brush and a bit.
-        let corners = item.mark_corners(Color::WANTED);
+        let corners = item.mark_corners(Topic::Supports, Color::WANTED);
 
         assert!(corners.len() > 30);
         assert!(corners.iter().all(|&[x, y, z]| x.hypot(y) < 4.0 && (z - 20.03).abs() < 1e-3));
@@ -1387,7 +1416,8 @@ mod tests {
         plate.place(id, Placement { scale: 200.0, ..Placement::default() });
 
         let item = &plate.items()[0];
-        let widest = item.mark_corners(Color::WANTED).iter().map(|[x, y, _]| x.hypot(*y)).fold(0.0, f32::max);
+        let corners = item.mark_corners(Topic::Supports, Color::WANTED);
+        let widest = corners.iter().map(|[x, y, _]| x.hypot(*y)).fold(0.0, f32::max);
 
         assert!(widest > 6.0 && widest < 8.0);
         assert!(item.marks().next() != marks.first().copied());
@@ -1414,9 +1444,47 @@ mod tests {
 
         // Without any paint it is the model that it was.
         plate.select_all();
-        plate.clear_marks();
+        plate.clear_marks(Topic::Supports);
 
-        assert!(plate.items().iter().all(|item| !item.is_marked() && item.marks().next().is_none()));
+        assert!(plate.items().iter().all(|item| !item.is_marked(Topic::Supports) && item.marks().next().is_none()));
+    }
+
+    #[test]
+    fn seams_and_supports_are_painted_apart() {
+        let mut plate = Plate::default();
+        let id = plate.add(cube(), BED);
+        paint_top(&mut plate, 0, Color::BLOCKED);
+        let hit = plate.pick(Vec3::new(5.0, 0.0, 100.0), Vec3::NEG_Z).unwrap();
+        plate.paint(&hit, 2.0, Topic::Seams, Color::WANTED);
+
+        let marks: Vec<_> = plate.items()[0].marks().map(|(_, topic, color)| (topic, color)).collect();
+
+        assert_eq!(marks, [(Topic::Supports, Color::BLOCKED), (Topic::Seams, Color::WANTED)]);
+
+        // The last shape that is added counts most, and that is the first one.
+        plate.add_zone(&hit, Form::Box, Purpose::Wanted);
+        plate.add_zone(&hit, Form::Box, Purpose::Seam(SeamKind::Left));
+        plate.add_zone(&hit, Form::Sphere, Purpose::Seam(SeamKind::Blocked));
+
+        let [object] = &plate.objects()[..] else { panic!("one model is one object") };
+        let purposes: Vec<_> = object.zones.iter().map(|zone| zone.purpose).collect();
+
+        assert_eq!(purposes, [Purpose::Wanted, Purpose::Seam(SeamKind::Blocked), Purpose::Seam(SeamKind::Left)]);
+        assert!(
+            object.paint.has(Color::BLOCKED) && object.seams.has(Color::WANTED) && !object.seams.has(Color::BLOCKED)
+        );
+
+        let chosen = plate.selected_zone().unwrap();
+        let pick = |topic| plate.pick_zone(topic, Vec3::new(5.0, 0.0, 100.0), Vec3::NEG_Z).map(|(zone, _)| zone);
+
+        assert!(pick(Topic::Seams).is_some() && pick(Topic::Supports).is_some_and(|zone| zone != chosen));
+
+        plate.select(Some(id), false);
+        plate.clear_marks(Topic::Seams);
+        let item = &plate.items()[0];
+
+        assert!(item.is_marked(Topic::Supports) && !item.is_marked(Topic::Seams));
+        assert_eq!((item.marks().count(), item.zones().count()), (1, 1));
     }
 
     #[test]
@@ -1496,10 +1564,10 @@ mod tests {
         let zone = plate.zone().unwrap();
 
         assert!(zone.middle.abs_diff_eq(Vec3::new(5.0, 0.0, 20.0), 1e-3) && zone.size == [NEW_ZONE; 3]);
-        assert!(plate.items()[0].is_marked() && plate.contents() != plain);
+        assert!(plate.items()[0].is_marked(Topic::Supports) && plate.contents() != plain);
 
         // The upper half is above the model, and the rest inside it.
-        let from = |x: f32, z: f32| plate.pick_zone(Vec3::new(x, 0.0, z), Vec3::NEG_X);
+        let from = |x: f32, z: f32| plate.pick_zone(Topic::Supports, Vec3::new(x, 0.0, z), Vec3::NEG_X);
 
         assert!(from(100.0, 22.0).is_some_and(|(_, place)| (place.x - 10.0).abs() < 1e-3));
         assert!(from(100.0, 10.0).is_none() && from(100.0, 26.0).is_none());
@@ -1545,9 +1613,9 @@ mod tests {
 
         assert!(plate.zone().is_some());
 
-        plate.clear_marks();
+        plate.clear_marks(Topic::Supports);
 
-        assert!(plate.zone().is_none() && !plate.items()[0].is_marked());
+        assert!(plate.zone().is_none() && !plate.items()[0].is_marked(Topic::Supports));
     }
 
     #[test]
@@ -1564,7 +1632,8 @@ mod tests {
         plate.settle();
 
         assert_eq!(plate.pick_part(above, down).map(|(zone, _)| zone), Some(modifier));
-        assert!(plate.pick_zone(above, down).is_none() && !plate.items()[0].is_marked());
+        assert!(plate.pick_zone(Topic::Supports, above, down).is_none());
+        assert!(!plate.items()[0].is_marked(Topic::Supports));
 
         let own = Changes::from([("wall_loops", "5".to_owned())]);
         plate.set_zone_settings(own.clone());
@@ -1586,11 +1655,11 @@ mod tests {
         assert_eq!(purposes, [Purpose::Cut, Purpose::Modify]);
 
         plate.select(Some(id), false);
-        plate.clear_marks();
+        plate.clear_marks(Topic::Supports);
 
         assert_eq!(plate.items()[0].zones().count(), 2);
 
-        plate.clear_zones(|purpose| purpose.wish().is_none());
+        plate.clear_zones(None);
 
         assert_eq!(plate.items()[0].zones().count(), 0);
     }

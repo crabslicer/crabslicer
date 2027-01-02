@@ -29,7 +29,7 @@ pub struct Shape {
     pub name: String,
     pub mesh: TriangleMesh,
     pub supports: Painted,
-    pub has_seam: bool,
+    pub seams: Painted,
     pub has_colors: bool,
     pub has_fuzzy_skin: bool,
     components: Vec<(Id, Transform)>,
@@ -140,11 +140,12 @@ impl Package {
                     // One that is negative becomes too large, which is looked for when all are there.
                     shape.mesh.triangles.push(corners.map(|corner| corner as u32));
 
-                    if !tag.text("paint_supports").is_empty() {
-                        shape.supports.push((index, tag.text("paint_supports").to_owned()));
+                    for (name, painted) in [("paint_supports", &mut shape.supports), ("paint_seam", &mut shape.seams)] {
+                        if !tag.text(name).is_empty() {
+                            painted.push((index, tag.text(name).to_owned()));
+                        }
                     }
 
-                    shape.has_seam |= !tag.text("paint_seam").is_empty();
                     shape.has_colors |= !tag.text("paint_color").is_empty();
                     shape.has_fuzzy_skin |= !tag.text("paint_fuzzy_skin").is_empty();
                 }

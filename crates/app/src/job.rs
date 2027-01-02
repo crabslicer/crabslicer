@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crabslicer_gcode::{
-    Ear, Own, OwnSettings, PrintedLayer, PrintedRegion, Solid, make_gcode, plan_layers, starts_on_bed,
-    starts_with_lines,
+    Ear, Own, OwnSettings, PrintedLayer, PrintedRegion, SeamPaint, SeamRequests, SeamShape, Solid, make_gcode,
+    plan_layers, starts_on_bed, starts_with_lines,
 };
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh, read_obj, read_stl};
@@ -163,7 +163,10 @@ pub struct Object {
     /// Where it should have supports, and where not.
     pub paint: Arc<Paint>,
 
-    /// Later ones go over those before them.
+    /// The same of seams.
+    pub seams: Arc<Paint>,
+
+    /// Later ones go over those before them, except that the first one for seams counts most.
     pub zones: Vec<Shape>,
 
     /// Discs of brim, from the middle of the model. Only used if the settings ask for a painted brim.
@@ -183,6 +186,7 @@ impl Object {
             model,
             pieces: Arc::default(),
             paint: Arc::default(),
+            seams: Arc::default(),
             zones: Vec::new(),
             ears: Vec::new(),
             settings: Arc::default(),
@@ -235,6 +239,9 @@ struct Made {
     infill: Vec<Vec<Vec<Infill>>>,
     supports: Vec<PrintedSupport>,
     ears: Vec<Ear>,
+
+    /// None if nobody says where they should be.
+    seams: Option<SeamRequests>,
 
     /// In millimetres.
     model_height: f64,
@@ -364,8 +371,9 @@ impl Made {
         };
 
         let ears = object.ears.clone();
+        let seams = seams_of(object, &heights, &of_parts.slice, &step(1.0, 1.0, 1))?;
 
-        Ok(Self { layers, heights, plans, walls, infill, supports, ears, model_height: height, copies })
+        Ok(Self { layers, heights, plans, walls, infill, supports, ears, seams, model_height: height, copies })
     }
 
     fn solid(&self) -> Solid<'_> {
@@ -381,6 +389,7 @@ impl Made {
             copies: &self.copies,
             supports: &self.supports,
             ears: &self.ears,
+            seams: self.seams.as_ref(),
             own: self.plans.first().map(own_settings),
         }
     }
@@ -491,7 +500,7 @@ fn parts_of(object: &Object) -> Parts<'_> {
 
     for shape in &object.zones {
         let kind = match shape.purpose {
-            Purpose::Wanted | Purpose::Blocked => continue,
+            Purpose::Wanted | Purpose::Blocked | Purpose::Seam(_) => continue,
             Purpose::Cut => PartKind::Negative,
             Purpose::Modify => PartKind::Modifier,
         };
@@ -524,6 +533,31 @@ fn requests_of(
     let params = SliceParams { scale, ..SliceParams::default() };
 
     Requests::new(&all, &heights.middles(), &params, is_cancelled).map_err(words)
+}
+
+/// Where its seams should be and where not. None if nobody says so.
+fn seams_of(
+    object: &Object,
+    heights: &LayerHeights,
+    params: &SliceParams,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Result<Option<SeamRequests>, String> {
+    let mut shapes = Vec::new();
+
+    for shape in &object.zones {
+        if let Purpose::Seam(kind) = shape.purpose {
+            let shape = SeamShape::new(kind, &shape.mesh, &heights.middles(), params, is_cancelled);
+            shapes.push(shape.map_err(words)?);
+        }
+    }
+
+    if shapes.is_empty() && object.seams.is_empty() {
+        return Ok(None);
+    }
+
+    let paint = SeamPaint::new(&[(&object.model.mesh, &object.seams)], &params.transform).map_err(words)?;
+
+    Ok(Some(SeamRequests { paint, shapes }))
 }
 
 fn words(error: impl std::fmt::Display) -> String {
@@ -596,6 +630,7 @@ fn places(points: &[Point], copy: Point, scale: Scale) -> impl Iterator<Item = [
 
 #[cfg(test)]
 mod tests {
+    use crabslicer_gcode::SeamKind;
     use crabslicer_simulation::MoveKind;
 
     use crate::choice::tests::example;
@@ -836,6 +871,64 @@ mod tests {
             assert!(!print(None, manual).contains(";TYPE:Support"));
             assert!(print(Some(Purpose::Wanted), manual).contains(";TYPE:Support"));
         }
+    }
+
+    /// Seams are at the back, unless something says otherwise.
+    #[test]
+    fn seams_are_where_they_are_asked_for() {
+        let front = |mesh: &TriangleMesh, triangle: &[u32; 3]| {
+            triangle.iter().all(|&corner| (mesh.vertices[corner as usize][1] + 10.0).abs() < 1e-3)
+        };
+
+        let mut small = TriangleMesh::clone(&cube().mesh);
+
+        // Around a part of the front.
+        for [x, y, z] in &mut small.vertices {
+            [*x, *y, *z] = [*x / 4.0, *y / 4.0 - 10.0, *z * 2.0 - 5.0];
+        }
+
+        let small = Arc::new(small);
+
+        // How far to the front the seams of the outer walls are, and how far to the right.
+        let seams = |is_painted: bool, kind: Option<SeamKind>| {
+            let model = cube();
+            let mut paint = Paint::default();
+
+            for (index, triangle) in model.mesh.triangles.iter().enumerate() {
+                if is_painted && front(&model.mesh, triangle) {
+                    paint.set(index, Color::WANTED);
+                }
+            }
+
+            let shape = |kind| Shape { purpose: Purpose::Seam(kind), mesh: small.clone(), settings: Arc::default() };
+            let zones = kind.map(shape).into_iter().collect();
+            let object = Object { seams: paint.into(), zones, ..Object::alone(model) };
+            let plan = generic();
+            let middle = middle_of_bed(&plan);
+            let gcode = slice(&[object], &plan, TIME, &|_| false).unwrap().gcode;
+            let lines: Vec<&str> = gcode.lines().collect();
+            let starts = lines.iter().enumerate().filter(|(_, line)| **line == ";TYPE:Outer wall");
+
+            let places = starts.filter_map(|(index, _)| {
+                // It travels there before.
+                let travel = lines[..index].iter().rev().find(|line| line.starts_with("G1 X"))?;
+                let mut words = travel.split(' ').skip(1).map(|word| word[1..].parse::<f32>().unwrap());
+
+                Some([words.next()? - middle[0], words.next()? - middle[1]])
+            });
+
+            places.collect::<Vec<[f32; 2]>>()
+        };
+
+        let plain = seams(false, None);
+
+        assert!(plain.len() > 50 && plain.iter().all(|[_, y]| *y > 9.0));
+        assert!(seams(true, None).iter().all(|[_, y]| *y < -9.0));
+        assert!(seams(false, Some(SeamKind::Wanted)).iter().all(|[x, y]| *y < -9.0 && x.abs() < 2.6));
+        assert!(seams(false, Some(SeamKind::Center)).iter().all(|[x, y]| *y < -9.0 && x.abs() < 0.1));
+        assert!(seams(false, Some(SeamKind::Left)).iter().all(|[x, y]| *y < -9.0 && (x + 2.5).abs() < 0.1));
+        assert!(seams(false, Some(SeamKind::Right)).iter().all(|[x, y]| *y < -9.0 && (x - 2.5).abs() < 0.1));
+        assert_eq!(seams(false, Some(SeamKind::Neutral)), plain);
     }
 
     /// How much filament a print takes, in millimetres.

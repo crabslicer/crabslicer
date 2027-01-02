@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use crabslicer_gcode::SeamKind;
 use crabslicer_mesh::Color;
 use crabslicer_profiles::{Brand, Plan, Settings};
 use crabslicer_view::glam::{Vec2 as Flat, Vec3 as Place};
@@ -38,7 +39,7 @@ use crate::task::Task;
 use crate::theme::{self, Icon, Look};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::update::Updates;
-use crate::zone::{Form, Purpose, Zone};
+use crate::zone::{Form, Purpose, Topic, Zone};
 
 /// How wide or deep a bed may be, in millimetres.
 const MOST_BED: f64 = 10_000.0;
@@ -129,6 +130,14 @@ const PAINT: Icon = &[
         [13.0, 16.0],
         [12.5, 13.5],
     ],
+];
+/// A round wall with a line down its side.
+const SEAM: Icon = &[
+    &[[5.0, 7.0], [7.5, 5.0], [12.0, 4.0], [16.5, 5.0], [19.0, 7.0], [16.5, 9.0], [12.0, 10.0], [7.5, 9.0], [5.0, 7.0]],
+    &[[5.0, 7.0], [5.0, 17.0], [7.5, 19.0], [12.0, 20.0], [16.5, 19.0], [19.0, 17.0], [19.0, 7.0]],
+    &[[12.0, 10.0], [12.0, 12.0]],
+    &[[12.0, 13.5], [12.0, 16.0]],
+    &[[12.0, 17.5], [12.0, 20.0]],
 ];
 const EARS: Icon = &[
     &[[7.0, 4.0], [17.0, 4.0], [17.0, 15.0], [7.0, 15.0], [7.0, 4.0]],
@@ -278,24 +287,43 @@ type AddRow<'a> = dyn Fn(&mut Ui, &str, &mut dyn FnMut(&mut Ui)) + 'a;
 /// Shows a number with its unit, this wide. Gives whether it has changed.
 type AddNumber<'a> = dyn Fn(&mut Ui, &mut f32, &str, f32) -> bool + 'a;
 
+/// What shapes say of seams.
+const SEAM_KINDS: [SeamKind; 6] =
+    [SeamKind::Wanted, SeamKind::Center, SeamKind::Left, SeamKind::Right, SeamKind::Blocked, SeamKind::Neutral];
+
+/// The name of each, and what it does.
+fn words_for(kind: SeamKind) -> [&'static str; 2] {
+    match kind {
+        SeamKind::Wanted => ["Anywhere inside", "At the best place of each wall inside the shape"],
+        SeamKind::Center => ["In the middle", "In the middle of what each wall has inside the shape"],
+        SeamKind::Left => ["Left edge", "Where each wall comes into the shape, seen from outside"],
+        SeamKind::Right => ["Right edge", "Where each wall leaves the shape, seen from outside"],
+        SeamKind::Blocked => ["Not inside", "Seams are elsewhere, if they can be"],
+        SeamKind::Neutral => ["As usual", "Takes away what is painted, and what other shapes say"],
+    }
+}
+
 /// What a pointer on the model does.
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Move,
     Rotate,
     LayFlat,
-    Paint,
+    Paint(Topic),
     Modify,
     Ears,
 }
 
-/// What the Paint tool does: in what color, and how wide in millimetres.
+/// What the tools that paint do: in what color, and how wide in millimetres.
 struct Brush {
     color: Color,
     radius: f32,
 
     /// What it puts around a model, if it does not paint.
     form: Option<Form>,
+
+    /// What such a shape says of seams, if they are for those.
+    seam: SeamKind,
 
     /// The shape that follows the pointer.
     carried: Option<Carried>,
@@ -624,7 +652,15 @@ impl App {
             tool: None,
             grabbed: None,
             turning: None,
-            brush: Brush { color: Color::WANTED, radius: 2.0, form: None, carried: None, last: None, spot: None },
+            brush: Brush {
+                color: Color::WANTED,
+                radius: 2.0,
+                form: None,
+                seam: SeamKind::Wanted,
+                carried: None,
+                last: None,
+                spot: None,
+            },
             modifying: Modifying { purpose: Some(Purpose::Modify), form: Form::Box },
             ears: EarTool { radius: 5.0, carried: None },
             tab: Tab::Strength,
@@ -683,7 +719,8 @@ impl App {
 
         // Only if nothing was done with it.
         if let (Some(starter), [item], false) = (self.starter, self.plate.items(), is_sample)
-            && (item.id, item.placement, item.is_marked() || item.has_ears()) == (starter, Placement::default(), false)
+            && (item.id, item.placement, Topic::ALL.iter().any(|&topic| item.is_marked(topic)) || item.has_ears())
+                == (starter, Placement::default(), false)
         {
             self.plate.delete(starter);
         }
@@ -1382,8 +1419,12 @@ impl App {
         });
 
         let marks = self.plate.items().iter().filter(|_| is_preparing).flat_map(|item| {
-            item.marks().map(|(shape, color)| {
-                let color = theme::PAINTS[usize::from(color == Color::BLOCKED)];
+            // One of them would hide the other.
+            let is_shown = |topic: Topic| !matches!(self.tool, Some(Tool::Paint(other)) if other != topic);
+
+            item.marks().filter(move |(_, topic, _)| is_shown(*topic)).map(|(shape, topic, color)| {
+                let colors = if topic == Topic::Seams { theme::SEAMS } else { theme::PAINTS };
+                let color = colors[usize::from(color == Color::BLOCKED)];
 
                 Standing { shape, at: item.at(), color: theme::screen(color), opacity: 1.0 }
             })
@@ -1398,6 +1439,9 @@ impl App {
                     Purpose::Blocked => theme::PAINTS[1],
                     Purpose::Cut => theme::PARTS[0],
                     Purpose::Modify => theme::PARTS[1],
+                    Purpose::Seam(SeamKind::Blocked) => theme::SEAMS[1],
+                    Purpose::Seam(SeamKind::Neutral) => theme::PARTS[0],
+                    Purpose::Seam(_) => theme::SEAMS[0],
                 };
 
                 let opacity = if chosen == Some([item.id, zone]) { 0.65 } else { 0.35 };
@@ -1461,12 +1505,12 @@ impl App {
         }
 
         for item in self.plate.items() {
-            for (shape, color) in item.marks() {
+            for (shape, topic, color) in item.marks() {
                 if self.view.has_shape(shape) {
                     continue;
                 }
 
-                let corners = item.mark_corners(color);
+                let corners = item.mark_corners(topic, color);
                 let triangles: Vec<[u32; 3]> =
                     (0..corners.len() as u32 / 3).map(|index| [0, 1, 2].map(|corner| 3 * index + corner)).collect();
 
@@ -1487,7 +1531,7 @@ impl App {
         self.view.keep_shapes(|shape| {
             self.plate.items().iter().any(|item| {
                 item.shape == shape
-                    || item.marks().any(|(mark, _)| mark == shape)
+                    || item.marks().any(|(mark, ..)| mark == shape)
                     || item.zones().any(|(_, _, solid)| solid.shape == shape)
                     || item.ears().any(|(_, solid)| solid.shape == shape)
             })
@@ -1619,7 +1663,7 @@ impl App {
     }
 
     /// Paints the model under the pointer.
-    fn use_brush(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture) {
+    fn use_brush(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture, topic: Topic) {
         /// Between two places where it paints, of its radius.
         const STEP: f32 = 0.5;
 
@@ -1671,7 +1715,7 @@ impl App {
 
         for step in 1..=steps as usize {
             if let Some((hit, _)) = pick(&self.plate, from + way * (step as f32 / steps)) {
-                self.plate.paint(&hit, radius, self.brush.color);
+                self.plate.paint(&hit, radius, topic, self.brush.color);
             }
         }
 
@@ -1680,11 +1724,11 @@ impl App {
 
     /// The selected shape, while shapes are what the tool is for.
     fn shown_zone(&self) -> Option<[u64; 2]> {
-        let is_for_supports = self.plate.zone()?.purpose.wish().is_some();
+        let topic = self.plate.zone()?.purpose.topic();
 
         let is_for_it = match self.tool {
-            Some(Tool::Paint) => is_for_supports && self.brush.form.is_some(),
-            Some(Tool::Modify) => !is_for_supports,
+            Some(Tool::Paint(own)) => topic == Some(own) && self.brush.form.is_some(),
+            Some(Tool::Modify) => topic.is_none(),
             _ => false,
         };
 
@@ -1695,18 +1739,19 @@ impl App {
     fn purpose(&self) -> Option<Purpose> {
         match (self.tool, self.brush.color) {
             (Some(Tool::Modify), _) => self.modifying.purpose,
-            (_, Color::WANTED) => Some(Purpose::Wanted),
-            (_, Color::BLOCKED) => Some(Purpose::Blocked),
             // It erases.
-            _ => None,
+            (_, Color::NONE) => None,
+            (Some(Tool::Paint(Topic::Seams)), _) => Some(Purpose::Seam(self.brush.seam)),
+            (_, Color::BLOCKED) => Some(Purpose::Blocked),
+            _ => Some(Purpose::Wanted),
         }
     }
 
     /// The shape under the pointer that the tool is for.
     fn pick_shape(&self, eye: Place, direction: Place) -> Option<([u64; 2], Place)> {
         match self.tool {
-            Some(Tool::Modify) => self.plate.pick_part(eye, direction),
-            _ => self.plate.pick_zone(eye, direction),
+            Some(Tool::Paint(topic)) => self.plate.pick_zone(topic, eye, direction),
+            _ => self.plate.pick_part(eye, direction),
         }
     }
 
@@ -1802,8 +1847,18 @@ impl App {
                 self.brush.form = Some(form);
                 self.brush.color = if purpose == Purpose::Wanted { Color::WANTED } else { Color::BLOCKED };
             }
+            Purpose::Seam(kind) => {
+                self.brush.form = Some(form);
+                self.set_seam(kind);
+            }
             Purpose::Cut | Purpose::Modify => self.modifying = Modifying { purpose: Some(purpose), form },
         }
+    }
+
+    /// What the next shape says of seams.
+    fn set_seam(&mut self, kind: SeamKind) {
+        self.brush.seam = kind;
+        self.brush.color = if kind == SeamKind::Blocked { Color::BLOCKED } else { Color::WANTED };
     }
 
     /// Changes the selected shape, and keeps it near the bed.
@@ -1930,7 +1985,7 @@ impl App {
 
         self.ears.carried = None;
 
-        if self.tool == Some(Tool::Paint) {
+        if let Some(Tool::Paint(topic)) = self.tool {
             self.grabbed = None;
 
             match self.brush.form {
@@ -1940,7 +1995,7 @@ impl App {
                 }
                 None => {
                     self.brush.carried = None;
-                    self.use_brush(ui, response, rect, picture);
+                    self.use_brush(ui, response, rect, picture, topic);
                 }
             }
 
@@ -2278,15 +2333,26 @@ impl App {
                         }
                     });
 
-                    group(ui, "Supports", &mut |ui| {
-                        let is_chosen = self.tool == Some(Tool::Paint);
-                        let paint = theme::tool(ui, look, PAINT, "Paint", is_chosen, !self.plate.is_empty());
+                    for (topic, title, icon, hint) in [
+                        (
+                            Topic::Supports,
+                            "Supports",
+                            PAINT,
+                            "Paint or put shapes where supports should be, and where not",
+                        ),
+                        (Topic::Seams, "Seams", SEAM, "Paint or put shapes where seams should be, and where not"),
+                    ] {
+                        group(ui, title, &mut |ui| {
+                            let is_chosen = self.tool == Some(Tool::Paint(topic));
+                            let paint = theme::tool(ui, look, icon, "Paint", is_chosen, !self.plate.is_empty());
 
-                        if paint.on_hover_text("Paint or put shapes where supports should be, and where not").clicked()
-                        {
-                            self.tool = (!is_chosen).then_some(Tool::Paint);
-                        }
-                    });
+                            if paint.on_hover_text(hint).clicked() {
+                                self.tool = (!is_chosen).then_some(Tool::Paint(topic));
+                                // It is for the other tool.
+                                self.plate.select_zone(None);
+                            }
+                        });
+                    }
 
                     group(ui, "Brim", &mut |ui| {
                         let is_chosen = self.tool == Some(Tool::Ears);
@@ -2802,7 +2868,7 @@ impl App {
         let has_painted_brim = self.has_painted_brim();
 
         let rows = match (self.tool, &only) {
-            (Some(Tool::Paint), _) => {
+            (Some(Tool::Paint(topic)), _) => {
                 let own = match self.brush.form {
                     // How wide it is, and to erase all.
                     None => 2,
@@ -2812,7 +2878,12 @@ impl App {
                     Some(_) => 3,
                 };
 
-                2 + own + usize::from(!has_supports)
+                2 + own
+                    + match topic {
+                        Topic::Supports => usize::from(!has_supports),
+                        // What a shape says.
+                        Topic::Seams => usize::from(self.purpose().is_some() && self.brush.form.is_some()),
+                    }
             }
             // What they are for and their form, and then the same as above.
             (Some(Tool::Modify), _) => {
@@ -2945,7 +3016,7 @@ impl App {
                         ui.label(RichText::new("Click the side to put on the bed").color(look.dim));
                     }
                     // For more than one model too.
-                    Some(Tool::Paint | Tool::Modify | Tool::Ears) => {}
+                    Some(Tool::Paint(_) | Tool::Modify | Tool::Ears) => {}
                 }
 
                 if placement != before {
@@ -3045,34 +3116,41 @@ impl App {
                         Some(_) => "Click a model to put one there",
                     };
 
-                    let is_part = |purpose: Purpose| purpose.wish().is_none();
-                    let has_parts = self.plate.selected().flat_map(Item::zones).any(|(_, purpose, _)| is_part(purpose));
+                    let has_parts =
+                        self.plate.selected().flat_map(Item::zones).any(|(_, purpose, _)| purpose.topic().is_none());
 
                     row(ui, text, &mut |_| {});
 
                     row(ui, "", &mut |ui| {
                         ui.add_enabled_ui(has_parts, |ui| {
                             if ui.add_sized([90.0, 28.0], egui::Button::new("Erase all")).clicked() {
-                                self.plate.clear_zones(is_part);
+                                self.plate.clear_zones(None);
                             }
                         });
                     });
                 }
             }
 
-            if self.tool == Some(Tool::Paint) {
+            if let Some(Tool::Paint(topic)) = self.tool {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
 
+                    let (wanted, hints) = match topic {
+                        Topic::Supports => ("Support", ["Supports should be here", "No supports should be here"]),
+                        Topic::Seams => ("Seam", ["Seams should be here", "No seams should be here"]),
+                    };
+
                     for (name, color, hint) in [
-                        ("Support", Color::WANTED, "Supports should be here"),
-                        ("Block", Color::BLOCKED, "No supports should be here"),
+                        (wanted, Color::WANTED, hints[0]),
+                        ("Block", Color::BLOCKED, hints[1]),
                         ("Erase", Color::NONE, "Take away what is there"),
                     ] {
                         let button = egui::Button::selectable(self.brush.color == color, name);
 
                         if ui.add_sized([68.0, 28.0], button).on_hover_text(hint).clicked() {
                             self.brush.color = color;
+                            self.brush.seam =
+                                if color == Color::BLOCKED { SeamKind::Blocked } else { SeamKind::Wanted };
                             // It is for the next shape.
                             self.plate.select_zone(None);
                         }
@@ -3096,14 +3174,37 @@ impl App {
                     }
                 });
 
-                let is_marked = self.plate.selected().any(|item| item.is_marked());
+                if topic == Topic::Seams
+                    && self.brush.form.is_some()
+                    && let Some(Purpose::Seam(before)) = self.purpose()
+                {
+                    row(ui, "Place", &mut |ui| {
+                        let chosen = ComboBox::from_id_salt("seam").width(130.0).selected_text(words_for(before)[0]);
+
+                        chosen.show_ui(ui, |ui| {
+                            for kind in SEAM_KINDS {
+                                let [name, hint] = words_for(kind);
+
+                                if ui.selectable_label(kind == before, name).on_hover_text(hint).clicked() {
+                                    self.set_seam(kind);
+
+                                    if let Some(zone) = zone {
+                                        self.plate.set_zone(Zone { purpose: Purpose::Seam(kind), ..zone });
+                                    }
+                                }
+                            }
+                        });
+                    });
+                }
+
+                let is_marked = self.plate.selected().any(|item| item.is_marked(topic));
 
                 let clear = |ui: &mut Ui, plate: &mut Plate| {
                     let button = egui::Button::new("Erase all");
 
                     ui.add_enabled_ui(is_marked, |ui| {
                         if ui.add_sized([90.0, 28.0], button).clicked() {
-                            plate.clear_marks();
+                            plate.clear_marks(topic);
                         }
                     });
                 };
@@ -3130,7 +3231,7 @@ impl App {
                     (Some(_), Some(before)) => self.show_zone(ui, before, &row, &number),
                 }
 
-                if !has_supports {
+                if topic == Topic::Supports && !has_supports {
                     row(ui, "Supports are off", &mut |ui| {
                         if ui.add_sized([90.0, 28.0], egui::Button::new("Turn on")).clicked()
                             && let Ok(plan) = &self.choices.plan

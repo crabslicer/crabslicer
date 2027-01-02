@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crabslicer_gcode::SeamKind;
 use crabslicer_mesh::{Paint, Transform, TriangleMesh};
 use crabslicer_profiles::{Definition, Settings, definition};
 use crabslicer_project::{Bed, BrimEar, Copy, MOST_PLATES, Object, Part, PartKind, Project, combined};
@@ -57,6 +58,9 @@ pub struct FoundPlate {
 pub struct Found {
     pub model: Model,
     pub paint: Paint,
+
+    /// What is painted for seams.
+    pub seams: Paint,
 
     /// The solid parts that `model` is put together from, if there are several.
     pub pieces: Vec<Piece>,
@@ -121,10 +125,10 @@ impl Opening {
         note(project.objects.iter().any(|object| object.copies.iter().any(|copy| !copy.is_printed)), NOT_PRINTED);
 
         for object in &project.objects {
-            let has = |kind: PartKind| object.parts.iter().any(|part| part.kind == kind);
             note(!object.parts.iter().any(is_solid), "Objects without a model in them");
             note(!has_usual_order(object), "The order of parts: a cut or a modifier is before a model in the file");
-            note(has(PartKind::Seam) || object.parts.iter().any(|part| part.has_seam), "Where seams should be");
+            let has_lost_seams = |part: &Part| part.kind == PartKind::Negative && !part.seams.is_empty();
+            note(object.parts.iter().any(has_lost_seams), "Seams that are painted on what is cut out");
             note(object.parts.iter().any(|part| part.has_colors), "Colors");
             note(object.parts.iter().any(|part| part.has_fuzzy_skin), "Painted fuzzy skin");
         }
@@ -261,7 +265,21 @@ fn purpose(part: &Part) -> Option<Purpose> {
         PartKind::SupportBlocked => Some(Purpose::Blocked),
         PartKind::Negative => Some(Purpose::Cut),
         PartKind::Modifier => Some(Purpose::Modify),
-        PartKind::Model | PartKind::Seam => None,
+        PartKind::Seam(kind) => Some(Purpose::Seam(seam_kind(kind))),
+        PartKind::Model => None,
+    }
+}
+
+fn seam_kind(kind: crabslicer_project::SeamKind) -> SeamKind {
+    use crabslicer_project::SeamKind as Found;
+
+    match kind {
+        Found::Center => SeamKind::Center,
+        Found::Left => SeamKind::Left,
+        Found::Right => SeamKind::Right,
+        Found::Wanted => SeamKind::Wanted,
+        Found::Blocked => SeamKind::Blocked,
+        Found::Neutral => SeamKind::Neutral,
     }
 }
 
@@ -367,7 +385,7 @@ fn add(
 /// All parts of an object as one model.
 fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeSet<String>) -> Result<Found, String> {
     let mut whole = TriangleMesh::new(Vec::new(), Vec::new());
-    let mut paint = Paint::default();
+    let [mut paint, mut seams] = [Paint::default(), Paint::default()];
     let Own { object: settings, parts: mut own } = own_settings(object, unused);
     let mut pieces = Vec::new();
 
@@ -377,10 +395,13 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
 
         if append(&mut whole, part, transform) {
             paint.mirror(first..whole.triangles.len());
+            seams.mirror(first..whole.triangles.len());
         }
 
-        for (triangle, text) in part.supports.texts() {
-            paint.set_text(first + triangle, &text).map_err(|error| error.to_string())?;
+        for (paint, own) in [(&mut paint, &part.supports), (&mut seams, &part.seams)] {
+            for (triangle, text) in own.texts() {
+                paint.set_text(first + triangle, &text).map_err(|error| error.to_string())?;
+            }
         }
     }
 
@@ -417,7 +438,7 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
         pieces.clear();
     }
 
-    Ok(Found { model, pieces, paint, zones, ears, settings, placements: Vec::new() })
+    Ok(Found { model, pieces, paint, seams, zones, ears, settings, placements: Vec::new() })
 }
 
 /// Where the corners of a part are.
@@ -525,7 +546,7 @@ mod tests {
             transform,
             supports: Paint::default(),
             settings: Vec::new(),
-            has_seam: false,
+            seams: Paint::default(),
             has_colors: false,
             has_fuzzy_skin: false,
         }
@@ -627,6 +648,7 @@ mod tests {
         let mirrored = copy([[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
         let mut painted = part(PartKind::Model, [0.0, 0.0, 10.0]);
         painted.supports.set(0, crabslicer_mesh::Color::WANTED);
+        painted.seams.set(1, crabslicer_mesh::Color::BLOCKED);
         let (found, unused) = added(&object(vec![painted]), &[mirrored]);
         let mesh = &found[0].model.mesh;
 
@@ -637,6 +659,28 @@ mod tests {
 
         assert!((volume - 8000.0).abs() < 1.0, "{volume}");
         assert!(found[0].paint.has(crabslicer_mesh::Color::WANTED) && unused.is_empty());
+        assert!(found[0].seams.has(crabslicer_mesh::Color::BLOCKED));
+        assert!(found[0].paint.mirrored() == found[0].seams.mirrored() && found[0].seams.mirrored().len() == 1);
+    }
+
+    #[test]
+    fn shapes_for_seams_stay_in_order() {
+        use crabslicer_project::SeamKind as Kind;
+
+        let kinds = [Kind::Blocked, Kind::Left, Kind::Wanted];
+        let shapes = kinds.map(|kind| part(PartKind::Seam(kind), [10.0, 0.0, 10.0]));
+        let mut cut = part(PartKind::Negative, [15.0, 0.0, 10.0]);
+        cut.seams.set(0, crabslicer_mesh::Color::WANTED);
+
+        let object = object([part(PartKind::Model, [0.0, 0.0, 10.0]), cut].into_iter().chain(shapes).collect());
+        let (found, _) = added(&object, &[copy(Transform::IDENTITY.0)]);
+        let purposes: Vec<Purpose> = found[0].zones.iter().map(|zone| zone.purpose).collect();
+        let seams = [SeamKind::Blocked, SeamKind::Left, SeamKind::Wanted].map(Purpose::Seam);
+
+        assert_eq!(purposes, [&[Purpose::Cut][..], &seams].concat());
+
+        // What is cut out is no part of the model here.
+        assert!(found[0].seams.is_empty());
     }
 
     #[test]

@@ -140,7 +140,8 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Supports, [straight or as trees of any kind](docs/porting.md#stages), and rafts
 - [x] Supports where you paint them or put a shape, and none where you block them ([#28](https://github.com/crabslicer/crabslicer/issues/28))
 - [x] [Modifiers](docs/app.md#placing-the-models), parts that cut something out, and settings of single parts ([#29](https://github.com/crabslicer/crabslicer/issues/29))
-- [ ] Seams anywhere but at the back ([#8](https://github.com/crabslicer/crabslicer/issues/8))
+- [x] Seams where you paint them or put a shape, and none where you block them ([#29](https://github.com/crabslicer/crabslicer/issues/29))
+- [ ] Seams that are aligned, nearest or random ([#8](https://github.com/crabslicer/crabslicer/issues/8))
 - [x] OrcaSlicer's project files and other 3MF files, [but for what is listed here](docs/app.md#projects) ([#9](https://github.com/crabslicer/crabslicer/issues/9))
 - [ ] Profiles of your own ([#10](https://github.com/crabslicer/crabslicer/issues/10))
 - [ ] Other files: STEP ([#15](https://github.com/crabslicer/crabslicer/issues/15)), SVG ([#16](https://github.com/crabslicer/crabslicer/issues/16)), AMF and Draco ([#17](https://github.com/crabslicer/crabslicer/issues/17)), PLY, USD and Alembic ([#18](https://github.com/crabslicer/crabslicer/issues/18))

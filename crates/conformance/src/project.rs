@@ -77,7 +77,7 @@ fn listed(project: &Project) -> Result<String, Failure> {
                     PartKind::Modifier => 2,
                     PartKind::SupportBlocked => 3,
                     PartKind::SupportWanted => 4,
-                    PartKind::Seam => 5,
+                    PartKind::Seam(kind) => 5 + kind as i32,
                 };
 
                 let (vertex_count, triangle_count) = (mesh.vertices.len(), mesh.triangles.len());
@@ -94,6 +94,10 @@ fn listed(project: &Project) -> Result<String, Failure> {
 
                 for (triangle, painted) in part.supports.texts() {
                     write!(text, " {triangle}:{painted}")?;
+                }
+
+                for (triangle, painted) in part.seams.texts() {
+                    write!(text, " seam {triangle}:{painted}")?;
                 }
             }
 

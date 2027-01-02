@@ -315,15 +315,24 @@ fn reads_the_settings_of_a_plate() {
 
 #[test]
 fn broken_paint_is_left_out() {
-    let painted = |text: &str| {
-        let mesh = cuboid([1.0; 3], false, &format!("paint_supports=\"{text}\""));
+    let painted = |name: &str, text: &str| {
+        let mesh = cuboid([1.0; 3], false, &format!("{name}=\"{text}\""));
         let project = read(&model("", &format!("<object id=\"1\">{mesh}</object>"), "<item objectid=\"1\"/>")).unwrap();
+        let part = &project.objects[0].parts[0];
 
-        project.objects[0].parts[0].supports.clone()
+        [part.supports.clone(), part.seams.clone()]
     };
 
-    assert!(painted("4").has(Color::WANTED) && painted("8").has(Color::BLOCKED));
-    assert!(["", "0", "FFFF3", "what"].into_iter().all(|text| painted(text).is_empty()));
+    for (name, own) in [("paint_supports", 0), ("paint_seam", 1)] {
+        let is_painted = |text: &str, color: Color| {
+            let paint = painted(name, text);
+
+            paint[own].has(color) && paint[1 - own].is_empty()
+        };
+
+        assert!(is_painted("4", Color::WANTED) && is_painted("8", Color::BLOCKED));
+        assert!(["", "0", "FFFF3", "what"].into_iter().all(|text| painted(name, text)[own].is_empty()));
+    }
 }
 
 #[test]

@@ -677,6 +677,7 @@ mod tests {
             copies: &copies,
             supports: &[],
             ears,
+            seams: None,
             own: None,
         };
 

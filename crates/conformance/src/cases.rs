@@ -16,7 +16,7 @@ use crabslicer_toolpaths::{
     WallSequence,
 };
 
-use crate::asked::{Asked, Asks};
+use crate::asked::{Asked, AskedSeams, Asks};
 use crate::gcode::{printed, printed_with_supports};
 use crate::infill::Print;
 use crate::supports::{Place, Supported, asked_prints, bed_around, size_around, supported_prints};
@@ -84,6 +84,9 @@ pub struct Job {
     pub gcode: GcodeParams,
     pub supports: Option<SupportParams>,
     pub parts: Vec<Part>,
+
+    /// Of each of them.
+    pub seams: AskedSeams,
 }
 
 #[derive(Clone)]
@@ -290,7 +293,8 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
                 (format!("{name}, several objects").leak(), Part::several(heights.len())),
             ] {
                 let parts = parts.into_iter().map(|part| part.with_ears(mesh, &params)).collect();
-                let gcode = Stage::Gcode(Box::new(Job { print, gcode: gcode.clone(), supports, parts }));
+                let seams = AskedSeams::default();
+                let gcode = Stage::Gcode(Box::new(Job { print, gcode: gcode.clone(), supports, parts, seams }));
 
                 cases.push(Case {
                     name: named(name),

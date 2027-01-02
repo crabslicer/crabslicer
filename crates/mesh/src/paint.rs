@@ -365,21 +365,32 @@ impl Paint {
         has_changed
     }
 
-    /// The corners of all that is painted with `color`, to show it. Unlike in [`Paint::painted`], pieces beside each
-    /// other do not always share their corners.
+    /// The corners of all that is painted with `color`, for [`Color::NONE`] also of triangles that nobody painted. Unlike in
+    /// [`Paint::painted`], pieces beside each other do not always share their corners. Those of a mirrored part begin where
+    /// OrcaSlicer's do, as rounding depends on it.
     pub fn pieces(&self, mesh: &TriangleMesh, color: Color) -> Vec<[[f32; 3]; 3]> {
         let mut found = Vec::new();
 
-        for (&triangle, piece) in &self.triangles {
+        let add = |triangle: usize, piece: &Piece, found: &mut Vec<[[f32; 3]; 3]>| {
             let first = found.len();
 
             if let Some(corners) = self.corners_of(mesh, triangle) {
-                piece.collect(corners, color, &mut found);
+                piece.collect(corners, color, found);
             }
 
             if self.is_mirrored(triangle) {
-                found[first..].iter_mut().for_each(|corners| *corners = flipped(*corners));
+                found[first..].iter_mut().for_each(|corners| corners.swap(0, 1));
             }
+        };
+
+        if color == Color::NONE {
+            for triangle in (0..mesh.triangles.len()).filter(|triangle| !self.triangles.contains_key(triangle)) {
+                add(triangle, &Piece::Whole(color), &mut found);
+            }
+        }
+
+        for (&triangle, piece) in &self.triangles {
+            add(triangle, piece, &mut found);
         }
 
         found

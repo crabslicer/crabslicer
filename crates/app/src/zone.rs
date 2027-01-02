@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Shapes around a model: where it should have supports and where not, what is cut out of it, and where it is printed
-//! with other settings.
+//! Shapes around a model: where it should have supports or seams and where not, what is cut out of it, and where it is
+//! printed with other settings.
 
 use std::f32::consts::{PI, SQRT_2, TAU};
 use std::sync::Arc;
 
+use crabslicer_gcode::SeamKind;
 use crabslicer_mesh::TriangleMesh;
 use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Mat3, Vec2, Vec3};
@@ -46,15 +47,51 @@ pub enum Purpose {
 
     /// The model has other settings inside it.
     Modify,
+
+    /// Seams go where this says.
+    Seam(SeamKind),
+}
+
+/// What can be painted on a model, and have shapes too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Topic {
+    Supports,
+    Seams,
+}
+
+impl Topic {
+    pub const ALL: [Self; 2] = [Self::Supports, Self::Seams];
 }
 
 impl Purpose {
+    pub const ALL: [Self; 10] = [
+        Self::Wanted,
+        Self::Blocked,
+        Self::Cut,
+        Self::Modify,
+        Self::Seam(SeamKind::Center),
+        Self::Seam(SeamKind::Left),
+        Self::Seam(SeamKind::Right),
+        Self::Seam(SeamKind::Wanted),
+        Self::Seam(SeamKind::Blocked),
+        Self::Seam(SeamKind::Neutral),
+    ];
+
+    /// None if it changes the model itself.
+    pub fn topic(self) -> Option<Topic> {
+        match self {
+            Self::Wanted | Self::Blocked => Some(Topic::Supports),
+            Self::Seam(_) => Some(Topic::Seams),
+            Self::Cut | Self::Modify => None,
+        }
+    }
+
     /// What it says of supports, if that is what it is for.
     pub fn wish(self) -> Option<Wish> {
         match self {
             Self::Wanted => Some(Wish::Wanted),
             Self::Blocked => Some(Wish::Blocked),
-            Self::Cut | Self::Modify => None,
+            Self::Cut | Self::Modify | Self::Seam(_) => None,
         }
     }
 }

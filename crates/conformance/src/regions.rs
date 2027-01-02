@@ -205,6 +205,7 @@ impl MadeObject {
             copies,
             supports: &self.supports,
             ears: &[],
+            seams: None,
             own: Some(self.own(0)),
         }
     }
@@ -379,7 +380,9 @@ fn compare_print(
 
     let own: Vec<_> = objects.iter().map(|object| own_texts(&plan, &object.plan, object.own)).collect();
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
-    let stage = cases::Stage::Gcode(Box::new(cases::Job { print, gcode: plan.gcode.clone(), supports: None, parts }));
+    let seams = Default::default();
+    let stage =
+        cases::Stage::Gcode(Box::new(cases::Job { print, gcode: plan.gcode.clone(), supports: None, parts, seams }));
     let case = cases::Case { name: "parts", mesh: models[0].clone(), stage, params: plan.regions, heights };
     let mut bytes = encode(&case);
     bytes.extend(settings_and_texts(&plan.settings, &custom, layers, task.asks_for_places).into_bytes());

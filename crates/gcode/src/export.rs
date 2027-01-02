@@ -26,7 +26,7 @@ use crate::lines::{Line, Loop, Role};
 use crate::outline_tree::OutlineTree;
 use crate::overhangs::{Step, cut_at_overhangs};
 use crate::params::{Cooling, Ear, Flavor, GcodeParams, SpeedShare};
-use crate::seams::{LayerInput, Seams};
+use crate::seams::{LayerInput, SeamRequests, Seams};
 use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
 use crate::supports::{SupportFills, Thread, covered, stays_inside};
 use crate::writer::{EPSILON, Writer, additional_fan_command, exhaust_fan_command, fan_command};
@@ -97,6 +97,9 @@ pub struct Solid<'a> {
 
     /// Only with [`BrimKind::Painted`](crate::BrimKind::Painted).
     pub ears: &'a [Ear],
+
+    /// Where its seams should be, in its own coordinates.
+    pub seams: Option<&'a SeamRequests>,
 
     /// Those of its first region. Without, it is printed with the settings of the print.
     pub own: Option<OwnSettings<'a>>,
@@ -454,10 +457,15 @@ impl<'a> Ready<'a> {
                     top - bottom
                 },
                 nozzle_diameter: print.nozzle_diameter,
+                widest_nozzle: params.widest_nozzle,
             })
             .collect();
 
-        let seams = Seams::new(&input, print.scale, is_cancelled)?;
+        if solid.seams.is_some_and(|seams| seams.shapes.iter().any(|shape| shape.layers.len() != count)) {
+            return Err(GcodeError::LayersDiffer);
+        }
+
+        let seams = Seams::new(&input, solid.seams, print.scale, is_cancelled)?;
 
         let tolerance = print.scale.scaled(params.resolution);
         let supports =

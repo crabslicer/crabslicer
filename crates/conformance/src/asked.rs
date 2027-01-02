@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Places where supports are asked for and where they are not wanted: paint on a model, and shapes around it.
+//! Places where supports or seams are asked for and where they are not wanted: paint on a model, and shapes around it.
 
 use std::fmt::Write;
 
 use crabslicer_clipper::{FillRule, Operation, clip_to_regions};
+use crabslicer_gcode::{SeamKind, SeamPaint, SeamRequests, SeamShape};
 use crabslicer_geometry::{Polygon, Region};
 use crabslicer_mesh::{Color, Paint, TriangleMesh};
 use crabslicer_slicing::SliceParams;
@@ -46,39 +47,7 @@ impl Asked {
 
         let wish = |chance: &mut Chance| if asks.only_blocks || chance.below(3) == 0 { 2 } else { 1 };
         let largest = (0..3).map(|axis| high[axis] - low[axis]).fold(0.0, f32::max).max(1e-3);
-        let mut paint = Vec::new();
-
-        if asks.paints {
-            // Spots, some of whose triangles are split.
-            let spots: Vec<([f32; 3], u32)> = (0..12)
-                .map(|_| {
-                    let corner = mesh.vertices[chance.below(mesh.vertices.len() as u64) as usize];
-
-                    (corner, wish(&mut chance))
-                })
-                .collect();
-
-            for (index, triangle) in mesh.triangles.iter().enumerate() {
-                let [a, b, c] = triangle.map(|corner| mesh.vertices[corner as usize]);
-                let middle: [f32; 3] = std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3.0);
-
-                let is_near = |(place, _): &&([f32; 3], u32)| {
-                    (0..3).map(|axis| (middle[axis] - place[axis]).powi(2)).sum::<f32>() < (0.2 * largest).powi(2)
-                };
-
-                let color = match spots.iter().find(is_near) {
-                    Some(&(_, color)) => color,
-                    None if chance.below(12) == 0 => wish(&mut chance),
-                    None => continue,
-                };
-
-                let mut digits = String::new();
-                split(&mut digits, color, if chance.below(3) == 0 { 4 } else { 0 }, &mut chance);
-
-                paint.push((index, digits.chars().rev().collect()));
-            }
-        }
-
+        let paint = if asks.paints { spots(mesh, largest, &mut chance, wish) } else { Vec::new() };
         let mut shapes = Vec::new();
 
         if asks.has_shapes {
@@ -168,17 +137,202 @@ impl Asked {
 
         for (wish, shape) in &self.shapes {
             let wish = if *wish == Wish::Wanted { "wanted" } else { "blocked" };
-            let _ = write!(lines, "text\tshape\t{wish} {} {}", shape.vertices.len(), shape.triangles.len());
+            add_shape(&mut lines, &format!("text\tshape\t{wish}"), shape);
+        }
 
-            for length in shape.vertices.iter().flatten() {
-                let _ = write!(lines, " {length}");
+        lines
+    }
+}
+
+fn add_shape(lines: &mut String, start: &str, shape: &TriangleMesh) {
+    let _ = write!(lines, "{start} {} {}", shape.vertices.len(), shape.triangles.len());
+
+    for length in shape.vertices.iter().flatten() {
+        let _ = write!(lines, " {length}");
+    }
+
+    for corner in shape.triangles.iter().flatten() {
+        let _ = write!(lines, " {corner}");
+    }
+
+    lines.push('\n');
+}
+
+/// Paints spots, some of whose triangles are split, and some other triangles.
+fn spots(
+    mesh: &TriangleMesh,
+    largest: f32,
+    chance: &mut Chance,
+    wish: impl Fn(&mut Chance) -> u32,
+) -> Vec<(usize, String)> {
+    let spots: Vec<([f32; 3], u32)> = (0..12)
+        .map(|_| {
+            let corner = mesh.vertices[chance.below(mesh.vertices.len() as u64) as usize];
+
+            (corner, wish(chance))
+        })
+        .collect();
+
+    let mut paint = Vec::new();
+
+    for (index, triangle) in mesh.triangles.iter().enumerate() {
+        let [a, b, c] = triangle.map(|corner| mesh.vertices[corner as usize]);
+        let middle: [f32; 3] = std::array::from_fn(|axis| (a[axis] + b[axis] + c[axis]) / 3.0);
+
+        let is_near = |(place, _): &&([f32; 3], u32)| {
+            (0..3).map(|axis| (middle[axis] - place[axis]).powi(2)).sum::<f32>() < (0.2 * largest).powi(2)
+        };
+
+        let color = match spots.iter().find(is_near) {
+            Some(&(_, color)) => color,
+            None if chance.below(12) == 0 => wish(chance),
+            None => continue,
+        };
+
+        let mut digits = String::new();
+        split(&mut digits, color, if chance.below(3) == 0 { 4 } else { 0 }, chance);
+
+        paint.push((index, digits.chars().rev().collect()));
+    }
+
+    paint
+}
+
+/// What is asked for of the seams of a model, in its own coordinates.
+#[derive(Clone, Debug, Default)]
+pub struct AskedSeams {
+    paint: Vec<(usize, String)>,
+    shapes: Vec<(SeamKind, TriangleMesh)>,
+
+    /// Cut out of the model, and painted on all sides. It is not really cut out.
+    hole: Option<TriangleMesh>,
+
+    /// The model was painted before it was mirrored.
+    is_mirrored: bool,
+}
+
+impl AskedSeams {
+    /// How many ways there are to ask.
+    pub const WAYS: usize = 9;
+
+    pub fn new(mesh: &TriangleMesh, way: usize, seed: usize) -> Self {
+        use SeamKind::{Blocked, Center, Left, Neutral, Right, Wanted};
+
+        const STRONG: &[SeamKind] = &[Center, Left, Right, Center, Left];
+        const WEAK: &[SeamKind] = &[Wanted, Blocked, Neutral, Wanted, Blocked, Wanted, Neutral];
+        const ALL: &[SeamKind] = &[Wanted, Left, Blocked, Center, Neutral, Wanted, Right, Blocked];
+
+        let mut chance = Chance(0x9e37_79b9_7f4a_7c15 ^ (mesh.triangles.len() as u64) << 20 ^ seed as u64);
+
+        let Some([low, high]) = bounds(mesh) else {
+            return Self::default();
+        };
+
+        let largest = (0..3).map(|axis| high[axis] - low[axis]).fold(0.0, f32::max).max(1e-3);
+
+        // Most of it is wanted, blocked, or either.
+        let (paints, kinds): (Option<u64>, _) = match way {
+            0 | 1 => (Some(3), &[][..]),
+            2 => (Some(1), &[][..]),
+            3 => (Some(u64::MAX), &[][..]),
+            4 => (None, STRONG),
+            5 => (None, WEAK),
+            6 => (Some(3), WEAK),
+            _ => (Some(4), ALL),
+        };
+
+        let wish = |chance: &mut Chance, share: u64| if chance.below(share) == 0 { 2 } else { 1 };
+        let mut paint = Vec::new();
+
+        if let Some(share) = paints {
+            paint = spots(mesh, largest, &mut chance, |chance| wish(chance, share));
+
+            // Everywhere, or nearly.
+            if share == u64::MAX {
+                let leaves_some = seed.is_multiple_of(2);
+
+                paint = (0..mesh.triangles.len())
+                    .filter(|_| !leaves_some || chance.below(9) != 0)
+                    .map(|triangle| (triangle, "4".to_owned()))
+                    .collect();
             }
+        }
 
-            for corner in shape.triangles.iter().flatten() {
-                let _ = write!(lines, " {corner}");
-            }
+        let mut shape = |index: usize| {
+            let around: [f32; 3] = mesh.vertices[chance.below(mesh.vertices.len() as u64) as usize];
+            let size: [f32; 3] = std::array::from_fn(|_| largest * (0.1 + 0.05 * chance.below(8) as f32));
 
-            lines.push('\n');
+            if index.is_multiple_of(2) { block(around, size) } else { spike(around, size) }
+        };
+
+        Self {
+            paint,
+            shapes: kinds.iter().enumerate().map(|(index, &kind)| (kind, shape(index))).collect(),
+            hole: way.is_multiple_of(4).then(|| shape(0)),
+            is_mirrored: way == 1 || way == 7,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.paint.is_empty() && self.shapes.is_empty() && self.hole.is_none()
+    }
+
+    /// As the app has it, where a part is mirrored already.
+    pub fn requests(
+        &self,
+        mesh: &TriangleMesh,
+        heights: &[f32],
+        params: &SliceParams,
+    ) -> Result<SeamRequests, Failure> {
+        let mut paint = Paint::default();
+
+        for (triangle, text) in &self.paint {
+            paint.set_text(*triangle, text)?;
+        }
+
+        if self.is_mirrored {
+            paint.mirror(0..mesh.triangles.len());
+        }
+
+        let mut of_hole = Paint::default();
+
+        for triangle in 0..self.hole.as_ref().map_or(0, |hole| hole.triangles.len()) {
+            of_hole.set(triangle, if triangle % 2 == 0 { Color::WANTED } else { Color::BLOCKED });
+        }
+
+        let parts: Vec<_> = [(mesh, &paint)].into_iter().chain(self.hole.iter().map(|hole| (hole, &of_hole))).collect();
+        let shape = |(kind, mesh): &(SeamKind, TriangleMesh)| SeamShape::new(*kind, mesh, heights, params, &|| false);
+
+        Ok(SeamRequests {
+            paint: SeamPaint::new(&parts, &params.transform)?,
+            shapes: self.shapes.iter().map(shape).collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// What reference/support_areas.cpp reads.
+    pub fn lines(&self) -> String {
+        /// The numbers of the kinds of parts in OrcaSlicer.
+        const HOLE: usize = 1;
+        const FIRST_SEAM: usize = 5;
+
+        let mut lines = String::new();
+
+        if self.is_empty() {
+            return lines;
+        }
+
+        let _ = writeln!(lines, "text\tseams\t{}", u8::from(self.is_mirrored));
+
+        for (triangle, text) in &self.paint {
+            let _ = writeln!(lines, "text\tseam_paint\t{triangle} {text}");
+        }
+
+        if let Some(hole) = &self.hole {
+            add_shape(&mut lines, &format!("text\tseam_shape\t{HOLE}"), hole);
+        }
+
+        for (kind, shape) in &self.shapes {
+            add_shape(&mut lines, &format!("text\tseam_shape\t{}", FIRST_SEAM + *kind as usize), shape);
         }
 
         lines

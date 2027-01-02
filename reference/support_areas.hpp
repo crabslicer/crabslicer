@@ -6,7 +6,7 @@
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Support/SupportLayer.hpp"
 
-namespace Slic3r { class PrintObject; }
+namespace Slic3r { class ModelObject; class PrintObject; }
 
 // Runs OrcaSlicer's own PrintObjectSupportMaterial on an object as make_filled_print() makes it, once it has its fills.
 // Without a heading, it prints nothing. The index is that of the object in the job.
@@ -17,6 +17,9 @@ void make_supports(Slic3r::PrintObject &object, const char *heading, size_t inde
 // the same for each layer that is printed: printed/top/height, what it covers, and its lines.
 void print_support_areas(const std::vector<Slic3r::ExPolygons> &layers, const std::vector<double> &numbers,
                          const char *heading);
+
+// A model with nothing but what was asked for of its seams.
+Slic3r::ModelObject *asked_seams();
 
 // Its own organic supports, for make_supports().
 void make_organic_supports(Slic3r::PrintObject &object, const char *heading);

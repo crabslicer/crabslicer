@@ -88,10 +88,10 @@ pub struct Part {
     /// From its mesh to the object.
     pub transform: Transform,
     pub supports: Paint,
+    pub seams: Paint,
     pub settings: Texts,
 
     /// These are painted on it too, but not read.
-    pub has_seam: bool,
     pub has_colors: bool,
     pub has_fuzzy_skin: bool,
 }
@@ -109,7 +109,27 @@ pub enum PartKind {
     SupportBlocked,
 
     /// Says where seams should be.
-    Seam,
+    Seam(SeamKind),
+}
+
+/// What a shape says of the seams where it crosses a wall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeamKind {
+    /// In the middle of what is inside of it.
+    Center,
+
+    /// Where the wall comes in, as one goes around it counter-clockwise.
+    Left,
+
+    /// Where it goes out again.
+    Right,
+
+    /// Anywhere inside of it, if that can be.
+    Wanted,
+    Blocked,
+
+    /// As if nobody had said anything.
+    Neutral,
 }
 
 pub struct Copy {
@@ -287,26 +307,34 @@ fn make_object(package: &Package, id: &Id, settings: &ModelSettings, meshes: &mu
             mesh,
             transform: combined(&within, &shift),
             supports: Paint::default(),
+            seams: Paint::default(),
             settings: Vec::new(),
-            has_seam: shape.has_seam,
             has_colors: shape.has_colors,
             has_fuzzy_skin: shape.has_fuzzy_skin,
         };
 
-        for (triangle, text) in &shape.supports {
-            // One that makes no sense is left as it was.
-            let _ = part.supports.set_text(*triangle, text);
+        for (paint, texts) in [(&mut part.supports, &shape.supports), (&mut part.seams, &shape.seams)] {
+            for (triangle, text) in texts {
+                // One that makes no sense is left as it was.
+                let _ = paint.set_text(*triangle, text);
+            }
         }
+
+        let mut seam = None;
 
         for (key, value) in settings.into_iter().flat_map(|settings| &settings.texts) {
             match key.as_str() {
                 "name" => part.name = value.clone(),
                 "volume_type" | "part_type" => part.kind = PartKind::read(value),
-                "precise_seam_type" if part.kind == PartKind::Modifier => part.kind = PartKind::Seam,
-                "matrix" | "mesh_shared" | "precise_seam_type" => (),
+                "precise_seam_type" => seam = SeamKind::read(value),
+                "matrix" | "mesh_shared" => (),
                 _ if key.starts_with("source_") || key.starts_with("precise_seam_config:") => (),
                 _ => part.settings.push((key.clone(), value.clone())),
             }
+        }
+
+        if let Some(kind) = seam.filter(|_| part.kind == PartKind::Modifier) {
+            part.kind = PartKind::Seam(kind);
         }
 
         parts.push(part);

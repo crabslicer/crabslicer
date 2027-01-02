@@ -1062,6 +1062,7 @@ impl Settings {
                 },
             },
             seam_gap: self.amount_of("seam_gap", number("nozzle_diameter")),
+            widest_nozzle: self.numbers("nozzle_diameter").into_iter().fold(0.0, f64::max),
             height_offset: number("z_offset"),
             position: Point::new(middle(0), middle(1)),
             resolution: number("resolution"),

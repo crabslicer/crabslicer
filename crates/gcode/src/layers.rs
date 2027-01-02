@@ -252,6 +252,7 @@ mod tests {
             copies: &[],
             supports,
             ears: &[],
+            seams: None,
             own: None,
         }
     }
