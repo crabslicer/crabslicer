@@ -13,6 +13,7 @@ use crate::ear::{self, Ear};
 use crate::job::{Model, Object};
 use crate::place::{self, Placement};
 use crate::project::Found;
+use crate::settings::Changes;
 use crate::zone::{Form, Frame, Kept, Zone};
 
 /// Between models, and around them on the bed, in millimetres.
@@ -70,6 +71,9 @@ pub struct Item {
     /// Discs of brim that were put at it.
     ears: Arc<Vec<Ear>>,
 
+    /// What it is printed with that is not as in the settings of the print.
+    settings: Arc<Changes>,
+
     /// The number of each of `ears` that is on the bed, where that is, and what it is drawn from.
     discs: Vec<(u64, Vec2, Solid)>,
 }
@@ -85,7 +89,7 @@ impl PartialEq for Item {
     /// The rest follows from these.
     fn eq(&self, other: &Self) -> bool {
         (self.id, self.placement, self.strokes) == (other.id, other.placement, other.strokes)
-            && (&self.zones, &self.ears) == (&other.zones, &other.ears)
+            && (&self.zones, &self.ears, &self.settings) == (&other.zones, &other.ears, &other.settings)
     }
 }
 
@@ -102,6 +106,11 @@ impl Item {
     /// The shapes around it: the number of each, what it says, and what it is drawn from.
     pub fn zones(&self) -> impl Iterator<Item = (u64, Wish, &Solid)> {
         self.zones.iter().zip(&self.solids).map(|(zone, solid)| (zone.id, zone.wish(), solid))
+    }
+
+    /// Its own, which go over those of the print.
+    pub fn settings(&self) -> &Changes {
+        &self.settings
     }
 
     pub fn has_ears(&self) -> bool {
@@ -220,8 +229,8 @@ pub struct Hit {
     pub place: Vec3,
 }
 
-/// The file of a model, what is painted on it, where it stands, and the shapes and the ears around it.
-pub type Placed = (u64, u64, Placement, Arc<Vec<Kept>>, Arc<Vec<Ear>>);
+/// The file of a model, what is painted on it, where it stands, the shapes and the ears around it, and its settings.
+pub type Placed = (u64, u64, Placement, Arc<Vec<Kept>>, Arc<Vec<Ear>>, Arc<Changes>);
 
 #[derive(Default)]
 pub struct Plate {
@@ -314,10 +323,11 @@ impl Plate {
     pub fn add_found(&mut self, found: Vec<Found>, middle: Option<[f32; 2]>, bed: [f32; 2]) -> bool {
         let mut new = Vec::new();
 
-        for Found { model, paint, zones, ears, placements } in found {
+        for Found { model, paint, zones, ears, settings, placements } in found {
             let mut first = self.item(model);
             first.strokes = if paint.is_empty() { 0 } else { self.next_number() };
             first.paint = paint.into();
+            first.settings = settings.into();
             first.zones =
                 zones.iter().map(|(wish, mesh)| Kept::free(self.next_number(), *wish, mesh)).collect::<Vec<_>>().into();
 
@@ -382,6 +392,7 @@ impl Plate {
             zones: Arc::default(),
             solids: Vec::new(),
             ears: Arc::default(),
+            settings: Arc::default(),
             discs: Vec::new(),
         }
     }
@@ -654,6 +665,15 @@ impl Plate {
         }
     }
 
+    /// Changes settings of their own for all models that are selected.
+    pub fn change_settings(&mut self, change: impl Fn(&mut Changes)) {
+        let selected = &self.selected;
+
+        for item in self.items.iter_mut().filter(|item| selected.contains(&item.id)) {
+            change(Arc::make_mut(&mut item.settings));
+        }
+    }
+
     /// Takes all ears away from the models that are selected.
     pub fn clear_ears(&mut self) {
         let selected = &self.selected;
@@ -811,12 +831,17 @@ impl Plate {
 
     /// The same for the same models in the same places.
     pub fn contents(&self) -> Vec<Placed> {
-        let placed = |item: &Item| (item.file, item.strokes, item.placement, item.zones.clone(), item.ears.clone());
+        let placed = |item: &Item| {
+            let (zones, ears, settings) = (item.zones.clone(), item.ears.clone(), item.settings.clone());
+
+            (item.file, item.strokes, item.placement, zones, ears, settings)
+        };
 
         self.items.iter().map(placed).collect()
     }
 
-    /// What is to be printed. Copies with the same size, rotation, paint, shapes and ears are one object.
+    /// What is to be printed. Copies with the same size, rotation, paint, shapes, ears and settings are one
+    /// object.
     pub fn objects(&self) -> Vec<Object> {
         let mut objects: Vec<(&Item, Object)> = Vec::new();
 
@@ -824,8 +849,8 @@ impl Plate {
             let at = item.placement.at;
 
             let is_same = |other: &Item| {
-                (other.file, other.strokes, &other.zones, &other.ears)
-                    == (item.file, item.strokes, &item.zones, &item.ears)
+                (other.file, other.strokes, &other.zones, &other.ears, &other.settings)
+                    == (item.file, item.strokes, &item.zones, &item.ears, &item.settings)
                     && Placement { at, ..other.placement } == item.placement
             };
 
@@ -841,9 +866,9 @@ impl Plate {
                         Some(crabslicer_gcode::Ear { at: at.to_array(), radius: ear.radius })
                     });
 
-                    let ears = on_bed.collect();
+                    let (ears, settings) = (on_bed.collect(), item.settings.clone());
 
-                    objects.push((item, Object { model, paint, zones, ears, places: vec![at] }));
+                    objects.push((item, Object { model, paint, zones, ears, settings, places: vec![at] }));
                 }
             }
         }
@@ -1088,6 +1113,36 @@ mod tests {
         move_to(&mut plate, 1, [100.0, 0.0]);
 
         assert_eq!((plate.overlapping(), plate.outside(BED)), (vec![false; 2], vec![false, true]));
+    }
+
+    #[test]
+    fn settings_go_with_a_model_and_can_be_undone() {
+        let mut plate = Plate::default();
+        let id = plate.add(cube(), BED);
+        plate.change_settings(|own| _ = own.insert("wall_loops", "5".into()));
+        plate.settle();
+        plate.copy_selected(1, BED);
+        plate.settle();
+
+        let objects = |plate: &Plate| {
+            let objects = plate.objects().into_iter();
+
+            objects.map(|object| (object.places.len(), object.settings.get("wall_loops").cloned())).collect::<Vec<_>>()
+        };
+
+        assert_eq!(objects(&plate), [(2, Some("5".into()))]);
+
+        let before = plate.contents();
+        plate.select(Some(id), false);
+        plate.change_settings(Changes::clear);
+        plate.settle();
+
+        assert_eq!(objects(&plate), [(1, None), (1, Some("5".into()))]);
+        assert!(plate.contents() != before);
+
+        plate.undo();
+
+        assert!(plate.contents() == before);
     }
 
     #[test]

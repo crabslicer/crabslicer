@@ -6,9 +6,11 @@ use std::collections::BTreeMap;
 
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, Gcode, GcodeParams,
-    LiftKind, Object, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures, starts_with_lines,
+    LiftKind, Object, OtherFlowRatios, OwnSettings, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures,
+    starts_with_lines,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
+use crabslicer_profiles::Plan;
 use crabslicer_slicing::{LayerHeights, find_surfaces};
 use crabslicer_supports::{
     BrimRoom, InterfacePattern, Model, PrintedSupport, RaftParams, Requests, ShapeStyle, SupportParams, Threshold,
@@ -34,6 +36,9 @@ pub struct MadePart<'a> {
     infill: Vec<Vec<Infill>>,
     supports: Vec<PrintedSupport>,
     ears: &'a [Ear],
+
+    /// If it has settings of its own.
+    pub own: Option<&'a Plan>,
 }
 
 impl<'a> MadePart<'a> {
@@ -77,7 +82,17 @@ impl<'a> MadePart<'a> {
         let last = heights.tops().last().map_or(0.0, |&top| f64::from(top as f32));
         let model_height = model_height.unwrap_or(last);
 
-        Ok(Self { layers, heights, model_height, copies: &part.copies, walls, infill, supports, ears: &part.ears })
+        Ok(Self {
+            layers,
+            heights,
+            model_height,
+            copies: &part.copies,
+            walls,
+            infill,
+            supports,
+            ears: &part.ears,
+            own: None,
+        })
     }
 
     pub fn object(&self) -> Object<'_> {
@@ -89,6 +104,7 @@ impl<'a> MadePart<'a> {
             copies: self.copies,
             supports: &self.supports,
             ears: self.ears,
+            own: self.own.map(|plan| OwnSettings { print: &plan.infill, gcode: &plan.gcode }),
         };
 
         Object { solid, walls: &self.walls, infill: &self.infill }
@@ -131,7 +147,8 @@ pub fn lines_with_supports(params: &GcodeParams, supports: &SupportParams) -> St
         ("support_material_interface_fan_speed", cooling.support_interface_fan.map_or(-1, i64::from).to_string()),
     ];
 
-    if let Some(others) = flow.others {
+    if flow.uses_others {
+        let others = flow.others;
         settings.push(("set_other_flow_ratios", "1".to_owned()));
 
         settings.extend(
@@ -697,7 +714,8 @@ pub fn printed_with_supports(
     let (print, mut params, supports) = based_on("gcode, on the bed");
     params.flow = FlowRatios {
         all: 1.02,
-        others: Some(OtherFlowRatios {
+        uses_others: true,
+        others: OtherFlowRatios {
             outer_wall: 0.97,
             inner_wall: 1.01,
             overhang: 0.9,
@@ -706,7 +724,7 @@ pub fn printed_with_supports(
             support: 0.8,
             support_interface: 1.2,
             first_layer: 1.05,
-        }),
+        },
         ..params.flow
     };
 

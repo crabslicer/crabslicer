@@ -7,7 +7,7 @@ use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
 use crabslicer_slicing::ExpansionDirection;
 use crabslicer_slicing::LayerHeights;
-use crabslicer_supports::{PrintedSupport, SupportLine, SupportPart, SupportPiece, TreeKind};
+use crabslicer_supports::{PrintedSupport, ShapeStyle, SupportLine, SupportPart, SupportPiece, TreeKind};
 use crabslicer_toolpaths::Flow;
 
 fn example() -> Brand {
@@ -49,6 +49,7 @@ fn alone<'a>(layers: &'a [Vec<Region>], heights: &'a LayerHeights) -> Solid<'a> 
         copies: &[Point { x: 0, y: 0 }],
         supports: &[],
         ears: &[],
+        own: None,
     }
 }
 
@@ -115,7 +116,7 @@ fn a_raft_lifts_the_model_with_and_without_supports() {
 
         // What is not on the bed needs no other first layer, and no brim.
         assert!((heights.height(0) - 0.2).abs() < 1e-9);
-        assert_eq!(plan.gcode.brim.kind, BrimKind::None);
+        assert!(!plan.gcode.brim.is_wanted(&[]));
         assert!(!plan.changes.iter().any(|change| change.contains("raft")));
     }
 
@@ -133,6 +134,19 @@ fn trees_are_made_where_the_profile_asks_for_them() {
     assert!(tree(&hollow).is_some_and(|tree| !tree.is_filled) && hollow.gcode.has_tree_supports);
     assert!(tree(&filled).is_some_and(|tree| tree.is_filled));
     assert!(tree(&straight).is_none() && !straight.gcode.has_tree_supports);
+}
+
+/// Otherwise, the lines of their interfaces would be turned as those of snug supports are.
+#[test]
+fn trees_are_never_snug() {
+    let style = |kind| {
+        let changes = [("enable_support", "1"), ("support_type", kind), ("support_style", "snug")];
+
+        with_settings(&changes).supports.unwrap().style
+    };
+
+    assert_eq!(style("normal(auto)"), ShapeStyle::Snug);
+    assert_eq!(style("tree(auto)"), ShapeStyle::Grid);
 }
 
 #[test]
@@ -314,10 +328,14 @@ fn with_settings(changes: &[(&str, &str)]) -> Plan {
 
 #[test]
 fn a_brim_is_what_the_profile_asks_for() {
-    let kind = |kind, width| with_settings(&[("brim_type", kind), ("brim_width", width)]).gcode.brim.kind;
+    let brim = |kind, width| with_settings(&[("brim_type", kind), ("brim_width", width)]).gcode.brim;
+    let kind = |kind, width| brim(kind, width).kind;
+
+    assert!(brim("outer_only", "5").is_wanted(&[]));
+    assert!(!brim("outer_only", "0").is_wanted(&[]));
+    assert!(!brim("no_brim", "5").is_wanted(&[]));
 
     assert_eq!(kind("no_brim", "5"), BrimKind::None);
-    assert_eq!(kind("outer_only", "0"), BrimKind::None);
     assert_eq!(kind("outer_only", "5"), BrimKind::Outside);
     assert_eq!(kind("leading_edge_only", "5"), BrimKind::Outside);
     assert_eq!(kind("inner_only", "5"), BrimKind::Inside);
@@ -351,6 +369,60 @@ fn an_automatic_brim_knows_the_filament_and_the_speed() {
     assert_eq!(auto("PETG"), (2.0, 100.0, 432.0));
     assert_eq!(auto("TPU"), (0.5, 1000.0, 432.0));
     assert_eq!(auto("something new"), (1.0, 200.0, 432.0));
+}
+
+#[test]
+fn an_object_has_settings_of_its_own() {
+    let plan = with_settings(&[("brim_type", "auto_brim"), ("wall_loops", "2"), ("travel_speed", "300")]);
+
+    // A print has only one speed of travel, and one first layer.
+    let own = [
+        ("wall_loops", "5"),
+        ("layer_height", "0.1"),
+        ("raft_layers", "2"),
+        ("travel_speed", "50"),
+        ("initial_layer_print_height", "0.33"),
+    ];
+
+    let of_object = plan.for_object(own).unwrap();
+
+    assert_eq!((of_object.walls.walls, of_object.infill.raft_layers), (5, 2));
+    assert_eq!(of_object.infill.layer_height, 0.1);
+    assert_eq!(of_object.infill.first_layer_height, plan.infill.first_layer_height);
+    assert_eq!(of_object.gcode.speeds.travel, 300.0);
+    assert!(plan.gcode.brim.is_wanted(&[]) && !of_object.gcode.brim.is_wanted(&[]));
+    assert_eq!(plan.for_object([]).unwrap().walls.walls, 2);
+    assert_eq!(plan.for_object([("wall_loops", "many")]).unwrap_err().place, "wall_loops");
+}
+
+/// As OrcaSlicer's findMaxSpeed() has it.
+#[test]
+fn an_automatic_brim_knows_the_speed_of_its_object() {
+    let usual = [
+        ("brim_type", "auto_brim"),
+        ("inner_wall_speed", "100"),
+        ("outer_wall_speed", "50"),
+        ("sparse_infill_speed", "90"),
+        ("internal_solid_infill_speed", "90"),
+        ("top_surface_speed", "90"),
+        ("support_speed", "90"),
+        ("small_perimeter_speed", "500"),
+    ];
+
+    let plan = with_settings(&usual);
+
+    let speed =
+        |own: &[(&'static str, &'static str)]| match plan.for_object(own.iter().copied()).unwrap().gcode.brim.kind {
+            BrimKind::Auto(auto) => auto.speed,
+            other => panic!("{other:?}"),
+        };
+
+    assert_eq!(speed(&[]), 100.0);
+    assert_eq!(speed(&[("support_speed", "120")]), 120.0);
+    assert_eq!(speed(&[("inner_wall_speed", "10")]), 90.0);
+
+    // Outer walls become as much faster, and a share for small ones is of that.
+    assert_eq!(speed(&[("inner_wall_speed", "200"), ("small_perimeter_speed", "300%")]), 300.0);
 }
 
 /// From test_perimeters.cpp. What it does to the walls is in the tests of those.
@@ -433,6 +505,7 @@ fn knows_all_models_of_a_print() {
             copies: &two,
             supports: &[],
             ears: &[],
+            own: None,
         },
         Solid {
             layers: &low,
@@ -442,6 +515,7 @@ fn knows_all_models_of_a_print() {
             copies: &one,
             supports: &[],
             ears: &[],
+            own: None,
         },
     ];
 
@@ -462,6 +536,7 @@ fn knows_all_models_of_a_print() {
         copies: &[at(0), at(105)],
         supports: &[],
         ears: &[],
+        own: None,
     }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();
 

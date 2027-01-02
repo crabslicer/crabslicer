@@ -277,7 +277,12 @@ static ModelObject *model_of(PrintObject &object, double height, const BrimPoint
 {
     ModelObject &model  = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
     ModelVolume &volume = *static_cast<ModelVolume*>(calloc(1, sizeof(ModelVolume)));
+    ConfigSubstitutionContext own_settings(ForwardCompatibilitySubstitutionRule::Disable);
     new (&model.config) ModelConfigObject();
+
+    for (const auto &[name, text] : job_text.own[job_text.object])
+        model.config.set_deserialize(name, text, own_settings);
+
     new (&volume.m_transformation) Geometry::Transformation();
     volume.object = &model;
     volume.m_type = ModelVolumeType::MODEL_PART;
@@ -301,8 +306,8 @@ static void make_brims(Print &print)
 {
     DynamicPrintConfig config;
     config.apply(print.m_config, true);
-    config.apply(print.m_objects.front()->m_config, true);
-    config.apply(print.m_print_regions.front()->config(), true);
+    config.apply(print.m_default_object_config, true);
+    config.apply(print.m_default_region_config, true);
     Model::setPrintSpeedTable(config, print.m_config);
     Model::setExtruderParams(config, 1);
 
@@ -324,6 +329,7 @@ static void make_brims(Print &print)
 // Some of the layers as an object of its own, and where its copies are.
 struct Part
 {
+    size_t                  first;
     std::vector<ExPolygons> layers;
     std::vector<Point>      copies;
     BrimPoints              ears;
@@ -337,7 +343,7 @@ static std::vector<Part> read_parts(const std::vector<ExPolygons> &layers)
         std::istringstream words(job_text.text("object", i));
         size_t             from, to;
         words >> from >> to;
-        parts.push_back({ { layers.begin() + from, layers.begin() + to }, {}, {} });
+        parts.push_back({ from, { layers.begin() + from, layers.begin() + to }, {}, {} });
 
         for (long long x, y; words >> x >> y; )
             parts.back().copies.emplace_back(coord_t(x), coord_t(y));
@@ -426,36 +432,34 @@ static void fail(const char *what, size_t layer, double actual, double expected)
     exit(3);
 }
 
-std::vector<double> layers_of_model(const std::vector<float> &middles, double model_height)
+// A whole print has its heights from a profile. This checks them, with those of the model that an object is made of.
+static void check_heights(const std::vector<double> &layers, const float *middles)
 {
-    // Only a whole print has its heights from a profile.
-    if (job_text.texts.count("start") == 0)
-        return {};
-
-    std::vector<coordf_t> layers = layers_of(model_height);
-
-    if (layers.size() != 2 * middles.size())
-        fail("the number of layers of model", 0, double(middles.size()), double(layers.size() / 2));
-
-    for (size_t i = 0; i < middles.size(); ++ i)
+    for (size_t i = 0; 2 * i < layers.size(); ++ i)
         if (float middle = float(0.5 * (layers[2 * i] + layers[2 * i + 1])); middles[i] != middle)
             fail("the middle of layer", i, middles[i], middle);
-
-    return layers;
 }
 
-void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double> &heights,
+void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float> &middles,
                  const std::vector<double> &numbers, double model_height, const char *heading)
 {
     Print *all = nullptr;
 
     for (const Part &part : read_parts(layers)) {
-        // Those that are not as high are as if the model ended on top of their last layer.
-        std::vector<double> own = heights;
-        bool is_whole = !heights.empty() && 2 * part.layers.size() == heights.size();
+        job_text.object = all ? all->m_objects.size() : 0;
+        std::vector<double> own;
+        bool                is_whole = false;
 
-        if (size_t count = part.layers.size(); 2 * count < heights.size())
-            own = layers_of(heights[2 * count - 1]);
+        if (size_t count = part.layers.size(); job_text.texts.count("start") != 0) {
+            own      = layers_of(model_height);
+            is_whole = own.size() == 2 * count;
+
+            if (is_whole)
+                check_heights(own, middles.data() + part.first);
+            else if (2 * count < own.size())
+                // It is as if the model ended on top of its last layer.
+                own = layers_of(own[2 * count - 1]);
+        }
 
         if (!own.empty() && own.size() != 2 * part.layers.size())
             fail("the number of layers of object", all ? all->m_objects.size() : 0, double(part.layers.size()), double(own.size() / 2));
@@ -469,7 +473,15 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
 
         Point shift = read_settings(all->m_config, object.m_config, region.m_config, numbers);
         all->m_objects.push_back(&object);
-        region.m_print_region_id = 0;
+
+        // Objects with the same settings share them.
+        auto same = std::find_if(all->m_print_regions.begin(), all->m_print_regions.end(),
+                                 [&region](const PrintRegion *other) { return other->config() == region.config(); });
+        region.m_print_region_id = int(same - all->m_print_regions.begin());
+
+        if (same == all->m_print_regions.end())
+            all->m_print_regions.push_back(&region);
+
         object.m_print = all;
         static_cast<ObjectBase&>(object).m_id = ObjectID(all->m_objects.size());
         object.m_model_object = model_of(object, is_whole ? model_height : object.m_layers.back()->print_z, part.ears);
@@ -487,15 +499,16 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
         }
     }
 
-    Print       &print  = *all;
-    PrintRegion &region = *print.m_objects.front()->m_shared_regions->all_regions.front();
-    new (&print.m_default_object_config) PrintObjectConfig(print.m_objects.front()->m_config);
-    new (&print.m_default_region_config) PrintRegionConfig(region.m_config);
+    job_text.object = size_t(-1);
+    Print       &print = *all;
+    WallSettings usual = read_infill_settings(numbers);
+    read_settings(print.m_config, usual.object, usual.region, numbers);
+    new (&print.m_default_object_config) PrintObjectConfig(usual.object);
+    new (&print.m_default_region_config) PrintRegionConfig(usual.region);
     new (&print.m_brimMap) decltype(print.m_brimMap)();
     new (&print.m_brimFilamentMap) decltype(print.m_brimFilamentMap)();
     new (&print.m_brimMapByInstance) decltype(print.m_brimMapByInstance)();
     new (&print.m_objectBrimAreasByInstance) decltype(print.m_objectBrimAreasByInstance)();
-    print.m_print_regions.push_back(&region);
     // With no filament, the bed would be turned off.
     new (&print.m_slice_used_filaments) std::vector<unsigned int>{ 0 };
     new (&print.m_slice_used_filaments_first_layer) std::vector<unsigned int>{ 0 };

@@ -38,10 +38,50 @@ pub struct Task {
     pub settings: Settings,
     asks_for_places: bool,
     has_several: bool,
+
+    /// Of each of several objects.
+    own: Vec<Own>,
 }
 
+type Own = &'static [(&'static str, &'static str)];
+
+/// What one object may have otherwise. Between them, they reach all that is not as the rest of the print then.
+const OWN: [Own; 20] = [
+    &[("sparse_infill_density", "35%"), ("sparse_infill_pattern", "grid"), ("wall_loops", "4")],
+    &[("layer_height", "0.16"), ("outer_wall_speed", "33"), ("seam_gap", "0.3")],
+    &[("brim_type", "outer_only"), ("brim_width", "6"), ("brim_object_gap", "0.15"), ("brim_flow_ratio", "1.1")],
+    &[("raft_layers", "2"), ("brim_type", "outer_only"), ("brim_width", "4")],
+    &[("enable_support", "1"), ("support_speed", "44"), ("small_support_perimeter_speed", "60%")],
+    &[("brim_type", "auto_brim"), ("inner_wall_speed", "321")],
+    &[("inner_wall_speed", "71"), ("sparse_infill_speed", "62"), ("top_surface_speed", "53"), ("bridge_speed", "17")],
+    &[("print_flow_ratio", "0.93"), ("bottom_solid_infill_flow_ratio", "1.05"), ("brim_type", "outer_and_inner")],
+    &[("default_acceleration", "1234"), ("travel_acceleration", "2345"), ("default_jerk", "7"), ("travel_jerk", "9")],
+    &[("line_width", "0.5"), ("inner_wall_line_width", "0.55"), ("skirt_start_angle", "40")],
+    &[
+        ("set_other_flow_ratios", "1"),
+        ("first_layer_flow_ratio", "1.04"),
+        ("inner_wall_flow_ratio", "0.97"),
+        ("support_flow_ratio", "0.9"),
+        ("enable_support", "1"),
+    ],
+    &[("wipe_speed", "55"), ("role_based_wipe_speed", "0"), ("small_perimeter_speed", "70%"), ("layer_height", "0.24")],
+    &[("enable_support", "1"), ("support_type", "tree(auto)"), ("support_style", "organic"), ("brim_type", "no_brim")],
+    &[("top_shell_layers", "1"), ("bottom_shell_layers", "1"), ("sparse_infill_density", "8%")],
+    &[("initial_layer_acceleration", "345"), ("initial_layer_jerk", "6"), ("outer_wall_acceleration", "456")],
+    &[("brim_type", "brim_ears"), ("brim_width", "8"), ("brim_ears_max_angle", "150"), ("outer_wall_speed", "250")],
+    &[("raft_layers", "4"), ("enable_support", "1"), ("layer_height", "0.12"), ("default_acceleration", "2222")],
+    &[("enable_overhang_speed", "1"), ("overhang_2_4_speed", "21"), ("overhang_3_4_speed", "12"), ("wall_loops", "1")],
+    &[("brim_type", "auto_brim"), ("outer_wall_speed", "400"), ("small_perimeter_speed", "150%")],
+    &[
+        ("brim_type", "inner_only"),
+        ("brim_width", "3"),
+        ("small_perimeter_threshold", "9"),
+        ("print_flow_ratio", "1.2"),
+    ],
+];
+
 /// Prints on every printer, each with another process and filament that go with it. Every third one has several objects, every third
-/// one supports, and every fifth one a raft.
+/// one supports, and every fifth one a raft. Every fourth one has objects with settings of their own.
 pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
     let brands = read_brands(folder)?;
     let mut tasks = Vec::new();
@@ -94,15 +134,32 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
             }
 
             tasks.push(Task {
-                name: format!("{} with {} and {}", printer.name, process.name, filament.name),
+                name: format!(
+                    "{} with {} and {}{}",
+                    printer.name,
+                    process.name,
+                    filament.name,
+                    if number % 4 == 2 { ", objects with their own settings" } else { "" }
+                ),
                 settings,
                 asks_for_places: number % 2 == 0,
-                has_several: number % 2 == 1 && number % 3 != 0,
+                has_several: number % 2 == 1 && number % 3 != 0 || number % 4 == 2,
+                own: if number % 4 == 2 { own_settings(number / 4) } else { Vec::new() },
             });
         }
     }
 
     Ok(tasks)
+}
+
+/// For as many as [`Part::several`] gives. Each in turn goes without.
+fn own_settings(number: usize) -> Vec<Own> {
+    let count = OWN.len();
+    let without = number % 5;
+
+    (0..3)
+        .map(|part| if part == without { &[][..] } else { OWN[(number + part * (1 + number / count)) % count] })
+        .collect()
 }
 
 /// Settings that are a list are read as texts in quotation marks.
@@ -124,6 +181,7 @@ pub struct Made {
     mesh: TriangleMesh,
     heights: Vec<f32>,
     parts: Vec<Part>,
+    own: Vec<BTreeMap<String, String>>,
     custom: CustomGcode,
     gcode: Gcode,
 }
@@ -145,29 +203,73 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let mut mesh = mesh.clone();
     mesh.vertices.iter_mut().for_each(|vertex| vertex[2] -= low);
 
-    let heights = plan.layer_heights((high - low).into());
+    let model = f64::from(high - low);
     let never = || false;
-    let layers = slice_regions(&mesh, &heights.middles(), &plan.regions, &never)?;
-    let parts = if task.has_several { Part::several(layers.len()) } else { Part::whole(layers.len()) };
-    let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
+    let mut plans = Vec::new();
 
-    // Those that are not as high are as if the model ended on top of their last layer.
-    let heights_of = |part: &Part| match part.layers.len() {
-        count if count == layers.len() => heights.clone(),
-        count => plan.layer_heights(heights.top_in_model(count - 1)),
-    };
+    for own in &task.own {
+        match plan.for_object(own.iter().copied()) {
+            Ok(plan) => plans.push(plan),
+            Err(error) => return Ok(Err(format!("of an object: {error}"))),
+        }
+    }
 
-    let model_height = |part: &Part| (part.layers.len() == layers.len()).then(|| (high - low).into());
+    // Of each object that has layers of its own, one after the other, or of all.
+    let mut cuts = Vec::new();
+    let mut layers = Vec::new();
+    let mut parts = Vec::new();
+
+    for index in 0..plans.len().max(1) {
+        let plan = plans.get(index).unwrap_or(&plan);
+        let middles = plan.layer_heights(model).middles();
+        let first = layers.len();
+        layers.extend(slice_regions(&mesh, &middles, &plan.regions, &never)?);
+
+        let all = if task.has_several { Part::several(middles.len()) } else { Part::whole(middles.len()) };
+
+        let moved = |part: Part| Part { layers: part.layers.start + first..part.layers.end + first, ..part };
+        let is_own = |part: &usize| plans.is_empty() || *part == index;
+        parts.extend(all.into_iter().enumerate().filter(|(part, _)| is_own(part)).map(|(_, part)| moved(part)));
+        cuts.extend(middles);
+    }
 
     let made: Vec<MadePart> = parts
         .iter()
-        .map(|part| {
-            let place = Place { bed: plan.bed_around(&part.copies), size: size_around(&mesh, &plan.regions) };
-            let supports = plan.supports.as_ref();
+        .enumerate()
+        .map(|(index, part)| {
+            let own = plans.get(index);
+            let plan = own.unwrap_or(&plan);
+            let heights = plan.layer_heights(model);
 
-            MadePart::new(&layers, heights_of(part), model_height(part), part, &print, supports, &place)
+            // Those that are not as high are as if the model ended on top of their last layer.
+            let (heights, height) = match part.layers.len() {
+                count if count == heights.count() => (heights, Some(model)),
+                count => (plan.layer_heights(heights.top_in_model(count - 1)), None),
+            };
+
+            let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
+            let place = Place { bed: plan.bed_around(&part.copies), size: size_around(&mesh, &plan.regions) };
+            let mut made = MadePart::new(&layers, heights, height, part, &print, plan.supports.as_ref(), &place)?;
+
+            made.own = own;
+
+            Ok(made)
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, Failure>>()?;
+
+    // As the plan has them, which leaves out what the port cannot do.
+    let own = task.own.iter().zip(&plans).map(|(own, of_object)| {
+        let usual: BTreeMap<&str, String> = texts_of(&plan.settings).collect();
+        let is_own = |key: &str, text: &str| {
+            own.iter().any(|(own, _)| *own == key) || usual.get(key).is_none_or(|usual| usual != text)
+        };
+
+        let texts = texts_of(&of_object.settings).filter(|(key, text)| is_own(key, text));
+
+        texts.map(|(key, text)| (key.to_owned(), text)).collect()
+    });
+
+    let own = own.collect();
 
     let objects: Vec<Object> = made.iter().map(MadePart::object).collect();
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
@@ -183,7 +285,7 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
     let custom = if task.asks_for_places { with_places(&plan)?.custom_gcode(&facts)? } else { custom };
     let gcode = make_gcode(&objects, &plan.infill, &plan.gcode, &custom, &never)?;
 
-    Ok(Ok(Made { plan, mesh, heights: heights.middles(), parts, custom, gcode }))
+    Ok(Ok(Made { plan, mesh, heights: cuts, parts, own, custom, gcode }))
 }
 
 fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) -> Result<Outcome, Failure> {
@@ -196,7 +298,7 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
         std::fs::write(job.with_extension("gcode"), made.text())?;
     }
 
-    let Made { plan, mesh, heights, parts, custom, gcode: actual } = made;
+    let Made { plan, mesh, heights, parts, own, custom, gcode: actual } = made;
 
     let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
     let layers = custom.before_layer.len().max(custom.timelapse.len()).max(custom.after_layer.len());
@@ -205,6 +307,12 @@ fn compare_task(reference: &Path, job: &Path, mesh: &TriangleMesh, task: &Task) 
     let case = Case { name: "whole", mesh, stage, params: plan.regions, heights };
     let mut bytes = encode(&case);
     bytes.extend(settings_and_texts(&plan.settings, &custom, layers, task.asks_for_places).into_bytes());
+
+    for (index, own) in own.iter().enumerate() {
+        let lines = own.iter().map(|(key, text)| format!("own\t{index} {key}\t{text}\n"));
+        bytes.extend(lines.collect::<String>().into_bytes());
+    }
+
     std::fs::write(job, bytes)?;
 
     let output = Command::new(reference).arg(job).output()?;

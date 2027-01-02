@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use crabslicer_profiles::{Item, Plan, Settings};
+use crabslicer_profiles::{Definition, Item, Plan, Settings, definition};
 
 /// What is changed from the profiles: values, as profiles write them, by their keys.
 pub type Changes = BTreeMap<&'static str, String>;
@@ -123,6 +123,27 @@ pub fn switch(key: &'static str, is_on: bool, profile: &Settings, changes: &mut 
     } else {
         changes.insert(key, if is_on { "1" } else { "0" }.to_owned());
     }
+}
+
+/// Whether one object can have another value than the others.
+pub fn may_differ(key: &str) -> bool {
+    definition(key).is_some_and(Definition::may_differ_per_object)
+}
+
+/// The settings with the changes, which is what those of one object go over. What cannot be set is left out.
+pub fn changed(plan: &Plan, changes: &Changes) -> Settings {
+    let mut settings = plan.settings.clone();
+
+    for (key, text) in changes {
+        let _ = settings.set(key, text);
+    }
+
+    settings
+}
+
+/// How to print an object that has other settings than the rest.
+pub fn own_plan(plan: &Plan, own: &Changes) -> Result<Plan, String> {
+    plan.for_object(own.iter().map(|(key, text)| (*key, &text[..]))).map_err(crate::choice::in_words)
 }
 
 /// How to print with the changes.

@@ -45,6 +45,9 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [34](#34-parts-in-inches-are-put-together-in-millimetres) | Parts in inches are put together in millimetres | Seen | Fixed here |
 | [35](#35-the-ears-of-copies-are-turned-like-the-first) | The ears of copies are turned like the first | Read | Fixed here |
 | [36](#36-ears-in-holes-depend-on-the-width-of-the-brim) | Ears in holes depend on the width of the brim | Read | Kept |
+| [37](#37-a-brim-is-printed-with-the-settings-of-another-object) | A brim is printed with the settings of another object | Seen | Kept |
+| [38](#38-a-brim-of-one-object-gives-those-on-a-raft-one-too) | A brim of one object gives those on a raft one too | Seen | Kept |
+| [39](#39-supports-do-not-know-the-flow-of-their-object) | Supports do not know the flow of their object | Seen | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -379,6 +382,39 @@ than `brim_width` is taken away from the ear, as it is from an ordinary brim.
 - **When:** an ear was painted in a hole. With `brim_width` at 0, which a painted brim is allowed to have, there is nothing
   left of it.
 - **Fix:** take nothing away when the brim is painted.
+
+### 37. A brim is printed with the settings of another object
+
+`GCode.cpp`, `process_layer()`
+
+Before an object is printed, its settings are applied. But its brim comes before that: `generate_object_brim()` is called a
+few lines above `m_config.apply(instance_to_print.print_object.config(), true)`. So `brim_flow_ratio`, `print_flow_ratio`
+and the acceleration are those of the object that was printed before, or of the first one in the layer.
+
+- **When:** objects have settings of their own, such as another `brim_flow_ratio`.
+- **Fix:** apply the object's settings before its brim.
+
+### 38. A brim of one object gives those on a raft one too
+
+`Print.cpp` and `Brim.cpp`, `outer_inner_brim_area()`
+
+An object on a raft has no brim, says `PrintObject::has_brim()`. But only `Print::has_brim()` asks for that, to find out
+whether there is any brim at all. If there is, `outer_inner_brim_area()` goes over all objects, and only looks at their
+`brim_type`. One on a raft then gets a brim around the outline of its lowest layer, as far as that reaches beyond the raft.
+
+- **When:** one object has a raft of its own and another one has a brim.
+- **Fix:** leave out objects with a raft there.
+
+### 39. Supports do not know the flow of their object
+
+`GCode.cpp`, `process_layer()`
+
+`print_flow_ratio` belongs to the regions of an object. Before its supports are printed, the settings of the object are
+applied, but those of its regions are still the usual ones. So its walls and infill get its own flow, and its supports and
+raft that of the print. `first_layer_flow_ratio` and `wipe_speed` are the same.
+
+- **When:** one object has another `print_flow_ratio`, and supports.
+- **Fix:** apply the settings of its first region before the supports, or move these settings to the object.
 
 ## Harmless
 

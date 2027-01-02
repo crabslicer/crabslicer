@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crabslicer_mesh::{Paint, Transform, TriangleMesh};
-use crabslicer_profiles::Settings;
+use crabslicer_profiles::{Definition, Settings, definition};
 use crabslicer_project::{BrimEar, Copy, Object, Part, PartKind, Project, combined};
 use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Mat3, Vec3};
@@ -14,6 +14,7 @@ use crabslicer_view::glam::{Mat3, Vec3};
 use crate::ear;
 use crate::job::Model;
 use crate::place::Placement;
+use crate::settings::Changes;
 
 /// Of all models together. A file that is small can have more than any computer could draw.
 const MOST_TRIANGLES: usize = 10_000_000;
@@ -53,6 +54,9 @@ pub struct Found {
 
     /// Discs of brim: where the middle of each is beside the model as it is in `model`, and its radius.
     pub ears: Vec<(Vec3, f32)>,
+
+    /// What it is printed with that is not as in the settings of the project.
+    pub settings: Changes,
 
     /// From the corner of the bed, unlike on a plate.
     pub placements: Vec<Placement>,
@@ -102,18 +106,6 @@ impl Opening {
             chosen.push((object, printed));
         }
 
-        // OrcaSlicer offers this for the object whose ears are painted. Here all have the same brim.
-        let are_painted = are_ears_wanted(&chosen.iter().map(|(object, _)| *object).collect::<Vec<_>>());
-        let has_own = |settings: &[(String, String)]| {
-            settings.iter().any(|(key, _)| key != "extruder" && !(are_painted && key == "brim_type"))
-        };
-
-        for (object, _) in &chosen {
-            let of_parts = object.parts.iter().filter(|part| is_solid(part)).map(|part| &part.settings);
-            let has_any = [&object.settings].into_iter().chain(of_parts).any(|settings| has_own(settings));
-            note(has_any, "Settings of one object or part alone");
-        }
-
         let models: usize = chosen.iter().map(|(_, copies)| copies.len()).sum();
         let triangles = |object: &Object| -> usize {
             object.parts.iter().filter(|part| is_used(part)).map(|part| part.mesh.triangles.len()).sum()
@@ -143,7 +135,7 @@ impl Opening {
         }
 
         let settings = match project.settings.as_deref().map(Settings::of_project).transpose() {
-            Ok(Some((mut settings, unknown))) => {
+            Ok(Some((settings, unknown))) => {
                 if settings.count("filament_diameter") > 1 {
                     unused.insert("All filaments but the first".into());
                 }
@@ -152,8 +144,14 @@ impl Opening {
                     unused.insert(format!("Settings that could not be understood: {}", unknown.join(", ")));
                 }
 
-                if are_painted || found.iter().any(|found| !found.ears.is_empty()) {
-                    use_ears(&mut settings, are_painted, &mut unused);
+                let has_loose_ears = |found: &Found| {
+                    let brim = found.settings.get("brim_type").map_or(settings.choice("brim_type"), String::as_str);
+
+                    !found.ears.is_empty() && brim != "painted"
+                };
+
+                if found.iter().any(has_loose_ears) {
+                    unused.insert("Brim ears, as the brim is of another kind".into());
                 }
 
                 Some(settings)
@@ -185,18 +183,43 @@ fn wish(part: &Part) -> Option<Wish> {
     }
 }
 
-/// Whether the brim of each object is painted, whatever that of the project is.
-fn are_ears_wanted(objects: &[&Object]) -> bool {
-    objects.iter().all(|object| object.settings.iter().any(|(key, value)| key == "brim_type" && value == "painted"))
-}
+/// What an object has of its own. Its parts can have more, which is used if it is the same for all of them.
+fn own_settings(object: &Object, unused: &mut BTreeSet<String>) -> Changes {
+    let mut unknown = Vec::new();
 
-/// For a project with brim ears, or one that has them for each object.
-fn use_ears(settings: &mut Settings, are_wanted: bool, unused: &mut BTreeSet<String>) {
-    let is_set = are_wanted && settings.set("brim_type", "painted").is_ok();
+    let mut usable = |texts: &[(String, String)], may_differ: fn(&Definition) -> bool| {
+        let mut own = Changes::new();
 
-    if !is_set && settings.choice("brim_type") != "painted" {
-        unused.insert("Brim ears, as the brim is of another kind".into());
+        // What an object cannot have of its own says nothing in OrcaSlicer either.
+        for (key, text) in texts {
+            let Some(definition) = definition(key).filter(|definition| may_differ(definition)) else { continue };
+
+            if Settings::default().set(key, text).is_ok() {
+                own.insert(definition.key, text.clone());
+            } else {
+                unknown.push(key.clone());
+            }
+        }
+
+        own
+    };
+
+    let mut own = usable(&object.settings, Definition::may_differ_per_object);
+    let solids = object.parts.iter().filter(|part| is_solid(part));
+    let of_parts: Vec<Changes> = solids.map(|part| usable(&part.settings, Definition::may_differ_per_part)).collect();
+
+    match &of_parts[..] {
+        [first, others @ ..] if others.iter().all(|other| other == first) => own.extend(first.clone()),
+        _ => {
+            unused.insert("Settings of one part alone".into());
+        }
     }
+
+    if !unknown.is_empty() {
+        unused.insert(format!("Settings of an object that could not be understood: {}", unknown.join(", ")));
+    }
+
+    own
 }
 
 fn is_used(part: &Part) -> bool {
@@ -300,7 +323,9 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
 
     let ears = usable.into_iter().map(|ear| (placed(transform, ear.at) + moved, ear.radius)).collect();
 
-    Ok(Found { model, paint, zones, ears, placements: Vec::new() })
+    let settings = own_settings(object, unused);
+
+    Ok(Found { model, paint, zones, ears, settings, placements: Vec::new() })
 }
 
 /// Where the corners of a part are.
@@ -558,24 +583,30 @@ mod tests {
     }
 
     #[test]
-    fn a_brim_painted_for_all_objects_is_used() {
-        let with_brims = |kinds: &[&str]| {
-            let mut settings = example().plan.unwrap().settings;
-            settings.set("brim_type", "auto_brim").unwrap();
-
-            let objects: Vec<Object> = kinds
-                .iter()
-                .map(|kind| Object { settings: vec![("brim_type".into(), (*kind).into())], ..object(Vec::new()) })
-                .collect();
-
-            let mut unused = BTreeSet::new();
-            use_ears(&mut settings, are_ears_wanted(&objects.iter().collect::<Vec<_>>()), &mut unused);
-
-            (settings.choice("brim_type").to_owned(), unused.len())
+    fn objects_keep_their_own_settings() {
+        let texts = |texts: &[(&str, &str)]| -> Vec<(String, String)> {
+            texts.iter().map(|(key, text)| (key.to_string(), text.to_string())).collect()
         };
 
-        assert_eq!(with_brims(&["painted", "painted"]), ("painted".into(), 0));
-        assert_eq!(with_brims(&["painted", "outer_only"]), ("auto_brim".into(), 1));
+        // The skirt is the print's, and no brim is that wide.
+        let of_object = texts(&[("wall_loops", "5"), ("skirt_loops", "3"), ("extruder", "1"), ("brim_width", "wide")]);
+
+        let used = |of_parts: &[&[(&str, &str)]]| {
+            let part = |own: &&[(&str, &str)]| Part { settings: texts(own), ..part(PartKind::Model, [0.0; 3]) };
+            let object = Object { settings: of_object.clone(), ..object(of_parts.iter().map(part).collect()) };
+            let mut unused = BTreeSet::new();
+            let own = own_settings(&object, &mut unused);
+
+            (own.into_iter().map(|(key, text)| format!("{key} {text}")).collect::<Vec<_>>().join(", "), unused.len())
+        };
+
+        // A part has no brim of its own.
+        let more: &[_] = &[("wall_loops", "1"), ("brim_width", "9")];
+
+        assert_eq!(used(&[&[]]), ("wall_loops 5".into(), 1));
+        assert_eq!(used(&[more]), ("wall_loops 1".into(), 1));
+        assert_eq!(used(&[more, more]), ("wall_loops 1".into(), 1));
+        assert_eq!(used(&[more, &[]]), ("wall_loops 5".into(), 2));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crabslicer_toolpaths::{
     Flow, Infill, InfillParams, LayerWalls, order_by_distance, order_round_trip, order_with_least_travel, shorten,
 };
 
-use crate::brim::{Brims, make_brims};
+use crate::brim::{self, Brims, make_brims};
 use crate::cooling::{
     Cooler, INTERNAL_BRIDGE_END, INTERNAL_BRIDGE_START, LINE_END, OUTER_WALL, OVERHANG_END, OVERHANG_START, SET_SPEED,
     SUPPORT_INTERFACE_END, SUPPORT_INTERFACE_START, WIPE,
@@ -66,6 +66,15 @@ pub struct CustomGcode {
     pub end: String,
 }
 
+/// What one object is printed with, where that is not as the rest of the print.
+///
+/// Only what OrcaSlicer lets objects differ in may be different. Everything else is taken from the print.
+#[derive(Clone, Copy, Debug)]
+pub struct OwnSettings<'a> {
+    pub print: &'a InfillParams,
+    pub gcode: &'a GcodeParams,
+}
+
 /// A model of its own, and where it is printed.
 #[derive(Clone, Copy, Debug)]
 pub struct Solid<'a> {
@@ -88,9 +97,23 @@ pub struct Solid<'a> {
 
     /// Only with [`BrimKind::Painted`](crate::BrimKind::Painted).
     pub ears: &'a [Ear],
+
+    /// Without, it is printed with the settings of the print.
+    pub own: Option<OwnSettings<'a>>,
 }
 
-impl Solid<'_> {
+impl<'a> Solid<'a> {
+    fn print(&self, usual: &'a InfillParams) -> &'a InfillParams {
+        self.own.map_or(usual, |own| own.print)
+    }
+
+    pub(crate) fn params<'b>(&self, usual: &'b GcodeParams) -> &'b GcodeParams
+    where
+        'a: 'b,
+    {
+        self.own.map_or(usual, |own| own.gcode)
+    }
+
     /// The corners of the outlines of the lowest layers, for all copies, on the bed.
     pub fn corners(&self, layers: usize, position: Point) -> impl Iterator<Item = Point> {
         let layers = &self.layers[..self.layers.len().min(layers)];
@@ -133,7 +156,7 @@ impl Solid<'_> {
     }
 }
 
-/// A model with the lines that [`crabslicer_toolpaths`] made of it, all with the same settings.
+/// A model with the lines that [`crabslicer_toolpaths`] made of it.
 #[derive(Clone, Copy, Debug)]
 pub struct Object<'a> {
     pub solid: Solid<'a>,
@@ -163,17 +186,19 @@ struct Ready<'a> {
     layers: Vec<Layer>,
     supports: Vec<SupportFills>,
     seams: Seams,
+    params: &'a GcodeParams,
+    raft_layers: usize,
 }
 
 /// Turns the lines of each layer, from the lowest up, into G-code. In each layer, one copy of an object is finished
 /// before the next.
 ///
-/// `print` are the settings that the lines were made with, and `custom` is what the printer needs besides.
+/// `print` are the settings that the lines were made with, unless an object has its own, and `custom` is what the printer needs besides.
 /// `is_cancelled` is asked now and then, possibly from several threads.
-pub fn make_gcode(
-    objects: &[Object],
-    print: &InfillParams,
-    params: &GcodeParams,
+pub fn make_gcode<'a>(
+    objects: &[Object<'a>],
+    print: &'a InfillParams,
+    params: &'a GcodeParams,
     custom: &CustomGcode,
     is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Gcode, GcodeError> {
@@ -184,15 +209,17 @@ pub fn make_gcode(
         objects.iter().map(|object| Ready::new(object, print, params, is_cancelled)).collect::<Result<_, _>>()?;
 
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
-    check_ears(&solids)?;
+    check_solids(&solids)?;
 
     let layers = plan_layers(&solids);
-    let skirt_heights = skirt_heights(&layers, params.skirt.height as usize, params.skirt.most_layer_height);
+    let heights = solids.iter().map(|solid| solid.params(params).skirt.most_layer_height);
+    let most_height = heights.fold(params.skirt.most_layer_height, f64::max);
+    let skirt_heights = skirt_heights(&layers, params.skirt.height as usize, most_height);
 
-    let brim_flow = brim_flow(print, params)?;
+    let brim_flow = brim_flow(&solids, print, params)?;
     let brims = make_brims(&solids, &brim_flow, params, print.scale)?;
 
-    let skirt_width = skirt_width(print, params);
+    let skirt_width = skirt_width(&solids, print, params);
     let skirt_flow = Flow::new(skirt_width, print.first_layer_height as f32)?;
     let SkirtLines { loops: skirt, .. } = make_skirt(&solids, brims.corners(), &skirt_flow, params, print.scale)?;
 
@@ -211,7 +238,7 @@ pub fn make_gcode(
         }
 
         // Supports are cooled together with the model above them, and those of a raft by themselves.
-        let is_cooled = layer.has_model() || layer.is_of_raft(print.raft_layers);
+        let is_cooled = layer.has_model() || layer.is_of_raft(|index| objects[index].raft_layers);
         let is_finished = (layer.is_printed && is_cooled) || number + 1 == layers.len();
 
         texts.push(if is_finished { printer.finish_layer() } else { String::new() });
@@ -220,16 +247,21 @@ pub fn make_gcode(
     Ok(Gcode { start, layers: texts, end: printer.end() })
 }
 
+/// The settings of the first object, which OrcaSlicer takes for what there is once for all.
+fn first_params<'a>(solids: &[Solid<'a>], params: &'a GcodeParams) -> &'a GcodeParams {
+    solids.first().map_or(params, |solid| solid.params(params))
+}
+
 /// In millimetres. All skirts are as wide as the lines of the first layer.
-fn skirt_width(print: &InfillParams, params: &GcodeParams) -> f32 {
-    let width = print.widths.first_layer.or(params.skirt.width);
+fn skirt_width(solids: &[Solid], print: &InfillParams, params: &GcodeParams) -> f32 {
+    let width = print.widths.first_layer.or(first_params(solids, params).skirt.width);
 
     width.map_or(Flow::usual_width(print.nozzle_diameter), |width| width as f32)
 }
 
 /// Of the lines of all brims.
-fn brim_flow(print: &InfillParams, params: &GcodeParams) -> Result<Flow, GcodeError> {
-    let width = print.widths.first_layer.or(params.brim.line_width);
+fn brim_flow(solids: &[Solid], print: &InfillParams, params: &GcodeParams) -> Result<Flow, GcodeError> {
+    let width = print.widths.first_layer.or(first_params(solids, params).brim.line_width);
     let width = width.map_or(Flow::usual_width(print.nozzle_diameter), |width| width as f32);
 
     Ok(Flow::new(width, print.first_layer_height as f32)?)
@@ -260,15 +292,16 @@ pub fn measure_first_layer(
 ) -> Result<FirstLayer, GcodeError> {
     print.check()?;
     params.check()?;
-    check_ears(solids)?;
+    check_solids(solids)?;
 
-    let brims = make_brims(solids, &brim_flow(print, params)?, params, print.scale)?;
-    let flow = Flow::new(skirt_width(print, params), print.first_layer_height as f32)?;
+    let has_brim = brim::is_wanted(solids, params);
+    let brims = make_brims(solids, &brim_flow(solids, print, params)?, params, print.scale)?;
+    let flow = Flow::new(skirt_width(solids, print, params), print.first_layer_height as f32)?;
     let skirt = make_skirt(solids, brims.corners(), &flow, params, print.scale)?;
     let of_models = || solids.iter().flat_map(|solid| solid.corners(1, params.position));
     let mut of_supports = Vec::new();
 
-    if params.brim.is_wanted(solids) {
+    if has_brim {
         for solid in solids {
             of_supports.extend(solid.supports_on_bed(0.0, params.position, print.scale)?);
         }
@@ -278,7 +311,7 @@ pub fn measure_first_layer(
     let bounds = Bounds::of(of_models().chain(of_supports).chain(brims.corners()));
     let mut corners = skirt.outline;
 
-    if params.brim.is_wanted(solids) {
+    if has_brim {
         corners.extend(around_brims(solids, &brims, params, print.scale)?);
     }
 
@@ -294,7 +327,12 @@ pub fn measure_first_layer(
     Ok(FirstLayer { outline: convex_hull(corners).points, bounds })
 }
 
-fn check_ears(solids: &[Solid]) -> Result<(), GcodeError> {
+fn check_solids(solids: &[Solid]) -> Result<(), GcodeError> {
+    for own in solids.iter().filter_map(|solid| solid.own) {
+        own.print.check()?;
+        own.gcode.check()?;
+    }
+
     solids.iter().flat_map(|solid| solid.ears).try_for_each(Ear::check)
 }
 
@@ -333,11 +371,12 @@ fn around_brims(solids: &[Solid], brims: &Brims, params: &GcodeParams, scale: Sc
 impl<'a> Ready<'a> {
     fn new(
         object: &Object<'a>,
-        print: &InfillParams,
-        params: &GcodeParams,
+        print: &'a InfillParams,
+        params: &'a GcodeParams,
         is_cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<Self, GcodeError> {
         let &Object { solid, walls, infill } = object;
+        let (print, params) = (solid.print(print), solid.params(params));
         let count = solid.layers.len();
 
         if [walls.len(), infill.len(), solid.heights.count()] != [count; 3] {
@@ -372,7 +411,7 @@ impl<'a> Ready<'a> {
         let supports =
             for_each_layer(solid.supports.len(), |layer| Ok(SupportFills::new(&solid.supports[layer], tolerance)))?;
 
-        Ok(Self { solid, layers, supports, seams })
+        Ok(Self { solid, layers, supports, seams, params, raft_layers: print.raft_layers })
     }
 
     /// What is printed in a layer, if anything.
@@ -504,7 +543,13 @@ impl Layer {
 }
 
 struct Printer<'a> {
+    /// Of the whole print, and of the object that is printed.
+    usual: &'a GcodeParams,
     params: &'a GcodeParams,
+
+    /// OrcaSlicer keeps the settings of walls and infill apart from those of their object. Before the first line of an
+    /// object in each layer, and for its supports, they are those of the print. Between layers, they are what they were.
+    of_lines: &'a GcodeParams,
     custom: &'a CustomGcode,
     scale: Scale,
     writer: Writer,
@@ -524,7 +569,7 @@ struct Printer<'a> {
     layer: usize,
     is_first: bool,
 
-    /// Those of a model come after this many of its raft.
+    /// Those of the model come after this many of its raft.
     raft_layers: usize,
 
     /// What is printed is the first layer of a model on a raft.
@@ -572,7 +617,9 @@ impl<'a> Printer<'a> {
         let scale = print.scale;
 
         Self {
+            usual: params,
             params,
+            of_lines: params,
             custom,
             scale,
             writer: Writer::new(params, scale),
@@ -582,7 +629,7 @@ impl<'a> Printer<'a> {
             number: 0,
             layer: 0,
             is_first: true,
-            raft_layers: print.raft_layers,
+            raft_layers: 0,
             is_on_raft: false,
             is_past_first: false,
             waiting: (String::new(), 0),
@@ -690,15 +737,21 @@ impl<'a> Printer<'a> {
     fn print_layer(
         &mut self,
         (number, layer): (usize, &PrintedLayer),
-        objects: &[Ready],
+        objects: &[Ready<'a>],
         (skirt, skirt_width, skirt_height): (&[Vec<Point>], f32, f64),
         brims: Option<(&Brims, &Flow)>,
     ) -> Result<(), GcodeError> {
         let first = layer.first().unwrap_or_default();
-        let raft_layers = self.raft_layers;
-        let count = |index: usize| layer.of_solids[index].count(objects[index].solid.supports, raft_layers);
+
+        let count = |index: usize| {
+            let Ready { solid, raft_layers, .. } = &objects[index];
+
+            layer.of_solids[index].count(solid.supports, *raft_layers)
+        };
 
         self.number = number;
+        self.params = objects[first].params;
+        self.raft_layers = objects[first].raft_layers;
         (self.layer, self.is_first) = count(first);
         self.is_on_raft = false;
         self.waiting.1 = self.layer;
@@ -755,6 +808,9 @@ impl<'a> Printer<'a> {
                 self.print_brim(&brims.loops[brim], flow);
             }
 
+            self.params = object.params;
+            self.of_lines = self.usual;
+            self.raft_layers = object.raft_layers;
             self.set_origin(origin);
 
             if !std::mem::replace(&mut is_begun[visit.copy], true)
@@ -770,6 +826,10 @@ impl<'a> Printer<'a> {
 
             let order = if visit.islands.is_empty() { self.order_islands(islands, regions) } else { visit.islands };
             let below = if order.is_empty() { None } else { self.outlines_below(index, object) };
+
+            if !order.is_empty() {
+                self.of_lines = object.params;
+            }
 
             for island in order {
                 self.print_island(&islands[island], object, below.as_ref().map(|(_, below)| below));
@@ -1037,8 +1097,8 @@ impl<'a> Printer<'a> {
     }
 
     fn print_loop(&mut self, ring: &Loop, speed: Option<f64>, below: Option<&OutlineTree>) {
-        let speeds = &self.params.speeds;
-        let lines = ring.shortened(self.scale.scaled(self.params.seam_gap));
+        let speeds = &self.of_lines.speeds;
+        let lines = ring.shortened(self.scale.scaled(self.of_lines.seam_gap));
         let is_small = ring.length() <= self.scale.scaled(speeds.small_wall_radius) * 2.0 * PI;
         let small_speed = if speeds.small_walls == 0.0 { speeds.outer_wall * 0.5 } else { speeds.small_walls };
 
@@ -1173,8 +1233,8 @@ impl<'a> Printer<'a> {
         let may_hang_over = matches!(line.role, Role::InnerWall | Role::OuterWall | Role::InternalBridge);
         let below = below.filter(|_| may_hang_over);
 
-        let steps =
-            below.map_or_else(Vec::new, |below| cut_at_overhangs(line, below, self.params, speed, volume, self.scale));
+        let steps = below
+            .map_or_else(Vec::new, |below| cut_at_overhangs(line, below, self.of_lines, speed, volume, self.scale));
 
         if steps.windows(2).any(|pair| pair[0].needs_fan != pair[1].needs_fan) {
             self.print_steps(&steps, line.role, speed, filament, &marker);
@@ -1250,7 +1310,7 @@ impl<'a> Printer<'a> {
 
     /// How many mm³ a millimetre takes, with everything that makes it more or less.
     fn volume_of(&self, line: &Line) -> f64 {
-        let ratios = &self.params.flow;
+        let ratios = &self.of_lines.flow;
         let mut volume = line.volume * ratios.all;
         volume *= self.params.filament.flow_ratio;
 
@@ -1262,15 +1322,18 @@ impl<'a> Printer<'a> {
             _ => {}
         }
 
-        if let Some(others) = &ratios.others {
+        if self.params.flow.uses_others {
+            let others = &ratios.others;
+            let of_supports = &self.params.flow.others;
+
             match line.role {
                 Role::OuterWall => volume *= others.outer_wall,
                 Role::InnerWall => volume *= others.inner_wall,
                 Role::OverhangWall => volume *= others.overhang,
                 Role::Sparse => volume *= others.sparse,
                 Role::Solid => volume *= others.solid,
-                Role::Support => volume *= others.support,
-                Role::SupportInterface => volume *= others.support_interface,
+                Role::Support => volume *= of_supports.support,
+                Role::SupportInterface => volume *= of_supports.support_interface,
                 _ => {}
             }
 
@@ -1351,19 +1414,19 @@ impl<'a> Printer<'a> {
 
     /// In millimetres a second. `volume` is how many mm³ a millimetre takes.
     fn speed_of(&self, role: Role, speed: Option<f64>, volume: f64) -> f64 {
-        let speeds = &self.params.speeds;
+        let (speeds, of_lines) = (&self.params.speeds, &self.of_lines.speeds);
         let max_volume = self.params.filament.max_volume;
         let is_as_walls = role.is_wall() || role == Role::Brim;
         let first = if is_as_walls { speeds.first_layer } else { speeds.first_layer_infill };
 
         let mut speed = speed.unwrap_or(match role {
-            Role::InnerWall => speeds.inner_wall,
-            Role::OuterWall => speeds.outer_wall,
-            Role::OverhangWall | Role::Bridge => speeds.bridge,
-            Role::InternalBridge => speeds.internal_bridge,
-            Role::Sparse => speeds.sparse,
-            Role::Solid => speeds.solid,
-            Role::Top => speeds.top,
+            Role::InnerWall => of_lines.inner_wall,
+            Role::OuterWall => of_lines.outer_wall,
+            Role::OverhangWall | Role::Bridge => of_lines.bridge,
+            Role::InternalBridge => of_lines.internal_bridge,
+            Role::Sparse => of_lines.sparse,
+            Role::Solid => of_lines.solid,
+            Role::Top => of_lines.top,
             Role::Bottom => speeds.first_layer_infill,
             Role::Skirt => speeds.skirt,
             Role::Brim => speeds.first_layer,
@@ -1460,7 +1523,7 @@ impl<'a> Printer<'a> {
 
         let retraction = self.params.retraction;
         let mm = self.scale.mm_per_unit();
-        let speed = retraction.wipe_speed.unwrap_or(self.writer.speed / 60.0).max(LEAST_SPEED);
+        let speed = self.of_lines.retraction.wipe_speed.unwrap_or(self.writer.speed / 60.0).max(LEAST_SPEED);
 
         let mut path = vec![self.place()];
         let rest = &self.wipe[1..];
@@ -1512,7 +1575,8 @@ fn split_retraction(retraction: &crate::Retraction, distance: f64, speed: f64) -
     } else if possible - rest > EPSILON {
         (before, rest)
     } else {
-        (before + rest - possible, possible)
+        // In this order, as it decides how a sum just between two numbers is rounded.
+        (before + (rest - possible), possible)
     }
 }
 

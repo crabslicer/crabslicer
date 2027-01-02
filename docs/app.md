@@ -10,6 +10,11 @@ The brand, printer, process and filament are chosen among OrcaSlicer's own, with
 searched. The app loads one brand at a time, and remembers the choice. A setting that is changed gets a dot, and choosing
 another process undoes the changes. What the engine does not do as the profile asks is listed below the settings.
 
+**All objects** and **Selected object** above the settings say whose they are. Those of an object go over those of all, and
+belong to it: copies have them too, and changing them can be undone. What a print has only once, such as the height of the
+first layer, the skirt and the speed of travel, is only there for all. When several objects are selected, a change is for
+each of them.
+
 [Packages of the desktop app](development.md#package-the-desktop-app) have the profiles in the program. They are not in
 this repository, and an app that is built without them has three generic Marlin printers.
 
@@ -22,11 +27,11 @@ and the settings stay as they are.
 
 Of a file from another program, or for a printer of Bambu Lab, only the models are used. So are those of a project that are
 on its first plate, with the first filament. Parts of an object are put together to one model. Supports that are painted
-and shapes that ask for them or block them come along. So do brim ears, which are printed when the brim of the project
-is Painted ears, or when OrcaSlicer was told so for each of its objects.
+and shapes that ask for them or block them come along. So do the settings that an object has of its own, and brim ears,
+which are printed when the brim of the project or of their object is Painted ears.
 
-What is in the file and not used is listed below the profiles: negative parts, modifiers, settings of one object alone,
-seams, colors, fuzzy skin, other plates and filaments, models that are not to be printed, and supports that are
+What is in the file and not used is listed below the profiles: negative parts, modifiers, settings that not all parts
+of an object have, seams, colors, fuzzy skin, other plates and filaments, models that are not to be printed, and supports that are
 painted on a mirrored part. Projects cannot be saved yet.
 
 ## egui and wgpu
@@ -106,7 +111,7 @@ above without dents, so a model that stands in another one's dent turns red too,
 
 **Help**, F1 or ? shows what the mouse and the keyboard do.
 
-Each model is sliced on its own, and copies with the same size and rotation only once. All are printed together, layer
+Each model is sliced on its own, and copies with the same size, rotation and settings only once. All are printed together, layer
 by layer, and within a layer each model is finished before the next, in the same order as in OrcaSlicer. Models that
 overlap are both printed in full, so there is too much plastic where they meet.
 
@@ -206,7 +211,7 @@ worker uses one processor core; the desktop uses them all.
 ## What it does not do yet
 
 - The browser has to fetch 4.0 MB, compressed, and then the profiles.
-- All models have the same settings, and are printed together, layer by layer.
+- All models are printed together, layer by layer, and a part of a model cannot have settings of its own.
 - Most of OrcaSlicer's settings can only be had from a profile, not changed. Some that the engine lacks are shown as
   "Not yet".
 - Profiles of your own cannot be opened.

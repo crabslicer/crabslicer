@@ -45,7 +45,14 @@ pub fn make_skirt(
     let count = skirt.height as usize;
     let tops = solids.iter().filter_map(|solid| solid.heights.tops().iter().take(count).next_back());
     let top = tops.copied().fold(0.0, f64::max);
-    let corners = solids.iter().flat_map(|solid| solid.corners(count, params.position));
+
+    let corners = solids.iter().flat_map(|solid| {
+        // Of objects with thinner layers, these are more.
+        let layers = solid.heights.tops().partition_point(|&own| own <= top);
+
+        solid.corners(layers, params.position)
+    });
+
     let of_supports = solids.iter().flat_map(|solid| solid.support_corners(top, params.position));
     let hull = convex_hull(corners.chain(of_supports).chain(brims).collect());
 
@@ -184,6 +191,7 @@ mod tests {
                     copies: &[Point::default()],
                     supports: &[],
                     ears: &[],
+                    own: None,
                 }],
                 [],
                 &flow,

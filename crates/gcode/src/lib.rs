@@ -29,7 +29,9 @@ use std::fmt;
 use crabslicer_clipper::ClipError;
 use crabslicer_toolpaths::ToolpathError;
 
-pub use export::{CustomGcode, FirstLayer, Gcode, Object, Solid, make_gcode, measure_first_layer, starts_with_lines};
+pub use export::{
+    CustomGcode, FirstLayer, Gcode, Object, OwnSettings, Solid, make_gcode, measure_first_layer, starts_with_lines,
+};
 pub use format::general;
 pub use layers::{Own, PrintedLayer, plan_layers};
 pub use params::{

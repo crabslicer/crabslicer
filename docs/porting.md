@@ -110,6 +110,7 @@ Left out of the G-code so far:
 
 - **Seams** that are aligned, nearest or random. They go to the back, and are lined up from layer to layer.
 - **Ironing**, and several materials, with their tool changes and wipe towers.
+- **Several regions in an object**, for parts and modifiers with other settings. Each object can have its own.
 - **Several objects one after the other** (`print_sequence`), or in the order of their list (`print_order`). They are
   printed layer by layer, in the order that OrcaSlicer usually takes.
 - **Travel around walls** (`reduce_crossing_wall`) and **slower overhangs** (`enable_overhang_speed`).
@@ -122,15 +123,15 @@ Left out of the supports so far:
 - **Dense layers drawn as loops** (`support_interface_loop_pattern`), **ironed** or from another filament, and supports
   filled with a **honeycomb**.
 - **Slim, strong and hybrid trees filled with lightning.** They are filled with straight lines instead.
-- **Painted supports in project files.** What is painted can be read and written as text the way project files have it, but
-  the files themselves are not read. Text that is broken is an error here. OrcaSlicer leaves out that triangle and goes on.
+- **Painted supports that are broken in a project file.** They are an error here. OrcaSlicer leaves out that triangle and
+  goes on.
 - **Painting by angle, by height or by filling.** The app has a round brush.
 - **Printers with a belt**, and beds that are tilted to make up for a crooked printer.
 
 Left out of the profiles so far:
 
 - **Bambu Lab's printers.** They take a file of their own kind, with G-code that OrcaSlicer writes only for them.
-- **Profiles of your own** and project files. Only those that come with OrcaSlicer are read.
+- **Profiles of your own.** Only those that come with OrcaSlicer are read, and those in a project file.
 - **More than one filament.** A printer with several gets a print with the first.
 - **Printers with a belt**, which print at an angle. They are refused. Printers with heads that move by themselves
   (`is_imex`) print with the first head only.

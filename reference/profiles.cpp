@@ -73,7 +73,8 @@ static void print_definitions()
     const auto               &all      = FullPrintConfig::defaults();
 
     // Where a setting belongs: a process, a filament, a printer, a project. Then how many values it has: one for each
-    // variant of the process, the filament or the printer, twice as many, or one for each extruder or filament.
+    // variant of the process, the filament or the printer, twice as many, or one for each extruder or filament. And
+    // whether an object can have its own, and a part of one.
     printf("# Written by reference/build/profiles definitions. Columns: name, type, flags, the setting that a percentage"
            " is of, names of values, default.\n");
 
@@ -108,6 +109,8 @@ static void print_definitions()
         flag(is_in(print_config_def.extruder_option_keys(), key), 'x');
         flag(is_in(print_config_def.filament_option_keys(), key), 'l');
         flag(is_in(filament_extruder_override_keys, key), 'o');
+        flag(PrintObjectConfig::defaults().option(key) || PrintRegionConfig::defaults().option(key), 'i');
+        flag(PrintRegionConfig::defaults().option(key) != nullptr, 'r');
 
         std::string names;
 

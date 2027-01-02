@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crabslicer_gcode::{Ear, Own, PrintedLayer, Solid, make_gcode, plan_layers, starts_with_lines};
+use crabslicer_gcode::{Ear, Own, OwnSettings, PrintedLayer, Solid, make_gcode, plan_layers, starts_with_lines};
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
@@ -21,6 +21,7 @@ use crabslicer_view::{LineKind, Lines};
 use crate::choice::in_words;
 use crate::place::Placement;
 use crate::playback::Playback;
+use crate::settings::{Changes, own_plan};
 
 /// How often looking for what needs support asks whether to stop, for each layer.
 const SUPPORT_STEPS: usize = 3;
@@ -121,6 +122,9 @@ pub struct Object {
     /// Discs of brim, from the middle of the model. Only used if the settings ask for a painted brim.
     pub ears: Vec<Ear>,
 
+    /// What it is printed with that is not as in the settings of the print.
+    pub settings: Arc<Changes>,
+
     /// The middle of each copy, in millimetres from the middle of the bed.
     pub places: Vec<[f32; 2]>,
 }
@@ -128,7 +132,14 @@ pub struct Object {
 impl Object {
     /// In the middle of the bed.
     pub fn alone(model: Model) -> Self {
-        Self { model, paint: Arc::default(), zones: Vec::new(), ears: Vec::new(), places: vec![[0.0; 2]] }
+        Self {
+            model,
+            paint: Arc::default(),
+            zones: Vec::new(),
+            ears: Vec::new(),
+            settings: Arc::default(),
+            places: vec![[0.0; 2]],
+        }
     }
 }
 
@@ -172,6 +183,9 @@ struct Made {
     supports: Vec<PrintedSupport>,
     ears: Vec<Ear>,
 
+    /// If it has settings of its own.
+    own: Option<Plan>,
+
     /// In millimetres.
     model_height: f64,
 
@@ -182,6 +196,13 @@ struct Made {
 impl Made {
     fn new(object: &Object, plan: &Plan, share: Share) -> Result<Self, String> {
         let Object { model, places, .. } = object;
+
+        let own = match object.settings.is_empty() {
+            true => None,
+            false => Some(own_plan(plan, &object.settings).map_err(|error| format!("{}: {error}", model.name))?),
+        };
+
+        let plan = own.as_ref().unwrap_or(plan);
         let height = f64::from(model.size[2]);
 
         if height / plan.infill.layer_height > MAX_LAYERS {
@@ -240,7 +261,9 @@ impl Made {
             None => Vec::new(),
         };
 
-        Ok(Self { layers, heights, walls, infill, supports, ears: object.ears.clone(), model_height: height, copies })
+        let ears = object.ears.clone();
+
+        Ok(Self { layers, heights, walls, infill, supports, ears, own, model_height: height, copies })
     }
 
     fn solid(&self) -> Solid<'_> {
@@ -252,17 +275,19 @@ impl Made {
             copies: &self.copies,
             supports: &self.supports,
             ears: &self.ears,
+            own: self.own.as_ref().map(|plan| OwnSettings { print: &plan.infill, gcode: &plan.gcode }),
         }
     }
 
     /// What the object has in a layer of the print, for each copy.
-    fn add_lines(&self, own: Own, lines: &mut Lines, [top, height]: [f32; 2], scale: Scale) {
+    fn add_lines(&self, own: Own, lines: &mut Lines, top: f32, scale: Scale) {
         if let Some(support) = own.support.and_then(|support| self.supports.get(support)) {
             self.add_support(support, lines, top, scale);
         }
 
         let Some(layer) = own.layer else { return };
         let (Some(walls), Some(infill)) = (self.walls.get(layer), self.infill.get(layer)) else { return };
+        let height = self.heights.height(layer) as f32;
 
         for &copy in &self.copies {
             for path in walls.islands.iter().flatten().flat_map(|wall| &wall.paths) {
@@ -365,19 +390,12 @@ pub fn slice(objects: &[Object], plan: &Plan, time: LocalTime, watch: Watch) -> 
     let layer_tops: Vec<f32> = layers.iter().map(|layer| layer.top as f32).collect();
     let mut lines = Lines::default();
 
-    // Of the last layer that has any part of the model: those of supports may be at other heights.
-    let mut bottom = 0.0;
-
     for (layer, &top) in layers.iter().zip(&layer_tops) {
         for (made, &own) in made.iter().zip(&layer.of_solids) {
-            made.add_lines(own, &mut lines, [top, top - bottom], plan.infill.scale);
+            made.add_lines(own, &mut lines, top, plan.infill.scale);
         }
 
         lines.end_layer();
-
-        if layer.has_model() {
-            bottom = top;
-        }
     }
 
     // It asks after so many lines, and not for each layer.
@@ -435,6 +453,33 @@ mod tests {
 
         assert!(has_brim("painted"));
         assert!(!has_brim("outer_only"));
+    }
+
+    #[test]
+    fn an_object_is_printed_with_its_own_settings() {
+        let plan = example().plan.unwrap();
+        let plan = change(&plan, &Changes::from([("brim_type", "no_brim".to_owned())])).unwrap();
+        let height = plan.infill.layer_height;
+
+        let sliced = |own: Changes| {
+            let beside = Object { settings: own.into(), places: vec![[40.0, 0.0]], ..Object::alone(cube()) };
+
+            slice(&[Object::alone(cube()), beside], &plan, TIME, &|_| false)
+        };
+
+        let with_brim = [("brim_type", "outer_only"), ("brim_width", "4")].map(|(key, text)| (key, text.to_owned()));
+        let (plain, finer) = (sliced(Changes::new()).unwrap(), format!("{}", height / 2.0));
+        let finer = sliced(Changes::from([("layer_height", finer)])).unwrap();
+
+        assert!(!plain.gcode.contains(";TYPE:Brim"));
+        assert!(sliced(with_brim.into()).unwrap().gcode.contains(";TYPE:Brim"));
+
+        // All but the first layer are two of the other.
+        assert_eq!(finer.layer_tops.len(), 2 * plain.layer_tops.len() - 1);
+
+        let error = sliced(Changes::from([("layer_height", "9".to_owned())])).err().unwrap();
+
+        assert!(error.starts_with("Cube: "), "{error}");
     }
 
     fn slice_alone(model: &Model, plan: &Plan) -> Result<Sliced, String> {

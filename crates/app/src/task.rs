@@ -115,7 +115,7 @@ mod web {
     use bytemuck::Zeroable;
     use crabslicer_gcode::Ear;
     use crabslicer_mesh::{Paint, TriangleMesh};
-    use crabslicer_profiles::Settings;
+    use crabslicer_profiles::{Settings, definition};
     use crabslicer_supports::Wish;
     use crabslicer_view::Lines;
     use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
@@ -200,9 +200,9 @@ mod web {
 
     /// The vertices, the triangles, the size, the name, the places, what is painted: the number of each triangle and its
     /// text, the shapes around it: whether supports are wanted there, the vertices, and the triangles, and the ears of its
-    /// brim: the place and the radius of each.
+    /// brim: the place and the radius of each, and its own settings: each key with its value after it.
     fn to_parts(object: &Object) -> Array {
-        let Object { model, paint, zones, ears, places } = object;
+        let Object { model, paint, zones, ears, settings, places } = object;
         let paint: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
 
         let zones = zones.iter().map(|(wish, mesh)| {
@@ -224,6 +224,7 @@ mod web {
             paint.join("\n").into(),
             zones.collect::<Array>().into(),
             Float32Array::from(&ears[..]).into(),
+            settings.iter().flat_map(|(key, text)| [*key, &text[..]]).map(JsValue::from).collect::<Array>().into(),
         ])
     }
 
@@ -265,11 +266,17 @@ mod web {
         let ears = floats(7);
         let ears = ears.as_chunks().0.iter().map(|&[x, y, radius]| Ear { at: [x, y], radius });
 
+        let settings = parts.get(8).unchecked_into::<Array>();
+        let settings: Vec<String> = settings.iter().filter_map(|text| text.as_string()).collect();
+        let settings =
+            settings.as_chunks().0.iter().filter_map(|[key, text]| Some((definition(key)?.key, text.clone())));
+
         Object {
             model,
             paint: paint.into(),
             zones: zones.collect(),
             ears: ears.collect(),
+            settings: Arc::new(settings.collect()),
             places: floats(4).as_chunks().0.to_vec(),
         }
     }

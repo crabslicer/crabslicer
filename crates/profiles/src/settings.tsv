@@ -6,17 +6,17 @@ activate_air_filtration_during_print	bools	faF			1
 activate_air_filtration_on_completion	bools	faF			1
 activate_chamber_temp_control	bools	fa			0
 adaptive_bed_mesh_margin	float	ma			0
-adaptive_infill_gradient	enum	pa		exponential=2|linear=0|quadratic=1	linear
-adaptive_infill_interior_density	percent	pa			5%
-adaptive_infill_mode	enum	pa		disabled=0|distance_warp=1|lobes=4|normal_x=7|normal_y=6|normal_z=5|smooth_blend=2|stepped_shells=3	disabled
+adaptive_infill_gradient	enum	pair		exponential=2|linear=0|quadratic=1	linear
+adaptive_infill_interior_density	percent	pair			5%
+adaptive_infill_mode	enum	pair		disabled=0|distance_warp=1|lobes=4|normal_x=7|normal_y=6|normal_z=5|smooth_blend=2|stepped_shells=3	disabled
 adaptive_pressure_advance	bools	faF			0
 adaptive_pressure_advance_bridges	floats	faF			0
 adaptive_pressure_advance_model	strings	faF			\"0,0,0\\n0,0,0\"
 adaptive_pressure_advance_overhangs	bools	faF			0
 additional_cooling_fan_speed	ints	faF			0
 additional_fan_full_speed_layer	ints	fa			0
-align_infill_direction_to_model	bool	pa			0
-alternate_extra_wall	bool	pa			0
+align_infill_direction_to_model	bool	pair			0
+alternate_extra_wall	bool	pair			0
 auxiliary_fan	bool	ma			0
 bbl_calib_mark_logo	bool	a			1
 bbl_use_printhost	bool	m			0
@@ -34,40 +34,40 @@ belt_frame_tilt_angle	float	ma			45
 belt_frame_tilt_decouple	bool	ma			0
 belt_printer	bool	ma			0
 belt_printer_infinite_y	bool	ma			1
-belt_purge_tower_object	bool	pa			0
+belt_purge_tower_object	bool	pai			0
 belt_purge_tower_width	float	pa			35
 belt_slice_rotation	enum	ma		none=0|x=1|y=2|z=3	x
 belt_slice_rotation_angle	float	ma			45
 belt_support_floor_offset	float	ma			0
 best_object_pos	point	ma			0.5,0.5
-bottom_color_penetration_layers	int	pa			0
-bottom_layer_direction	float	pa			-1
-bottom_shell_layers	int	pa			3
-bottom_shell_thickness	float	pa			0
-bottom_solid_infill_flow_ratio	float	pa			1
-bottom_surface_density	percent	pa			100%
-bottom_surface_filament_id	int	pa			0
-bottom_surface_fill_order	enum	pa		default=0|inward=2|outward=1	default
-bottom_surface_pattern	enum	pa		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	monotonic
-bridge_acceleration	floats_or_percents	panP	outer_wall_acceleration		50%
-bridge_angle	float	pa			0
-bridge_density	percent	pa			100%
-bridge_flow	float	pa			1
-bridge_line_width	float_or_percent	pa	nozzle_diameter		100%
-bridge_no_support	bool	pa			0
-bridge_speed	floats	panP			25
-brim_ears_detection_length	float	pa			1
-brim_ears_max_angle	float	pa			125
-brim_ears_outer_only	bool	pa			0
-brim_flow_ratio	float	pa			1
-brim_object_gap	float	pa			0
-brim_type	enum	pa		auto_brim=0|brim_ears=1|inner_only=4|leading_edge_only=7|no_brim=6|outer_and_inner=5|outer_only=3|painted=2	auto_brim
-brim_use_efc_outline	bool	pa			0
-brim_width	float	pa			0
+bottom_color_penetration_layers	int	pair			0
+bottom_layer_direction	float	pair			-1
+bottom_shell_layers	int	pair			3
+bottom_shell_thickness	float	pair			0
+bottom_solid_infill_flow_ratio	float	pair			1
+bottom_surface_density	percent	pair			100%
+bottom_surface_filament_id	int	pair			0
+bottom_surface_fill_order	enum	pair		default=0|inward=2|outward=1	default
+bottom_surface_pattern	enum	pair		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	monotonic
+bridge_acceleration	floats_or_percents	panPi	outer_wall_acceleration		50%
+bridge_angle	float	pair			0
+bridge_density	percent	pair			100%
+bridge_flow	float	pair			1
+bridge_line_width	float_or_percent	pair	nozzle_diameter		100%
+bridge_no_support	bool	pai			0
+bridge_speed	floats	panPir			25
+brim_ears_detection_length	float	pai			1
+brim_ears_max_angle	float	pai			125
+brim_ears_outer_only	bool	pai			0
+brim_flow_ratio	float	pai			1
+brim_object_gap	float	pai			0
+brim_type	enum	pai		auto_brim=0|brim_ears=1|inner_only=4|leading_edge_only=7|no_brim=6|outer_and_inner=5|outer_only=3|painted=2	auto_brim
+brim_use_efc_outline	bool	pai			0
+brim_width	float	pai			0
 build_plate_tilt_x	float	ma			0
 build_plate_tilt_y	float	ma			0
-calib_flowrate_topinfill_special_order	bool	pa			0
-center_of_surface_pattern	enum	pa		each_assembly=2|each_model=1|each_surface=0	each_surface
+calib_flowrate_topinfill_special_order	bool	pai			0
+center_of_surface_pattern	enum	pair		each_assembly=2|each_model=1|each_surface=0	each_surface
 chamber_minimal_temperature	ints	fa			0
 chamber_temperature	ints	fa			0
 change_extrusion_role_gcode	string	ma			
@@ -85,57 +85,57 @@ cool_plate_temp_initial_layer	ints	fa			35
 cooling_filter_enabled	bool	ma			0
 cooling_tube_length	float	ma			5
 cooling_tube_retraction	float	ma			91.5
-counterbore_hole_bridging	enum	pa		none=0|partiallybridge=1|sacrificiallayer=2	none
+counterbore_hole_bridging	enum	pair		none=0|partiallybridge=1|sacrificiallayer=2	none
 curr_bed_type	enum	ja		Cool Plate=1|Default Plate=0|Engineering Plate=2|High Temp Plate=3|Supertack Plate=6|Textured Cool Plate=5|Textured PEI Plate=4	Cool Plate
-default_acceleration	floats	panP			500
+default_acceleration	floats	panPi			500
 default_bed_type	string	m			
 default_filament_colour	strings	fa			\"\"
 default_filament_profile	strings	mex			
-default_jerk	floats	panP			0
-default_junction_deviation	floats	panP			0
+default_jerk	floats	panPi			0
+default_junction_deviation	floats	panPi			0
 default_nozzle_volume_type	enums	mx		E3D High Flow=5|Extra High Flow=6|High Flow=1|Hybrid=2|Standard=0|TPU High Flow=3	Standard
 default_print_profile	string	m			
 deretract_speed_extruder_change	floats	mn			0
 deretraction_speed	floats	maMx			0
-detect_narrow_internal_solid_infill	bool	pa			1
-detect_overhang_wall	bool	pa			1
-detect_thin_wall	bool	pa			0
+detect_narrow_internal_solid_infill	bool	pai			1
+detect_overhang_wall	bool	pair			1
+detect_thin_wall	bool	pair			0
 disable_m73	bool	ma			0
-dont_filter_internal_bridges	enum	pa		disabled=0|limited=1|nofilter=2	disabled
+dont_filter_internal_bridges	enum	pai		disabled=0|limited=1|nofilter=2	disabled
 dont_slow_down_outer_wall	bools	fa			0
 draft_shield	enum	pa		disabled=0|enabled=1	disabled
 during_print_exhaust_fan_speed	ints	faF			60
-elefant_foot_compensation	float	pa			0
-elefant_foot_compensation_layers	int	pa			1
-elefant_foot_layers_density	percent	pa			100%
+elefant_foot_compensation	float	pai			0
+elefant_foot_compensation_layers	int	pai			1
+elefant_foot_layers_density	percent	pai			100%
 emit_machine_limits_to_gcode	bool	ma			1
 enable_arc_fitting	enum	pa		disabled=0|enabled=1|sparse_infill=2	disabled
 enable_belt_purge_tower	bool	ma			0
-enable_extra_bridge_layer	enum	pa		apply_to_all=3|disabled=0|external_bridge_only=1|internal_bridge_only=2	disabled
+enable_extra_bridge_layer	enum	pai		apply_to_all=3|disabled=0|external_bridge_only=1|internal_bridge_only=2	disabled
 enable_filament_dynamic_map	bool	j			0
 enable_filament_ramming	bool	ma			1
 enable_long_retraction_when_cut	int	ma			0
 enable_mixed_color_sublayer	bool	pa			0
 enable_overhang_bridge_fan	bools	fa			1
-enable_overhang_speed	bools	panP			1
+enable_overhang_speed	bools	panPir			1
 enable_power_loss_recovery	enum	ma		disable=2|enable=1|printer_configuration=0	printer_configuration
 enable_pre_heating	bool	ma			0
 enable_pressure_advance	bools	faF			0
 enable_prime_tower	bool	pa			0
-enable_support	bool	pa			0
+enable_support	bool	pai			0
 enable_tower_interface_cooldown_during_tower	bool	pa			0
 enable_tower_interface_features	bool	pa			0
 enable_wrapping_detection	bool	pa			0
-enforce_support_layers	int	pa			0
+enforce_support_layers	int	pai			0
 eng_plate_temp	ints	fa			45
 eng_plate_temp_initial_layer	ints	fa			45
-ensure_vertical_shell_thickness	enum	pa		ensure_all=3|ensure_critical_only=1|ensure_moderate=2|none=0	ensure_all
+ensure_vertical_shell_thickness	enum	pair		ensure_all=3|ensure_critical_only=1|ensure_moderate=2|none=0	ensure_all
 exclude_object	bool	pa			0
 exclude_object_tolerance	float	pa			0.1
-extra_brim_width	float	pa			0
+extra_brim_width	float	pai			0
 extra_loading_move	float	ma			-2
-extra_perimeters_on_overhangs	bool	pa			0
-extra_solid_infills	string	pa			
+extra_perimeters_on_overhangs	bool	pair			0
+extra_solid_infills	string	pair			
 extruder_ams_count	strings	ae			
 extruder_bed_exclude_volumes	strings	ma			\"\"
 extruder_clearance_dist_to_rod	float	ma			40
@@ -190,10 +190,10 @@ filament_flush_temp	ints	fanF			0
 filament_flush_temp_fast	ints	fan			0
 filament_flush_volumetric_speed	floats	fanF			0
 filament_ids	strings	ae			
-filament_ironing_flow	percents	fanF			nil
-filament_ironing_inset	floats	fanF			nil
-filament_ironing_spacing	floats	fanF			nil
-filament_ironing_speed	floats	fanF			nil
+filament_ironing_flow	percents	fanFir			nil
+filament_ironing_inset	floats	fanFir			nil
+filament_ironing_spacing	floats	fanFir			nil
+filament_ironing_speed	floats	fanFir			nil
 filament_is_mixed	bools	ja			0
 filament_is_support	bools	fa			0
 filament_loading_speed	floats	fa			28
@@ -267,35 +267,35 @@ filament_z_hop	floats	fnFo			nil
 filament_z_hop_types	enums	fnFo		Auto Lift=0|Normal Lift=1|Slope Lift=2|Spiral Lift=3	nil
 file_start_gcode	string	ma			
 filename_format	string	pa			{input_filename_base}_{filament_type[initial_tool]}_{print_time}.gcode
-fill_multiline	int	pa			1
-filter_out_gap_fill	float	pa			0
-first_layer_flow_ratio	float	pa			1
+fill_multiline	int	pair			1
+filter_out_gap_fill	float	pair			0
+first_layer_flow_ratio	float	pair			1
 first_layer_print_sequence	ints	a			0
 first_x_layer_fan_speed	floats	fa			0
 flashforge_serial_number	string	m			
-flush_into_infill	bool	pa			0
-flush_into_objects	bool	pa			0
-flush_into_support	bool	pa			1
+flush_into_infill	bool	pai			0
+flush_into_objects	bool	pai			0
+flush_into_support	bool	pai			1
 flush_multiplier	floats	ja			0.3
 flush_multiplier_fast	floats	ja			1.2
 flush_volumes_matrix	floats	ja			0,280,280,280,280,0,280,280,280,280,0,280,280,280,280,0
 flush_volumes_vector	floats	ja			140,140,140,140,140,140,140,140
 full_fan_speed_layer	ints	fa			0
-fuzzy_skin	enum	pa		all=3|allwalls=4|disabled_fuzzy=5|external=1|hole=2|none=0	disabled_fuzzy
-fuzzy_skin_first_layer	bool	pa			0
-fuzzy_skin_layers_between_ripple_offset	int	pa			1
-fuzzy_skin_mode	enum	pa		combined=2|displacement=0|extrusion=1	displacement
-fuzzy_skin_noise_type	enum	pa		billow=2|classic=0|perlin=1|ridgedmulti=3|ripple=5|voronoi=4	classic
-fuzzy_skin_octaves	int	pa			4
-fuzzy_skin_persistence	float	pa			0.5
-fuzzy_skin_point_distance	float	pa			0.3
-fuzzy_skin_ripple_offset	percent	pa			50%
-fuzzy_skin_ripples_per_layer	int	pa			15
-fuzzy_skin_scale	float	pa			1
-fuzzy_skin_thickness	float	pa			0.2
-gap_fill_flow_ratio	float	pa			1
-gap_fill_target	enum	pa		everywhere=0|nowhere=2|topbottom=1	nowhere
-gap_infill_speed	floats	panP			30
+fuzzy_skin	enum	pair		all=3|allwalls=4|disabled_fuzzy=5|external=1|hole=2|none=0	disabled_fuzzy
+fuzzy_skin_first_layer	bool	pair			0
+fuzzy_skin_layers_between_ripple_offset	int	pair			1
+fuzzy_skin_mode	enum	pair		combined=2|displacement=0|extrusion=1	displacement
+fuzzy_skin_noise_type	enum	pair		billow=2|classic=0|perlin=1|ridgedmulti=3|ripple=5|voronoi=4	classic
+fuzzy_skin_octaves	int	pair			4
+fuzzy_skin_persistence	float	pair			0.5
+fuzzy_skin_point_distance	float	pair			0.3
+fuzzy_skin_ripple_offset	percent	pair			50%
+fuzzy_skin_ripples_per_layer	int	pair			15
+fuzzy_skin_scale	float	pair			1
+fuzzy_skin_thickness	float	pair			0.2
+gap_fill_flow_ratio	float	pair			1
+gap_fill_target	enum	pai		everywhere=0|nowhere=2|topbottom=1	nowhere
+gap_infill_speed	floats	panPir			30
 gcode_add_line_number	bool	pa			0
 gcode_comments	bool	pa			0
 gcode_flavor	enum	ma		klipper=1|mach3=9|machinekit=10|makerware=7|marlin=0|marlin2=4|no-extrusion=12|repetier=3|reprap=5|reprapfirmware=2|sailfish=8|smoothie=11|teacup=6	marlin
@@ -306,16 +306,16 @@ gcode_remap_z	enum	ma		neg_x=3|neg_y=4|neg_z=5|pos_x=0|pos_y=1|pos_z=2|rev_x=6|r
 gcode_skip_config_block	bool	ma			0
 grab_length	floats	ma			0
 group_algo_with_time	bool	m			0
-gyroid_optimized	bool	pa			0
+gyroid_optimized	bool	pair			0
 has_filament_switcher	bool	j			0
 has_scarf_joint_seam	bool	a			0
 head_wrap_detect_zone	points	mae			
 high_current_on_filament_swap	bool	ma			0
 high_precision_gcode	bool	pa			0
-hole_to_polyhole	bool	pa			0
-hole_to_polyhole_max_edges	int	pa			50
-hole_to_polyhole_threshold	float_or_percent	pa			0.01
-hole_to_polyhole_twisted	bool	pa			1
+hole_to_polyhole	bool	pair			0
+hole_to_polyhole_max_edges	int	pair			50
+hole_to_polyhole_threshold	float_or_percent	pair			0.01
+hole_to_polyhole_twisted	bool	pair			1
 host_type	enum	m		3dprinteros=15|astrobox=6|crealityprint=10|duet=3|elegoolink=14|esp3d=9|flashair=5|flashforge=12|mks=8|moonraker=16|obico=11|octoprint=2|prusaconnect=1|prusalink=0|repetier=7|simplyprint=13|ultimaker=4	octoprint
 hot_plate_temp	ints	fa			45
 hot_plate_temp_initial_layer	ints	fa			45
@@ -325,91 +325,91 @@ idle_temperature	ints	fa			0
 imex_carriage_margin	float	ma			0
 imex_firmware_managed_zones	bool	ma			0
 imex_gantry_count	int	ma			1
-imex_head_filament_map	string	pa			
+imex_head_filament_map	string	pai			
 imex_mode_active_tools	strings	mae			
 imex_mode_gcodes	strings	mae			
 imex_mode_names	strings	mae			
 imex_nozzle_clearance_x	float	ma			30
 imex_nozzle_clearance_y	float	ma			30
-imex_parallel_mode	string	pa			primary
+imex_parallel_mode	string	pai			primary
 imex_tool_layout	enum	ma		front-left=0|front-right=1|rear-left=2|rear-right=3	front-left
 imex_tools_per_gantry	int	ma			2
 imex_viz_theme	enum	ma		deuteranopia=1|high_contrast=3|standard=0|tritanopia=2	standard
 independent_support_layer_height	bool	pa			1
-infill_anchor	float_or_percent	pa	sparse_infill_line_width		400%
-infill_anchor_max	float_or_percent	pa	sparse_infill_line_width		20
-infill_combination	bool	pa			0
-infill_combination_max_layer_height	float_or_percent	pa			100%
-infill_complete_top	bool	pa			0
-infill_direction	float	pa			45
-infill_jerk	floats	panP			9
-infill_lock_depth	float	pa			1
-infill_overhang_angle	float	pa			60
-infill_shift_step	float	pa			0.4
-infill_wall_overlap	percent	pa	inner_wall_line_width		15%
+infill_anchor	float_or_percent	pair	sparse_infill_line_width		400%
+infill_anchor_max	float_or_percent	pair	sparse_infill_line_width		20
+infill_combination	bool	pair			0
+infill_combination_max_layer_height	float_or_percent	pair			100%
+infill_complete_top	bool	pair			0
+infill_direction	float	pair			45
+infill_jerk	floats	panPi			9
+infill_lock_depth	float	pair			1
+infill_overhang_angle	float	pair			60
+infill_shift_step	float	pair			0.4
+infill_wall_overlap	percent	pair	inner_wall_line_width		15%
 inherits	string	pfm			
-initial_layer_acceleration	floats	panP			300
+initial_layer_acceleration	floats	panPi			300
 initial_layer_fan_speed	ints	fa			-1
 initial_layer_infill_speed	floats	panP			60
-initial_layer_jerk	floats	panP			9
+initial_layer_jerk	floats	panPi			9
 initial_layer_line_width	float_or_percent	pa	nozzle_diameter		0
-initial_layer_min_bead_width	percent	pa			85%
+initial_layer_min_bead_width	percent	pai			85%
 initial_layer_print_height	float	pa			0.2
 initial_layer_speed	floats	panP			30
 initial_layer_travel_acceleration	floats_or_percents	panP	travel_acceleration		100%
 initial_layer_travel_jerk	floats_or_percents	panP	travel_jerk		100%
 initial_layer_travel_speed	floats_or_percents	panP	travel_speed		100%
-inner_wall_acceleration	floats	panP			10000
-inner_wall_filament_id	int	pa			0
-inner_wall_flow_ratio	float	pa			1
-inner_wall_jerk	floats	panP			9
-inner_wall_line_width	float_or_percent	pa	nozzle_diameter		0
-inner_wall_speed	floats	panP			60
+inner_wall_acceleration	floats	panPi			10000
+inner_wall_filament_id	int	pair			0
+inner_wall_flow_ratio	float	pair			1
+inner_wall_jerk	floats	panPi			9
+inner_wall_line_width	float_or_percent	pair	nozzle_diameter		0
+inner_wall_speed	floats	panPir			60
 input_shaping_damp_x	float	ma			0.1
 input_shaping_damp_y	float	ma			0.1
 input_shaping_emit	bool	ma			0
 input_shaping_freq_x	float	ma			0
 input_shaping_freq_y	float	ma			0
 input_shaping_type	enum	ma		2HUMP_EI=8|3HUMP_EI=10|DAA=11|Default=0|Disable=12|EI=6|EI2=7|EI3=9|MZV=1|ZV=2|ZVD=3|ZVDD=4|ZVDDD=5	Default
-interface_shells	bool	pa			0
-interlocking_beam	bool	pa			0
-interlocking_beam_layer_count	int	pa			2
-interlocking_beam_width	float	pa			0.8
-interlocking_boundary_avoidance	int	pa			2
-interlocking_depth	int	pa			2
-interlocking_orientation	float	pa			22.5
-internal_bridge_angle	float	pa			0
-internal_bridge_density	percent	pa			100%
+interface_shells	bool	pai			0
+interlocking_beam	bool	pai			0
+interlocking_beam_layer_count	int	pai			2
+interlocking_beam_width	float	pai			0.8
+interlocking_boundary_avoidance	int	pai			2
+interlocking_depth	int	pai			2
+interlocking_orientation	float	pai			22.5
+internal_bridge_angle	float	pair			0
+internal_bridge_density	percent	pai			100%
 internal_bridge_fan_speed	ints	fa			-1
-internal_bridge_flow	float	pa			1
-internal_bridge_speed	floats_or_percents	panP	bridge_speed		150%
-internal_solid_filament_id	int	pa			0
-internal_solid_infill_acceleration	floats_or_percents	panP	default_acceleration		100%
-internal_solid_infill_flow_ratio	float	pa			1
-internal_solid_infill_line_width	float_or_percent	pa	nozzle_diameter		0
-internal_solid_infill_pattern	enum	pa		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	monotonic
-internal_solid_infill_speed	floats	panP			100
-ironing_angle	float	pa			0
-ironing_angle_fixed	bool	pa			0
+internal_bridge_flow	float	pair			1
+internal_bridge_speed	floats_or_percents	panPir	bridge_speed		150%
+internal_solid_filament_id	int	pair			0
+internal_solid_infill_acceleration	floats_or_percents	panPi	default_acceleration		100%
+internal_solid_infill_flow_ratio	float	pair			1
+internal_solid_infill_line_width	float_or_percent	pair	nozzle_diameter		0
+internal_solid_infill_pattern	enum	pair		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	monotonic
+internal_solid_infill_speed	floats	panPir			100
+ironing_angle	float	pair			0
+ironing_angle_fixed	bool	pair			0
 ironing_expansion	float	p			0
 ironing_fan_speed	ints	fa			-1
-ironing_flow	percent	pa	layer_height		10%
-ironing_inset	float	pa			0
-ironing_pattern	enum	pa		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	rectilinear
-ironing_spacing	float	pa			0.1
-ironing_speed	float	pa			20
-ironing_type	enum	pa		no ironing=0|solid=3|top=1|topmost=2	no ironing
+ironing_flow	percent	pair	layer_height		10%
+ironing_inset	float	pair			0
+ironing_pattern	enum	pair		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	rectilinear
+ironing_spacing	float	pair			0.1
+ironing_speed	float	pair			20
+ironing_type	enum	pair		no ironing=0|solid=3|top=1|topmost=2	no ironing
 is_imex	bool	ma			0
-is_infill_first	bool	pa			0
-lateral_lattice_angle_1	float	pa			-45
-lateral_lattice_angle_2	float	pa			45
+is_infill_first	bool	pair			0
+lateral_lattice_angle_1	float	pair			-45
+lateral_lattice_angle_2	float	pair			45
 layer_change_gcode	string	ma			
-layer_height	float	pa			0.2
-leading_brim_length	float	pa			0
-lightning_overhang_angle	float	pa			45
-lightning_prune_angle	float	pa			45
-lightning_straightening_angle	float	pa			45
-line_width	float_or_percent	pa	nozzle_diameter		0
+layer_height	float	pai			0.2
+leading_brim_length	float	pai			0
+lightning_overhang_angle	float	pair			45
+lightning_prune_angle	float	pair			45
+lightning_straightening_angle	float	pair			45
+line_width	float_or_percent	pai	nozzle_diameter		0
 long_retractions_when_cut	bools	maMx			0
 long_retractions_when_ec	bools	fanF			0
 machine_bed_mass_Y	float	ma			0
@@ -441,27 +441,27 @@ machine_prepare_compensation_time	float	ma			260
 machine_start_gcode	string	ma			G28 ; home all axes\\nG1 Z5 F5000 ; lift nozzle\\n
 machine_tool_change_time	float	ma			0
 machine_unload_filament_time	float	ma			0
-make_overhang_printable	bool	pa			0
-make_overhang_printable_angle	float	pa			55
-make_overhang_printable_hole_size	float	pa			0
+make_overhang_printable	bool	pair			0
+make_overhang_printable_angle	float	pai			55
+make_overhang_printable_hole_size	float	pai			0
 manual_filament_change	bool	ma			0
 master_extruder_id	int	ma			1
-max_bridge_length	float	pa			10
+max_bridge_length	float	pai			10
 max_layer_height	floats	max			0
 max_resonance_avoidance_speed	float	ma			120
 max_travel_detour_distance	float_or_percent	pa			0
 max_volumetric_extrusion_rate_slope	float	pa			0
 max_volumetric_extrusion_rate_slope_segment_length	float	pa			3
-min_bead_width	percent	pa			85%
-min_feature_size	percent	pa			25%
+min_bead_width	percent	pai			85%
+min_feature_size	percent	pai			25%
 min_layer_height	floats	max			0.07
-min_length_factor	float	pa			0.5
+min_length_factor	float	pai			0.5
 min_resonance_avoidance_speed	float	ma			70
 min_skirt_length	float	pa			0
-min_width_top_surface	float_or_percent	pa	inner_wall_line_width		300%
-minimum_sparse_infill_area	float	pa			15
-mmu_segmented_region_interlocking_depth	float	pa			0
-mmu_segmented_region_max_width	float	pa			0
+min_width_top_surface	float_or_percent	pair	inner_wall_line_width		300%
+minimum_sparse_infill_area	float	pair			15
+mmu_segmented_region_interlocking_depth	float	pai			0
+mmu_segmented_region_max_width	float	pai			0
 notes	string	pa			
 nozzle_diameter	floats	max			0.4
 nozzle_flush_dataset	ints	manMx			0
@@ -474,27 +474,27 @@ nozzle_temperature_range_low	ints	faF			190
 nozzle_type	enums	manMx		brass=4|hardened_steel=1|stainless_steel=2|tungsten_carbide=3|undefine=0	undefine
 nozzle_volume	floats	manMx			0
 nozzle_volume_type	enums	ja		E3D High Flow=5|Extra High Flow=6|High Flow=1|Hybrid=2|Standard=0|TPU High Flow=3	Standard
-only_one_wall_first_layer	bool	pa			0
-only_one_wall_top	bool	pa			0
+only_one_wall_first_layer	bool	pair			0
+only_one_wall_top	bool	pair			0
 ooze_prevention	bool	pa			0
 other_layers_print_sequence	ints	a			0
 other_layers_print_sequence_nums	int	a			0
-outer_wall_acceleration	floats	panP			500
-outer_wall_filament_id	int	pa			0
-outer_wall_flow_ratio	float	pa			1
-outer_wall_jerk	floats	panP			9
-outer_wall_line_width	float_or_percent	pa	nozzle_diameter		0
-outer_wall_speed	floats	panP			60
-overhang_1_4_speed	floats_or_percents	panP	outer_wall_speed		0
-overhang_2_4_speed	floats_or_percents	panP	outer_wall_speed		0
-overhang_3_4_speed	floats_or_percents	panP	outer_wall_speed		0
-overhang_4_4_speed	floats_or_percents	panP	outer_wall_speed		0
+outer_wall_acceleration	floats	panPi			500
+outer_wall_filament_id	int	pair			0
+outer_wall_flow_ratio	float	pair			1
+outer_wall_jerk	floats	panPi			9
+outer_wall_line_width	float_or_percent	pair	nozzle_diameter		0
+outer_wall_speed	floats	panPir			60
+overhang_1_4_speed	floats_or_percents	panPir	outer_wall_speed		0
+overhang_2_4_speed	floats_or_percents	panPir	outer_wall_speed		0
+overhang_3_4_speed	floats_or_percents	panPir	outer_wall_speed		0
+overhang_4_4_speed	floats_or_percents	panPir	outer_wall_speed		0
 overhang_fan_speed	ints	fa			100
 overhang_fan_threshold	enums	fa		0%=0|10%=1|25%=2|50%=3|75%=4|95%=5	95%
-overhang_flow_ratio	float	pa			1
-overhang_reverse	bool	pa			0
-overhang_reverse_internal_only	bool	pa			0
-overhang_reverse_threshold	float_or_percent	pa	line_width		50%
+overhang_flow_ratio	float	pair			1
+overhang_reverse	bool	pair			0
+overhang_reverse_internal_only	bool	pair			0
+overhang_reverse_threshold	float_or_percent	pair	line_width		50%
 parallel_printheads_bed_exclude_areas	strings	mae			
 parallel_printheads_count	int	ma			1
 parking_pos_retraction	float	ma			92
@@ -504,8 +504,8 @@ pellet_modded_printer	bool	m			0
 physical_extruder_map	ints	ma			0
 plugins	strings	pe			
 post_process	strings	pae			
-precise_outer_wall	bool	pa			1
-precise_z_height	bool	pa			0
+precise_outer_wall	bool	pair			1
+precise_z_height	bool	pai			0
 preferred_orientation	float	ma			0
 preheat_steps	int	pa			1
 preheat_time	float	pa			30
@@ -518,9 +518,9 @@ prime_tower_skip_points	bool	pa			1
 prime_tower_width	float	pa			60
 prime_volume	float	pa			45
 prime_volume_mode	enum	ja		Default=0|Fast=2|Saving=1	Default
-print_extruder_id	ints	paP			1
-print_extruder_variant	strings	paP			\"Direct Drive Standard\"
-print_flow_ratio	float	pa			1
+print_extruder_id	ints	paPir			1
+print_extruder_variant	strings	paPir			\"Direct Drive Standard\"
+print_flow_ratio	float	pair			1
 print_host	string	m			
 print_host_webui	string	m			
 print_order	enum	pa		as_obj_list=1|best_of=2|default=0|snake=3	default
@@ -549,15 +549,15 @@ printhost_user	string	m
 printing_by_object_gcode	string	ma			
 process_change_extrusion_role_gcode	string	pa			
 purge_in_prime_tower	bool	ma			1
-raft_contact_distance	float	pa			0.1
-raft_expansion	float	pa			1.5
-raft_first_layer_density	percent	pa			90%
-raft_first_layer_expansion	float	pa			2
-raft_layers	int	pa			0
+raft_contact_distance	float	pai			0.1
+raft_expansion	float	pai			1.5
+raft_first_layer_density	percent	pai			90%
+raft_first_layer_expansion	float	pai			2
+raft_layers	int	pai			0
 reduce_crossing_wall	bool	pa			0
 reduce_fan_stop_start_freq	bools	fa			0
 reduce_infill_retraction	bool	pa			0
-relative_bridge_angle	bool	pa			0
+relative_bridge_angle	bool	pair			0
 required_nozzle_HRC	ints	fa			0
 resolution	float	pa			0.01
 resonance_avoidance	bool	ma			0
@@ -575,122 +575,122 @@ retraction_distances_when_ec	floats	fanF			10
 retraction_length	floats	maMx			0.8
 retraction_minimum_travel	floats	maMx			2
 retraction_speed	floats	maMx			30
-role_based_wipe_speed	bool	pa			1
+role_based_wipe_speed	bool	pair			1
 scan_first_layer	bool	ma			0
-scarf_angle_threshold	int	pa			155
-scarf_joint_flow_ratio	float	pa			1
-scarf_joint_speed	float_or_percent	pa			100%
-scarf_overhang_threshold	percent	pa			40%
-seam_gap	float_or_percent	pa			10%
-seam_position	enum	pa		aligned=1|aligned_back=2|back=3|nearest=0|random=4	aligned
-seam_slope_conditional	bool	pa			0
-seam_slope_entire_loop	bool	pa			0
-seam_slope_inner_walls	bool	pa			0
-seam_slope_min_length	float	pa			20
-seam_slope_start_height	float_or_percent	pa	layer_height		0
-seam_slope_steps	int	pa			10
-seam_slope_type	enum	pa		all=2|external=1|none=0	none
-separated_infills	bool	pa			0
-set_other_flow_ratios	bool	pa			0
+scarf_angle_threshold	int	pair			155
+scarf_joint_flow_ratio	float	pair			1
+scarf_joint_speed	float_or_percent	pair			100%
+scarf_overhang_threshold	percent	pair			40%
+seam_gap	float_or_percent	pair			10%
+seam_position	enum	pai		aligned=1|aligned_back=2|back=3|nearest=0|random=4	aligned
+seam_slope_conditional	bool	pair			0
+seam_slope_entire_loop	bool	pair			0
+seam_slope_inner_walls	bool	pair			0
+seam_slope_min_length	float	pair			20
+seam_slope_start_height	float_or_percent	pair	layer_height		0
+seam_slope_steps	int	pair			10
+seam_slope_type	enum	pair		all=2|external=1|none=0	none
+separated_infills	bool	pair			0
+set_other_flow_ratios	bool	pai			0
 single_extruder_multi_material	bool	ma			1
 single_extruder_multi_material_priming	bool	pa			0
 single_loop_draft_shield	bool	pa			0
-skeleton_infill_density	percent	pa			25%
-skeleton_infill_line_width	float_or_percent	pa	nozzle_diameter		100%
-skin_infill_density	percent	pa			25%
-skin_infill_depth	float	pa			2
-skin_infill_line_width	float_or_percent	pa	nozzle_diameter		100%
+skeleton_infill_density	percent	pair			25%
+skeleton_infill_line_width	float_or_percent	pair	nozzle_diameter		100%
+skin_infill_density	percent	pair			25%
+skin_infill_depth	float	pair			2
+skin_infill_line_width	float_or_percent	pair	nozzle_diameter		100%
 skirt_distance	float	pa			2
 skirt_height	int	pa			1
 skirt_loops	int	pa			1
 skirt_speed	float	pa			50
-skirt_start_angle	float	pa			-135
+skirt_start_angle	float	pai			-135
 skirt_type	enum	pa		combined=0|perobject=1	combined
-slice_closing_radius	float	pa			0.049
-slicing_mode	enum	pa		close_holes=2|even_odd=1|regular=0	regular
+slice_closing_radius	float	pai			0.049
+slicing_mode	enum	pai		close_holes=2|even_odd=1|regular=0	regular
 slicing_pipeline_plugin	strings	pae			
 slow_down_for_layer_cooling	bools	fa			1
 slow_down_layer_time	floats	fa			5
 slow_down_layers	int	pa			0
 slow_down_min_speed	floats	fa			10
-slowdown_for_curled_perimeters	bools	panP			0
-small_area_infill_flow_compensation	bool	pa			0
+slowdown_for_curled_perimeters	bools	panPir			0
+small_area_infill_flow_compensation	bool	pair			0
 small_area_infill_flow_compensation_model	strings	pa			0,0;\"\\n0.2,0.4444\";\"\\n0.4,0.6145\";\"\\n0.6,0.7059\";\"\\n0.8,0.7619\";\"\\n1.5,0.8571\";\"\\n2,0.8889\";\"\\n3,0.9231\";\"\\n5,0.9520\";\"\\n10,1\"
-small_perimeter_speed	floats_or_percents	panP	outer_wall_speed		50%
-small_perimeter_threshold	floats	panP			0
-small_support_perimeter_speed	floats_or_percents	paP	support_speed		50%
-small_support_perimeter_threshold	floats	paP			0
-solid_infill_direction	float	pa			45
-solid_infill_rotate_template	string	pa			
-sparse_infill_acceleration	floats_or_percents	panP	default_acceleration		100%
-sparse_infill_density	percent	pa			20%
-sparse_infill_filament_id	int	pa			0
-sparse_infill_flow_ratio	float	pa			1
-sparse_infill_line_width	float_or_percent	pa	nozzle_diameter		0
-sparse_infill_pattern	enum	pa		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	crosshatch
-sparse_infill_rotate_template	string	pa			
-sparse_infill_smooth_factor	percent	pa			0%
-sparse_infill_speed	floats	panP			100
+small_perimeter_speed	floats_or_percents	panPir	outer_wall_speed		50%
+small_perimeter_threshold	floats	panPir			0
+small_support_perimeter_speed	floats_or_percents	paPi	support_speed		50%
+small_support_perimeter_threshold	floats	paPi			0
+solid_infill_direction	float	pair			45
+solid_infill_rotate_template	string	pair			
+sparse_infill_acceleration	floats_or_percents	panPi	default_acceleration		100%
+sparse_infill_density	percent	pair			20%
+sparse_infill_filament_id	int	pair			0
+sparse_infill_flow_ratio	float	pair			1
+sparse_infill_line_width	float_or_percent	pair	nozzle_diameter		0
+sparse_infill_pattern	enum	pair		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	crosshatch
+sparse_infill_rotate_template	string	pair			
+sparse_infill_smooth_factor	percent	pair			0%
+sparse_infill_speed	floats	panPir			100
 spiral_finishing_flow_ratio	float	pa			0
 spiral_mode	bool	pa			0
 spiral_mode_max_xy_smoothing	float_or_percent	pa	nozzle_diameter		200%
 spiral_mode_smooth	bool	pa			0
 spiral_starting_flow_ratio	float	pa			0
-staggered_inner_seams	bool	pa			0
+staggered_inner_seams	bool	pai			0
 standby_temperature_delta	int	pa			-5
 start_end_points	points	a			30x-3,54x245
 supertack_plate_temp	ints	fa			35
 supertack_plate_temp_initial_layer	ints	fa			35
 support_air_filtration	bool	ma			1
-support_angle	float	pa			0
-support_base_pattern	enum	pa		default=0|hollow=5|honeycomb=3|lightning=4|rectilinear=1|rectilinear-grid=2	default
-support_base_pattern_spacing	float	pa			2.5
-support_bottom_interface_spacing	float	pa			0.5
-support_bottom_z_distance	float	pa			0.2
+support_angle	float	pai			0
+support_base_pattern	enum	pai		default=0|hollow=5|honeycomb=3|lightning=4|rectilinear=1|rectilinear-grid=2	default
+support_base_pattern_spacing	float	pai			2.5
+support_bottom_interface_spacing	float	pai			0.5
+support_bottom_z_distance	float	pai			0.2
 support_chamber_temp_control	bool	ma			1
 support_cooling_filter	bool	ma			0
-support_critical_regions_only	bool	pa			0
-support_expansion	float	pa			0
+support_critical_regions_only	bool	pai			0
+support_expansion	float	pai			0
 support_fast_purge_mode	bool	ma			0
-support_filament	int	pa			0
-support_flow_ratio	float	pa			1
-support_interface_bottom_layers	int	pa			0
-support_interface_filament	int	pa			0
-support_interface_flow_ratio	float	pa			1
-support_interface_loop_pattern	bool	pa			0
-support_interface_not_for_body	bool	pa			1
-support_interface_pattern	enum	pa		auto=0|concentric=2|grid=5|rectilinear=1|rectilinear_interlaced=4|spiralinset=3	auto
-support_interface_spacing	float	pa			0.5
-support_interface_speed	floats	panP			80
-support_interface_top_layers	int	pa			3
-support_ironing	bool	pa			0
-support_ironing_flow	percent	pa	layer_height		10%
-support_ironing_pattern	enum	pa		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	rectilinear
-support_ironing_spacing	float	pa			0.1
-support_line_width	float_or_percent	pa	nozzle_diameter		0
+support_filament	int	pai			0
+support_flow_ratio	float	pai			1
+support_interface_bottom_layers	int	pai			0
+support_interface_filament	int	pai			0
+support_interface_flow_ratio	float	pai			1
+support_interface_loop_pattern	bool	pai			0
+support_interface_not_for_body	bool	pai			1
+support_interface_pattern	enum	pai		auto=0|concentric=2|grid=5|rectilinear=1|rectilinear_interlaced=4|spiralinset=3	auto
+support_interface_spacing	float	pai			0.5
+support_interface_speed	floats	panPi			80
+support_interface_top_layers	int	pai			3
+support_ironing	bool	pai			0
+support_ironing_flow	percent	pai	layer_height		10%
+support_ironing_pattern	enum	pai		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	rectilinear
+support_ironing_spacing	float	pai			0.1
+support_line_width	float_or_percent	pai	nozzle_diameter		0
 support_material_interface_fan_speed	ints	fa			-1
 support_multi_bed_types	bool	ma			0
-support_object_first_layer_gap	float	pa			0.2
+support_object_first_layer_gap	float	pai			0.2
 support_object_skip_flush	bool	ma			0
-support_object_xy_distance	float	pa			0.35
-support_on_build_plate_only	bool	pa			0
+support_object_xy_distance	float	pai			0.35
+support_on_build_plate_only	bool	pai			0
 support_parallel_printheads	bool	ma			0
-support_remove_small_overhang	bool	pa			1
-support_speed	floats	panP			80
-support_style	enum	pa		default=0|grid=1|organic=3|snug=2|tree_hybrid=6|tree_slim=4|tree_strong=5	default
-support_threshold_angle	int	pa			30
-support_threshold_overlap	float_or_percent	pa			50%
-support_top_z_distance	float	pa			0.2
-support_type	enum	pa		normal(auto)=0|normal(manual)=2|tree(auto)=1|tree(manual)=3	normal(auto)
-symmetric_infill_y_axis	bool	pa			0
+support_remove_small_overhang	bool	pai			1
+support_speed	floats	panPi			80
+support_style	enum	pai		default=0|grid=1|organic=3|snug=2|tree_hybrid=6|tree_slim=4|tree_strong=5	default
+support_threshold_angle	int	pai			30
+support_threshold_overlap	float_or_percent	pai			50%
+support_top_z_distance	float	pai			0.2
+support_type	enum	pai		normal(auto)=0|normal(manual)=2|tree(auto)=1|tree(manual)=3	normal(auto)
+symmetric_infill_y_axis	bool	pair			0
 temperature_vitrification	ints	fa			100
 template_custom_gcode	string	ma			
 textured_cool_plate_temp	ints	fa			40
 textured_cool_plate_temp_initial_layer	ints	fa			40
 textured_plate_temp	ints	fa			45
 textured_plate_temp_initial_layer	ints	fa			45
-thick_bridges	bool	pa			0
-thick_internal_bridges	bool	pa			1
+thick_bridges	bool	pai			0
+thick_internal_bridges	bool	pai			1
 thumbnails	string	ma			48x48/PNG,300x300/PNG
 thumbnails_format	enum	m		BTT_TFT=3|COLPIC=4|JPG=1|PNG=0|QOI=2	PNG
 time_cost	float	ma			0
@@ -700,65 +700,65 @@ tool_change_on_wipe_tower	bool	ma			0
 toolchange_cyclic_first_layer	bool	pa			0
 toolchange_cyclic_order	string	pa			
 toolchange_ordering	enum	pa		cyclic=1|default=0	default
-top_bottom_infill_wall_overlap	percent	pa	inner_wall_line_width		25%
-top_color_penetration_layers	int	pa			0
-top_layer_direction	float	pa			-1
-top_shell_layers	int	pa			4
-top_shell_thickness	float	pa			0.6
-top_solid_infill_flow_ratio	floats	panP			1
-top_surface_acceleration	floats	panP			500
-top_surface_density	percent	pa			100%
-top_surface_expansion	float	pa			0
-top_surface_expansion_direction	enum	pa		inward=1|inward_and_outward=0|outward=2	inward_and_outward
-top_surface_expansion_margin	float	pa			0
-top_surface_filament_id	int	pa			0
-top_surface_fill_order	enum	pa		default=0|inward=2|outward=1	default
-top_surface_jerk	floats	panP			9
-top_surface_line_width	float_or_percent	pa	nozzle_diameter		0
-top_surface_pattern	enum	pa		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	monotonicline
-top_surface_speed	floats	panP			100
-travel_acceleration	floats	panP			10000
-travel_jerk	floats	panP			12
+top_bottom_infill_wall_overlap	percent	pair	inner_wall_line_width		25%
+top_color_penetration_layers	int	pair			0
+top_layer_direction	float	pair			-1
+top_shell_layers	int	pair			4
+top_shell_thickness	float	pair			0.6
+top_solid_infill_flow_ratio	floats	panPir			1
+top_surface_acceleration	floats	panPi			500
+top_surface_density	percent	pair			100%
+top_surface_expansion	float	pair			0
+top_surface_expansion_direction	enum	pair		inward=1|inward_and_outward=0|outward=2	inward_and_outward
+top_surface_expansion_margin	float	pair			0
+top_surface_filament_id	int	pair			0
+top_surface_fill_order	enum	pair		default=0|inward=2|outward=1	default
+top_surface_jerk	floats	panPi			9
+top_surface_line_width	float_or_percent	pair	nozzle_diameter		0
+top_surface_pattern	enum	pair		3dhoneycomb=17|adaptivecubic=12|alignedrectilinear=3|archimedeanchords=27|concentric=24|crosshatch=20|crosszag=5|cubic=11|grid=8|gyroid=23|hilbertcurve=26|honeycomb=16|lateral-honeycomb=18|lateral-lattice=19|lightning=15|line=7|lockedzag=6|monotonic=0|monotonicline=1|octagramspiral=28|quartercubic=13|rectilinear=2|spiralinset=25|supportcubic=14|tpmsd=21|tpmsfk=22|tri-hexagon=10|triangles=9|zigzag=4	monotonicline
+top_surface_speed	floats	panPir			100
+travel_acceleration	floats	panPi			10000
+travel_jerk	floats	panPi			12
 travel_slope	floats	maMx			3
 travel_speed	floats	panP			120
 travel_speed_z	floats	panP			0
-tree_support_angle_slow	float	pa			25
-tree_support_auto_brim	bool	pa			1
-tree_support_branch_angle	float	pa			40
-tree_support_branch_angle_organic	float	pa			40
-tree_support_branch_diameter	float	pa			5
-tree_support_branch_diameter_angle	float	pa			5
-tree_support_branch_diameter_organic	float	pa			2
-tree_support_branch_distance	float	pa			5
-tree_support_branch_distance_organic	float	pa			1
-tree_support_brim_width	float	pa			3
-tree_support_tip_diameter	float	pa			0.8
-tree_support_top_rate	percent	pa			30%
-tree_support_wall_count	int	pa			0
-unsupported_wall_last	bool	pa			0
+tree_support_angle_slow	float	pai			25
+tree_support_auto_brim	bool	pai			1
+tree_support_branch_angle	float	pai			40
+tree_support_branch_angle_organic	float	pai			40
+tree_support_branch_diameter	float	pai			5
+tree_support_branch_diameter_angle	float	pai			5
+tree_support_branch_diameter_organic	float	pai			2
+tree_support_branch_distance	float	pai			5
+tree_support_branch_distance_organic	float	pai			1
+tree_support_brim_width	float	pai			3
+tree_support_tip_diameter	float	pai			0.8
+tree_support_top_rate	percent	pai			30%
+tree_support_wall_count	int	pai			0
+unsupported_wall_last	bool	pair			0
 upward_compatible_machine	strings	me			
 use_3mf	bool	ma			0
 use_firmware_retraction	bool	ma			0
 use_relative_e_distances	bool	ma			1
 volumetric_speed_coefficients	strings	faF			\"\"
 wait_for_temp_on_wipe_tower	bool	ma			0
-wall_direction	enum	pa		ccw=0|cw=1	ccw
-wall_distribution_count	int	pa			1
-wall_generator	enum	pa		arachne=1|classic=0	arachne
-wall_loops	int	pa			2
-wall_maximum_deviation	float	pa			0.025
-wall_maximum_resolution	float	pa			0.5
-wall_sequence	enum	pa		inner wall/outer wall=0|inner-outer-inner wall=2|outer wall/inner wall=1	inner wall/outer wall
-wall_transition_angle	float	pa			10
-wall_transition_filter_deviation	percent	pa			25%
-wall_transition_length	percent	pa			100%
+wall_direction	enum	pair		ccw=0|cw=1	ccw
+wall_distribution_count	int	pai			1
+wall_generator	enum	pai		arachne=1|classic=0	arachne
+wall_loops	int	pair			2
+wall_maximum_deviation	float	pai			0.025
+wall_maximum_resolution	float	pai			0.5
+wall_sequence	enum	pair		inner wall/outer wall=0|inner-outer-inner wall=2|outer wall/inner wall=1	inner wall/outer wall
+wall_transition_angle	float	pai			10
+wall_transition_filter_deviation	percent	pai			25%
+wall_transition_length	percent	pai			100%
 wipe	bools	maMx			0
-wipe_before_external_loop	bool	pa			0
+wipe_before_external_loop	bool	pair			0
 wipe_distance	floats	maMx			1
-wipe_inward	bool	pa			0
-wipe_inward_distance	float_or_percent	pa	outer_wall_line_width		50%
-wipe_on_loops	bool	pa			0
-wipe_speed	float_or_percent	pa	travel_speed		80%
+wipe_inward	bool	pair			0
+wipe_inward_distance	float_or_percent	pair	outer_wall_line_width		50%
+wipe_on_loops	bool	pair			0
+wipe_speed	float_or_percent	pair	travel_speed		80%
 wipe_tower_bridging	float	pa			10
 wipe_tower_cone_angle	float	pa			30
 wipe_tower_extra_flow	percent	pa			100%
@@ -779,12 +779,12 @@ wiping_volumes_extruders	floats	pa			70,70,70,70,70,70,70,70,70,70
 wrapping_detection_gcode	string	ma			
 wrapping_detection_layers	int	ma			20
 wrapping_exclude_area	points	mae			
-xy_contour_compensation	float	pa			0
-xy_hole_compensation	float	pa			0
+xy_contour_compensation	float	pai			0
+xy_hole_compensation	float	pai			0
 z_hop	floats	maMx			0.4
 z_hop_types	enums	maMx		Auto Lift=0|Normal Lift=1|Slope Lift=2|Spiral Lift=3	Slope Lift
 z_offset	float	ma			0
-zaa_dont_alternate_fill_direction	bool	pa			0
-zaa_enabled	bool	pa			0
-zaa_min_z	float	pa			0.05
-zaa_minimize_perimeter_height	float	pa			35
+zaa_dont_alternate_fill_direction	bool	pair			0
+zaa_enabled	bool	pair			0
+zaa_min_z	float	pair			0.05
+zaa_minimize_perimeter_height	float	pair			35

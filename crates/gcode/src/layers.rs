@@ -63,9 +63,12 @@ impl PrintedLayer {
         self.of_solids.iter().any(|own| own.layer.is_some())
     }
 
-    /// Whether it is a layer of a raft, as the first object with supports in it has it.
-    pub fn is_of_raft(&self, raft_layers: usize) -> bool {
-        self.of_solids.iter().find_map(|own| own.support).is_some_and(|support| support < raft_layers)
+    /// Whether it is a layer of a raft, as the first object with supports in it has it. `raft_layers` tells how many a
+    /// model has.
+    pub fn is_of_raft(&self, raft_layers: impl Fn(usize) -> usize) -> bool {
+        let with_support = self.of_solids.iter().enumerate().find_map(|(index, own)| Some((index, own.support?)));
+
+        with_support.is_some_and(|(index, support)| support < raft_layers(index))
     }
 
     /// The model that says how the layer as a whole is printed: the first one in it, or else the first with supports.
@@ -232,7 +235,16 @@ mod tests {
     }
 
     fn solid<'a>(heights: &'a LayerHeights, supports: &'a [PrintedSupport]) -> Solid<'a> {
-        Solid { layers: &[], heights, model_height: 1.0, has_lines_on_bed: true, copies: &[], supports, ears: &[] }
+        Solid {
+            layers: &[],
+            heights,
+            model_height: 1.0,
+            has_lines_on_bed: true,
+            copies: &[],
+            supports,
+            ears: &[],
+            own: None,
+        }
     }
 
     fn own(layer: Option<usize>, support: Option<usize>) -> Own {

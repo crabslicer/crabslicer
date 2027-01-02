@@ -73,6 +73,16 @@ impl Definition {
         self.has('a')
     }
 
+    /// One object can have another value than the rest of the print.
+    pub fn may_differ_per_object(&self) -> bool {
+        self.has('i')
+    }
+
+    /// The same for one part of an object.
+    pub fn may_differ_per_part(&self) -> bool {
+        self.has('r')
+    }
+
     /// May have no value, which leaves the choice to another setting.
     pub fn may_be_nil(&self) -> bool {
         self.has('n')

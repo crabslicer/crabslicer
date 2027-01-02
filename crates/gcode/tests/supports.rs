@@ -93,6 +93,7 @@ fn print_on_raft(
         copies,
         supports: &supports,
         ears: &[],
+        own: None,
     };
 
     let gcode = make_gcode(

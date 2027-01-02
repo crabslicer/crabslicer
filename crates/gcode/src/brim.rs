@@ -57,10 +57,16 @@ struct Around {
     island: Vec<Region>,
 }
 
+/// Whether any solid asks for a brim, as far as the settings and the painted ears tell. If one does, those on a raft may get
+/// one too.
+pub fn is_wanted(solids: &[Solid], params: &GcodeParams) -> bool {
+    solids.iter().any(|solid| solid.params(params).brim.is_wanted(solid.ears))
+}
+
 pub fn make_brims(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Scale) -> Result<Brims, ClipError> {
     let brim = &params.brim;
 
-    if !brim.is_wanted(solids) {
+    if !is_wanted(solids, params) {
         return Ok(Brims::default());
     }
 
@@ -72,8 +78,9 @@ pub fn make_brims(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Sc
     let mut islands = Vec::new();
 
     for (number, solid) in solids.iter().enumerate() {
-        let mut around = maker.around(solid)?;
-        around.free.extend(maker.beside_branches(solid.supports)?);
+        let own = Maker::new(&solid.params(params).brim, flow, scale);
+        let mut around = own.around(solid)?;
+        around.free.extend(own.beside_branches(solid.supports)?);
         let below = covered(solid.supports, 0.0, scale)?;
         around.free.extend(below.into_iter().map(|outline| Region::new(outline, Vec::new())));
 
@@ -670,6 +677,7 @@ mod tests {
             copies: &copies,
             supports: &[],
             ears,
+            own: None,
         };
 
         make_brims(&[solid], &flow, &params, Scale::default()).unwrap()

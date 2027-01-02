@@ -4,7 +4,7 @@
 //! test_wipe.cpp), as far as they are about what the port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
 use crabslicer_gcode::{
-    AutoBrim, Brim, BrimKind, CustomGcode, Ear, Gcode, GcodeError, GcodeParams, Object, Solid, make_gcode,
+    AutoBrim, Brim, BrimKind, CustomGcode, Ear, Gcode, GcodeError, GcodeParams, Object, OwnSettings, Solid, make_gcode,
     measure_first_layer, plan_layers,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
@@ -44,6 +44,7 @@ fn try_print(
         copies: &[Point::default()],
         supports: &[],
         ears: &[],
+        own: None,
     };
 
     make_gcode(
@@ -268,6 +269,7 @@ fn stops_when_cancelled_or_given_other_layers() {
         copies: &[Point::default()],
         supports: &[],
         ears: &[],
+        own: None,
     };
 
     let object = Object { solid, walls: &[], infill: &[] };
@@ -304,6 +306,7 @@ fn finishes_each_copy_before_the_next() {
                 copies: &two,
                 supports: &[],
                 ears: &[],
+                own: None,
             },
             walls: &of_high.0,
             infill: &of_high.1,
@@ -317,6 +320,7 @@ fn finishes_each_copy_before_the_next() {
                 copies: &one,
                 supports: &[],
                 ears: &[],
+                own: None,
             },
             walls: &of_low.0,
             infill: &of_low.1,
@@ -362,6 +366,7 @@ fn kinds_beside_a_brim(gap: i64, is_combined: bool, speed: f64) -> (Vec<String>,
         copies: &copies,
         supports: &[],
         ears: &[],
+        own: None,
     };
 
     let object = Object { solid, walls: &walls, infill: &infill };
@@ -408,6 +413,7 @@ fn what_is_printed_first_includes_the_brim() {
         copies: &copies,
         supports: &[],
         ears: &[],
+        own: None,
     };
 
     let measure = |kind, loops| {
@@ -453,6 +459,7 @@ fn painted_ears_are_where_they_were_put() {
             copies: &copies,
             supports: &[],
             ears,
+            own: None,
         };
 
         let brim = Brim { kind: BrimKind::Painted { is_only_outside: false }, width, ..usual.brim.clone() };
@@ -562,6 +569,7 @@ fn islands_of_all_copies_are_one_tour() {
             copies: &copies,
             supports: &[],
             ears: &[],
+            own: None,
         },
         walls: &walls,
         infill: &infill,
@@ -668,6 +676,7 @@ fn layers_are_printed_where_the_first_object_has_them() {
         copies: &[],
         supports: &[],
         ears: &[],
+        own: None,
     };
 
     let tops_of = |solids: &[Solid]| plan_layers(solids).iter().map(|layer| layer.top).collect::<Vec<f64>>();
@@ -676,4 +685,52 @@ fn layers_are_printed_where_the_first_object_has_them() {
     assert_eq!(tops_of(&[solid(&low), solid(&high)]), tops);
     assert_eq!(tops_of(&[solid(&high), solid(&low)]), high.tops());
     assert!(tops_of(&[]).is_empty());
+}
+
+/// Each of two blocks has its own speed and flow, and only what the print has once is the same.
+#[test]
+fn objects_have_their_own_speeds() {
+    let layers = vec![vec![block(20)]; 3];
+    let print = InfillParams::usual(0.4, 0.2);
+    let walls = WallParams::usual(0.4, 0.2).unwrap();
+    let heights = LayerHeights::even(0.2, 0.2, 3);
+    let surfaces = find_surfaces(&layers, &SurfaceParams::default(), &|| false).unwrap();
+    let walls = make_walls(&layers, &walls, &|| false).unwrap();
+    let areas = find_fill_areas(&layers, &heights, &surfaces, &walls, &print, &|| false).unwrap();
+    let infill = make_infill(&areas, &heights, &print, &|| false).unwrap();
+
+    let mut usual = GcodeParams::usual(0.4);
+    usual.cooling.slows_down = false;
+    usual.speeds.slow_layers = 0;
+    usual.speeds.outer_wall = 11.0;
+    usual.speeds.travel = 150.0;
+
+    let mut gcode = usual.clone();
+    gcode.speeds.outer_wall = 17.0;
+    gcode.speeds.travel = 99.0;
+
+    let places = [0, 40].map(|x| [Point::new(x * 1_000_000, 0)]);
+
+    let object = |number: usize, own| {
+        let solid = Solid {
+            layers: &layers,
+            heights: &heights,
+            model_height: 0.6,
+            has_lines_on_bed: true,
+            copies: &places[number],
+            supports: &[],
+            ears: &[],
+            own,
+        };
+
+        Object { solid, walls: &walls, infill: &infill }
+    };
+
+    let own = Some(OwnSettings { print: &print, gcode: &gcode });
+    let objects = [object(0, None), object(1, own)];
+    let text = make_gcode(&objects, &print, &usual, &CustomGcode::default(), &|| false).unwrap().layers.concat();
+    let has_speed = |speed: f64| text.lines().any(|line| word(line, 'F') == Some(speed * 60.0));
+
+    assert!(has_speed(11.0) && has_speed(17.0));
+    assert!(has_speed(150.0) && !has_speed(99.0));
 }

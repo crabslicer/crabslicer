@@ -96,8 +96,7 @@ static InfillPattern pattern(double number)
     return patterns[int(number)];
 }
 
-FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers,
-                              const std::vector<double> &heights)
+WallSettings read_infill_settings(const std::vector<double> &numbers)
 {
     WallSettings       settings = read_wall_settings(numbers);
     PrintRegionConfig &region   = settings.region;
@@ -150,6 +149,17 @@ FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::
     apply_job_settings(settings.print);
     apply_job_settings(object);
     apply_job_settings(region);
+
+    return settings;
+}
+
+FilledPrint make_filled_print(const std::vector<ExPolygons> &layers, const std::vector<double> &numbers,
+                              const std::vector<double> &heights)
+{
+    WallSettings       settings           = read_infill_settings(numbers);
+    PrintRegionConfig &region             = settings.region;
+    PrintObjectConfig &object             = settings.object;
+    double             first_layer_height = settings.print.initial_layer_print_height.value;
 
     // Print and PrintObject can only be made from a whole Model, and need all of OrcaSlicer to be destroyed. The steps
     // below use nothing but these members of theirs; the rest is empty, which is all zeros.

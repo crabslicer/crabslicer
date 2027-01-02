@@ -11,6 +11,10 @@ struct JobText
 {
     // Values as in a profile, by the names of their settings. They go over what the numbers say.
     std::vector<std::pair<std::string, std::string>> settings;
+    // Those of single objects, by their number, which go over the others. Only objects and their regions can have them.
+    std::map<size_t, std::vector<std::pair<std::string, std::string>>> own;
+    // The object that is being made, if any.
+    size_t object = size_t(-1);
     // The G-code of the profile, already filled in: "start", "filament_start", "filament_end" and "end", and for each
     // layer "before", "timelapse" and "after".
     std::map<std::string, std::vector<std::string>> texts;
@@ -44,6 +48,12 @@ template<class Config> void apply_job_settings(Config &config)
     for (const auto &[name, text] : job_text.settings)
         if (config.option(name))
             dynamic.set_deserialize(name, text, substitutions);
+
+    if constexpr (std::is_same_v<Config, Slic3r::PrintObjectConfig> || std::is_same_v<Config, Slic3r::PrintRegionConfig>)
+        if (auto own = job_text.own.find(job_text.object); own != job_text.own.end())
+            for (const auto &[name, text] : own->second)
+                if (config.option(name))
+                    dynamic.set_deserialize(name, text, substitutions);
 
     config.apply(dynamic, true);
 }

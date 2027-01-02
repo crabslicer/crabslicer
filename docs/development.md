@@ -128,7 +128,8 @@ cargo run --release -p crabslicer-conformance -- projects reference/build/projec
 - **`profiles`** reads every profile, and fills in the G-code of each printer.
 - **`whole`** makes a print of the model with every printer, each with a quality and a filament that go with it, and
   compares all of the G-code. The original works out its own layers from the height of the model. A third of the prints
-  have several objects of different heights, a third have supports, and a fifth have a raft. `ONLY=Voron` takes only the
+  have several objects of different heights, a third have supports, a fifth have a raft, and a fourth have objects with
+  settings of their own. `ONLY="their own settings"` takes those, `ONLY=Voron` takes only the
   printers with that in their name, and `EVERY=10` every tenth.
 - **`times`** follows that G-code for every printer, and then as many random ones as asked for, and compares every move
   with its speed and its time. `ONLY="random 7"` is that one alone.

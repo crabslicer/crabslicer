@@ -4,6 +4,8 @@
 
 //! From the settings of a profile to what each step of slicing wants to know.
 
+use std::collections::BTreeMap;
+
 use crabslicer_clipper::{FillRule, Operation, clip};
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, CustomGcode, Ear, Filament, Flavor, FlowRatios,
@@ -26,7 +28,7 @@ use crabslicer_toolpaths::{
 };
 
 use crate::combine::Values;
-use crate::definitions::definition;
+use crate::definitions::{Definition, definition};
 use crate::placeholders::{Placeholders, Variable};
 use crate::start::{LocalTime, PrintFacts};
 use crate::value::{Item, Settings};
@@ -55,6 +57,39 @@ pub struct Plan {
 
     /// The outline of what of the bed can be printed on, as the printer counts.
     bed: Vec<Point>,
+}
+
+/// How fast an object with settings of its own is printed, as far as its automatic brim knows, in millimetres a second.
+fn fastest_of_object(usual: &Settings, all: &Settings, is_own: &dyn Fn(&str) -> bool) -> f64 {
+    /// Where nothing is said of any speed.
+    const UNKNOWN: f64 = 250.0;
+
+    let of = |key: &str| if is_own(key) { all.number(key, 0) } else { usual.number(key, 0) };
+    let inner_wall = of("inner_wall_speed");
+
+    // Another speed of inner walls changes that of outer ones too, unless they have their own.
+    let outer_wall = if is_own("inner_wall_speed") && !is_own("outer_wall_speed") {
+        usual.number("outer_wall_speed", 0) / usual.number("inner_wall_speed", 0) * inner_wall
+    } else {
+        of("outer_wall_speed")
+    };
+
+    let small = |key: &str, whole: f64| if is_own(key) { all.speed(key).of(whole) } else { 0.0 };
+
+    let fastest = [
+        inner_wall,
+        outer_wall,
+        of("sparse_infill_speed"),
+        of("internal_solid_infill_speed"),
+        of("top_surface_speed"),
+        of("support_speed"),
+        small("small_perimeter_speed", outer_wall),
+        small("small_support_perimeter_speed", of("support_speed")),
+    ]
+    .into_iter()
+    .fold(0.0, f64::max);
+
+    if fastest > 0.0 { fastest } else { UNKNOWN }
 }
 
 /// What a line is for, which decides how wide it is.
@@ -116,6 +151,26 @@ impl Plan {
         })
     }
 
+    /// For one object that is printed with others, but not with quite the same settings: those of `own`, each with its
+    /// value after it. What a print only has once is left out of them.
+    pub fn for_object<'a>(&self, own: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, ProfileError> {
+        let may_differ = |key: &str| definition(key).is_some_and(Definition::may_differ_per_object);
+        let own: BTreeMap<&str, &str> = own.into_iter().filter(|(key, _)| may_differ(key)).collect();
+        let mut settings = self.settings.clone();
+
+        for (key, text) in &own {
+            settings.set(key, text)?;
+        }
+
+        let mut plan = Self::from_settings(settings)?;
+
+        if let BrimKind::Auto(auto) = &mut plan.gcode.brim.kind {
+            auto.speed = fastest_of_object(&self.settings, &plan.settings, &|key| own.contains_key(key));
+        }
+
+        Ok(plan)
+    }
+
     /// The layers of a model of this height, in millimetres. They begin above the raft.
     pub fn layer_heights(&self, model: f64) -> LayerHeights {
         let least = match self.settings.number("min_layer_height", 0) {
@@ -134,7 +189,7 @@ impl Plan {
         let mut supports = self.supports?;
 
         // A painted brim needs no width in the settings.
-        if matches!(self.gcode.brim.kind, BrimKind::Painted { .. }) && !ears.is_empty() {
+        if matches!(self.gcode.brim.kind, BrimKind::Painted { .. }) && self.gcode.brim.is_wanted(ears) {
             let room = BrimRoom { is_outside: false, is_inside: false, gap: self.gcode.brim.gap };
             supports.brim.get_or_insert(room);
         }
@@ -653,8 +708,10 @@ impl Settings {
         let widths = [first_layer, "inner_wall_line_width", "line_width"];
         let brim_width = widths.into_iter().map(of_nozzle).find(|&width| width > 0.0).unwrap_or(width);
 
+        let tree = self.has_trees().then(|| self.trees());
+
         Ok(Some(SupportParams {
-            tree: self.has_trees().then(|| self.trees()),
+            tree,
             raft: (raft_layers > 0).then(|| RaftParams {
                 layers: raft_layers,
                 first_layer_height: infill.first_layer_height,
@@ -663,8 +720,9 @@ impl Settings {
                 is_alone: !self.has_supports(),
             }),
             scale: infill.scale,
+            // Trees have styles of their own, and go without this one.
             style: match self.choice("support_style") {
-                "snug" => ShapeStyle::Snug,
+                "snug" if tree.is_none() => ShapeStyle::Snug,
                 _ => ShapeStyle::Grid,
             },
             line_gap: number("support_base_pattern_spacing"),
@@ -874,13 +932,10 @@ impl Settings {
         let width = number("brim_width");
 
         let kind = match self.choice("brim_type") {
-            // That of a raft is its own.
-            _ if self.raft_layers() > 0 => BrimKind::None,
             "auto_brim" => BrimKind::Auto(self.auto_brim()),
 
             // Each ear has a width of its own.
             "painted" => BrimKind::Painted { is_only_outside: self.is("brim_ears_outer_only") },
-            _ if width <= 0.0 => BrimKind::None,
 
             // Only a belt has a leading edge.
             "outer_only" | "leading_edge_only" => BrimKind::Outside,
@@ -909,6 +964,7 @@ impl Settings {
 
         Brim {
             kind,
+            is_on_raft: self.raft_layers() > 0,
             width,
             gap: number("brim_object_gap"),
             is_combined: self.is("combine_brims"),
@@ -1074,7 +1130,8 @@ impl Settings {
             top: number("top_solid_infill_flow_ratio"),
             bottom: number("bottom_solid_infill_flow_ratio"),
             internal_bridge: number("internal_bridge_flow"),
-            others: self.is("set_other_flow_ratios").then(|| OtherFlowRatios {
+            uses_others: self.is("set_other_flow_ratios"),
+            others: OtherFlowRatios {
                 outer_wall: number("outer_wall_flow_ratio"),
                 inner_wall: number("inner_wall_flow_ratio"),
                 overhang: number("overhang_flow_ratio"),
@@ -1083,7 +1140,7 @@ impl Settings {
                 support: number("support_flow_ratio"),
                 support_interface: number("support_interface_flow_ratio"),
                 first_layer: number("first_layer_flow_ratio"),
-            }),
+            },
         }
     }
 

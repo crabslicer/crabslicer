@@ -65,7 +65,8 @@ int main(int argc, char **argv)
     auto indices  = read<int32_t>(file, 3 * header[1]);
     auto heights  = read<float>(file, header[2]);
 
-    // The rest is lines of three parts: "setting", its name and its value, or "text", its name and one more text of it.
+    // The rest is lines of three parts: "setting", its name and its value, "text", its name and one more text of it, or
+    // "own", the number of an object with the name of a setting, and its value there.
     std::string rest;
 
     for (int letter; (letter = fgetc(file)) != EOF; )
@@ -82,6 +83,8 @@ int main(int argc, char **argv)
 
         if (kind == "setting")
             job_text.settings.emplace_back(name, text);
+        else if (kind == "own")
+            job_text.own[std::stoul(name)].emplace_back(name.substr(name.find(' ') + 1), text);
         else
             job_text.texts[name].push_back(text);
     }
@@ -117,7 +120,15 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    std::vector<ExPolygons> layers = slice_mesh_ex(mesh, heights, params);
+    std::vector<ExPolygons> layers;
+
+    // Objects with other layers come one after the other, each from the bottom up.
+    for (auto from = heights.begin(); from != heights.end(); ) {
+        auto to = std::adjacent_find(from, heights.end(), std::greater_equal<float>());
+        to      = to == heights.end() ? to : to + 1;
+        append(layers, slice_mesh_ex(mesh, std::vector<float>(from, to), params));
+        from = to;
+    }
 
     if (header[4] == 2) {
         print_surfaces(layers, { settings[0], settings[1], int(settings[2]), settings[3] != 0, settings[4] != 0,
@@ -151,7 +162,7 @@ int main(int argc, char **argv)
         for (size_t i = 2; i < vertices.size(); i += 3)
             top = std::max(top, double(vertices[i]));
 
-        print_gcode(layers, layers_of_model(heights, top), settings, top, "=== part ===\n");
+        print_gcode(layers, heights, settings, top, "=== part ===\n");
 
         return 0;
     }

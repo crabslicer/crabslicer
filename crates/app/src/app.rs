@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -28,7 +28,7 @@ use crate::plate::{Hit, Item, Placed, Plate};
 use crate::playback::{At, ColorBy, Extras, Group, Playback, Scale, Text, Total, clock};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::printers_tab::Printers;
-use crate::project::Opening;
+use crate::project::{Found, Opening};
 use crate::reader::{Asked, Reader};
 use crate::rings::{Rings, Screen, Turning};
 #[cfg(not(target_arch = "wasm32"))]
@@ -434,6 +434,9 @@ pub struct App {
     brush: Brush,
     ears: EarTool,
     tab: Tab,
+
+    /// Whether the panel shows the settings of what is selected, and not those of all.
+    is_for_selected: bool,
     search: String,
     list: Option<OpenList>,
     layer: usize,
@@ -594,6 +597,7 @@ impl App {
             brush: Brush { color: Color::WANTED, radius: 2.0, form: None, carried: None, last: None, spot: None },
             ears: EarTool { radius: 5.0, carried: None },
             tab: Tab::Strength,
+            is_for_selected: false,
             search: String::new(),
             list: None,
             layer: 0,
@@ -699,6 +703,8 @@ impl App {
             unused.insert("Its settings, as there were models on the plate".into());
         }
 
+        unused.extend(self.changed_for_objects(&models));
+
         let middle = middle.filter(|_| has_places);
         let stays = self.plate.add_found(models, middle, self.bed.size);
 
@@ -707,6 +713,23 @@ impl App {
         }
 
         self.unused = unused.into_iter().collect();
+    }
+
+    /// What is not done here of the settings that models have of their own, in words.
+    fn changed_for_objects(&self, models: &[Found]) -> BTreeSet<String> {
+        let Ok(plan) = &self.choices.plan else { return BTreeSet::new() };
+        let own: BTreeSet<&Changes> = models.iter().map(|found| &found.settings).collect();
+
+        let in_words = |own| match settings::own_plan(plan, own) {
+            Ok(own) => {
+                let more = own.changes.into_iter().filter(|change| !plan.changes.contains(change));
+
+                more.map(|change| format!("Of one object: {change}")).collect()
+            }
+            Err(error) => vec![format!("Of one object: {error}")],
+        };
+
+        own.into_iter().filter(|own| !own.is_empty()).flat_map(in_words).collect()
     }
 
     /// Goes on with the settings of a project, until something else is chosen.
@@ -1609,7 +1632,11 @@ impl App {
     fn has_painted_brim(&self) -> bool {
         let Ok(plan) = &self.choices.plan else { return false };
 
-        settings::choice("brim_type", &plan.settings, &self.changes) == "painted"
+        self.is_for_shown(|own| {
+            let usual = || settings::choice("brim_type", &plan.settings, &self.changes);
+
+            own.get("brim_type").map_or_else(usual, String::as_str) == "painted"
+        })
     }
 
     /// Puts ears under models, selects them, or moves them.
@@ -2276,7 +2303,41 @@ impl App {
                 return;
             };
 
-            let changes = &mut self.changes;
+            let selected = self.plate.selected().count();
+            let is_own = self.is_for_selected && selected > 0;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+
+                if theme::tab(ui, look, "All objects", !is_own).clicked() {
+                    self.is_for_selected = false;
+                }
+
+                let name = match selected {
+                    0 | 1 => "Selected object".to_owned(),
+                    _ => format!("{selected} selected"),
+                };
+
+                ui.add_enabled_ui(selected > 0, |ui| {
+                    let hint = "Settings that go over those of all objects";
+
+                    if theme::tab(ui, look, &name, is_own).on_hover_text(hint).clicked() {
+                        self.is_for_selected = true;
+                    }
+                });
+            });
+
+            // Those of all are what those of one object go over.
+            let with_changes = is_own.then(|| settings::changed(plan, &self.changes));
+            let usual = with_changes.as_ref().unwrap_or(&plan.settings);
+
+            let before = match self.plate.selected().next() {
+                Some(item) if is_own => item.settings().clone(),
+                _ => self.changes.clone(),
+            };
+
+            let mut after = before.clone();
+            let changes = &mut after;
 
             ui.add(TextEdit::singleline(&mut self.search).hint_text("Search settings").desired_width(f32::INFINITY));
             let search = self.search.trim().to_lowercase();
@@ -2300,6 +2361,7 @@ impl App {
             ScrollArea::vertical().max_height(height).min_scrolled_height(height).auto_shrink(false).show(ui, |ui| {
                 let rows = ROWS
                     .iter()
+                    .filter(|row| !is_own || row.key().is_some_and(settings::may_differ))
                     .filter(|row| if search.is_empty() { row.tab == self.tab } else { row.matches(&search) });
 
                 let mut last = None;
@@ -2312,14 +2374,32 @@ impl App {
                         last = Some((row.tab, row.group));
                     }
 
-                    show_row(ui, look, row, &plan.settings, changes);
+                    show_row(ui, look, row, usual, changes);
                 }
 
                 if last.is_none() {
-                    ui.label(RichText::new("No setting has that name.").color(look.dim));
+                    let text = if is_own && search.is_empty() {
+                        "All of these are the same for the whole print."
+                    } else {
+                        "No setting has that name."
+                    };
+
+                    ui.label(RichText::new(text).color(look.dim));
                 }
 
-                if search.is_empty() && !plan.changes.is_empty() {
+                // A project may have more than can be changed here.
+                let others = changes.iter().filter(|(key, _)| !ROWS.iter().any(|row| row.key() == Some(**key)));
+
+                for (index, (key, text)) in others.enumerate() {
+                    if index == 0 {
+                        ui.add_space(8.0);
+                        ui.heading("Others from the project");
+                    }
+
+                    ui.label(RichText::new(format!("{key}: {text}")).color(look.dim));
+                }
+
+                if search.is_empty() && !is_own && !plan.changes.is_empty() {
                     ui.add_space(8.0);
                     ui.separator();
 
@@ -2347,6 +2427,17 @@ impl App {
                             changes.clear();
                         }
                     });
+                });
+            }
+
+            if !is_own {
+                self.changes = after;
+            } else if after != before {
+                // Of several models, only what was changed becomes the same.
+                self.plate.change_settings(|own| {
+                    own.retain(|key, _| after.contains_key(key) || !before.contains_key(key));
+                    let changed = after.iter().filter(|(key, text)| before.get(*key) != Some(*text));
+                    own.extend(changed.map(|(key, text)| (*key, text.clone())));
                 });
             }
         });
@@ -2536,6 +2627,7 @@ impl App {
                             && let Ok(plan) = &self.choices.plan
                         {
                             settings::choose("brim_type", "painted", &plan.settings, &mut self.changes);
+                            self.plate.change_settings(|own| _ = own.remove("brim_type"));
                         }
                     });
                 }
@@ -2658,6 +2750,7 @@ impl App {
                             && let Ok(plan) = &self.choices.plan
                         {
                             settings::switch("enable_support", true, &plan.settings, &mut self.changes);
+                            self.plate.change_settings(|own| _ = own.remove("enable_support"));
                         }
                     });
                 }
@@ -2689,7 +2782,19 @@ impl App {
 
     /// Whether the settings say that there are any.
     fn has_supports(&self) -> bool {
-        self.choices.plan.as_ref().is_ok_and(|plan| settings::is_on("enable_support", &plan.settings, &self.changes))
+        let Ok(plan) = &self.choices.plan else { return false };
+
+        self.is_for_shown(|own| {
+            own.get("enable_support")
+                .map_or_else(|| settings::is_on("enable_support", &plan.settings, &self.changes), |text| text == "1")
+        })
+    }
+
+    /// Whether it is so for the own settings of all models that are selected, or for those without any if none is.
+    fn is_for_shown(&self, is_so: impl Fn(&Changes) -> bool) -> bool {
+        let mut selected = self.plate.selected().peekable();
+
+        if selected.peek().is_none() { is_so(&Changes::new()) } else { selected.all(|item| is_so(item.settings())) }
     }
 
     /// The models by name. Those with the same name are numbered.

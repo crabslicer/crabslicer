@@ -5,7 +5,6 @@
 use crabslicer_geometry::{Point, Polygon};
 
 use crate::GcodeError;
-use crate::export::Solid;
 
 /// In millimetres. A brim is made of as many lines as it takes, so a mistake here would take forever.
 const WIDEST_BRIM: f64 = 1000.0;
@@ -150,8 +149,9 @@ pub struct FlowRatios {
     pub bottom: f64,
     pub internal_bridge: f64,
 
-    /// Those below come on top of these.
-    pub others: Option<OtherFlowRatios>,
+    /// Whether those below come on top of these.
+    pub uses_others: bool,
+    pub others: OtherFlowRatios,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,6 +166,20 @@ pub struct OtherFlowRatios {
 
     /// Of every line of the first layer but the skirt and the brim.
     pub first_layer: f64,
+}
+
+impl OtherFlowRatios {
+    /// Changes nothing.
+    pub const NONE: Self = Self {
+        outer_wall: 1.0,
+        inner_wall: 1.0,
+        overhang: 1.0,
+        sparse: 1.0,
+        solid: 1.0,
+        support: 1.0,
+        support_interface: 1.0,
+        first_layer: 1.0,
+    };
 }
 
 /// What the firmware is told never to exceed. The numbers of lists are for x, y, z and the filament.
@@ -333,6 +347,9 @@ pub struct Skirt {
 pub struct Brim {
     pub kind: BrimKind,
 
+    /// Of an object on a raft, which has no brim unless another object of the print has one, as in OrcaSlicer.
+    pub is_on_raft: bool,
+
     /// Rounded down to an even number of lines. An automatic brim finds its own.
     pub width: f64,
 
@@ -379,14 +396,16 @@ pub enum BrimKind {
 }
 
 impl Brim {
-    /// Whether any model gets one, as far as the settings and the painted ears tell.
-    pub(crate) fn is_wanted(&self, solids: &[Solid]) -> bool {
-        match self.kind {
+    /// Whether a solid with these ears asks for one.
+    pub fn is_wanted(&self, ears: &[Ear]) -> bool {
+        let is_any = match self.kind {
             BrimKind::None => false,
             BrimKind::Auto(_) => true,
-            BrimKind::Painted { .. } => self.width > 0.0 || solids.iter().any(|solid| !solid.ears.is_empty()),
+            BrimKind::Painted { .. } => self.width > 0.0 || !ears.is_empty(),
             _ => self.width > 0.0,
-        }
+        };
+
+        is_any && !self.is_on_raft
     }
 }
 
@@ -550,7 +569,14 @@ impl GcodeParams {
             },
             jerks: Jerks::default(),
             limits: None,
-            flow: FlowRatios { all: 1.0, top: 1.0, bottom: 1.0, internal_bridge: 1.0, others: None },
+            flow: FlowRatios {
+                all: 1.0,
+                top: 1.0,
+                bottom: 1.0,
+                internal_bridge: 1.0,
+                uses_others: false,
+                others: OtherFlowRatios::NONE,
+            },
             filament: Filament { diameter: 1.75, flow_ratio: 1.0, max_volume: 2.0, pressure_advance: None },
             retraction: Retraction {
                 length: 0.8,
@@ -604,6 +630,7 @@ impl GcodeParams {
             },
             brim: Brim {
                 kind: BrimKind::None,
+                is_on_raft: false,
                 width: 0.0,
                 gap: 0.0,
                 is_combined: false,
@@ -719,9 +746,9 @@ impl GcodeParams {
         let is_ratio = |ratio: f64| (0.01..=100.0).contains(&ratio);
         let ratios = [filament.flow_ratio, flow.all, flow.top, flow.bottom, flow.internal_bridge, brim.flow_ratio];
 
-        let others = flow.others.map(|others| {
-            let OtherFlowRatios { outer_wall, inner_wall, overhang, sparse, solid, .. } = others;
-            let OtherFlowRatios { support, support_interface, first_layer, .. } = others;
+        let others = flow.uses_others.then(|| {
+            let OtherFlowRatios { outer_wall, inner_wall, overhang, sparse, solid, .. } = flow.others;
+            let OtherFlowRatios { support, support_interface, first_layer, .. } = flow.others;
 
             [outer_wall, inner_wall, overhang, sparse, solid, support, support_interface, first_layer]
         });
