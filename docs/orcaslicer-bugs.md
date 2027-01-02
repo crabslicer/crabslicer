@@ -51,6 +51,7 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [40](#40-tops-and-bottoms-inside-a-modifier-lose-their-flow) | Tops and bottoms inside a modifier lose their flow | Read | Kept |
 | [41](#41-walls-inside-a-modifier-lose-some-settings) | Walls inside a modifier lose some settings | Read | Kept |
 | [42](#42-supports-do-not-keep-away-from-every-bridge) | Supports do not keep away from every bridge | Read | Kept |
+| [43](#43-branches-at-painted-walls-start-into-mirrored-models) | Branches at painted walls start into mirrored models | Read | Fixed here |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -455,6 +456,20 @@ leaves the loop over the regions, so that those after it are not looked at.
 
 - **When:** a modifier or a part has wider bridges than the regions before it, and there are supports with a gap.
 - **Fix:** `continue` instead of `break`.
+
+### 43. Branches at painted walls start into mirrored models
+
+`TriangleMeshSlicer.cpp`, `slice_mesh_slabs()`
+
+Where an upright wall is painted for supports, each triangle gives a point and its normal, and a branch of a slim, strong
+or hybrid tree starts off along that normal. A model that is mirrored is cut from its original mesh with a transform that
+mirrors it, which turns its triangles inside out. The function knows that: `mirrored_sign` corrects which of them look up
+and which look down. But the normal a few lines below is not corrected, so it points into the model.
+
+- **When:** an upright wall of a mirrored model is painted, and the supports are such trees.
+- **Fix:** multiply the normal by `mirrored_sign`.
+- **Here:** the triangles of a mirrored model are turned around before, so that they look outwards
+  (`mirrored_walls_are_held_from_outside`).
 
 ## Harmless
 

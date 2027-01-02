@@ -25,14 +25,14 @@ printed with the settings of the project, whose names are shown in place of thos
 printer, process or filament goes back to the profiles. When there are models already, those of the file are added to them,
 and the settings stay as they are.
 
-Of a file from another program, or for a printer of Bambu Lab, only the models are used. So are those of a project that are
-on its first plate, with the first filament. Parts of an object are put together to one model, and keep their settings.
-Supports that are painted come along, and so do modifiers, parts that cut something out, and shapes that ask for supports
-or block them. So do the settings that an object has of its own, and brim ears,
-which are printed when the brim of the project or of their object is Painted ears.
+Of a file from another program, or for a printer of Bambu Lab, only the models are used. So are those of a project that
+are on its first plate, with the first filament. Parts of an object are put together to one model, and keep their
+settings. Supports that are painted come along, and so do modifiers, parts that cut something out, and shapes that ask
+for supports or block them. So do the settings that an object has of its own, and brim ears, which are printed when the
+brim of the project or of their object is Painted ears.
 
-What is in the file and not used is listed below the profiles: seams, colors, fuzzy skin, other plates and filaments, models that are not to be printed, and supports that are
-painted on a mirrored part. Projects cannot be saved yet.
+What is in the file and not used is listed below the profiles: seams, colors, fuzzy skin, other plates and filaments,
+and models that are not to be printed. Projects cannot be saved yet.
 
 ## egui and wgpu
 

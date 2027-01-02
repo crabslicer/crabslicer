@@ -372,8 +372,10 @@ type SupportCase = (&'static str, Print, SupportParams);
 pub fn asked_prints() -> Vec<(SupportCase, Asks)> {
     let painted = Asks { paints: true, ..Asks::default() };
     let shapes = Asks { has_shapes: true, ..Asks::default() };
-    let both = Asks { paints: true, has_shapes: true, only_blocks: false };
+    let both = Asks { paints: true, has_shapes: true, only_blocks: false, is_mirrored: false };
     let blocked = Asks { only_blocks: true, ..both };
+
+    let mirrored = Asks { is_mirrored: true, ..painted };
 
     let all = supported_prints();
 
@@ -419,6 +421,12 @@ pub fn asked_prints() -> Vec<(SupportCase, Asks)> {
         case("asked, hybrid trees, both", "supports, hybrid trees", both, false, &same),
         case("asked, hybrid trees on bed", "supports, hybrid trees, uneven", both, true, &on_bed),
         case("asked, slim trees on a raft", "raft, slim trees", both, true, &same),
+        case("asked, mirrored", "supports", mirrored, false, &same),
+        case("asked, mirrored, manual", "supports, uneven", mirrored, true, &same),
+        case("asked, mirrored, trees", "supports, trees, all", mirrored, true, &same),
+        case("asked, mirrored, slim trees", "supports, slim trees, uneven", mirrored, true, &same),
+        case("asked, mirrored, strong trees", "supports, strong trees, uneven", mirrored, true, &same),
+        case("asked, mirrored, hybrid trees", "supports, hybrid trees", mirrored, false, &same),
     ]
 }
 

@@ -120,9 +120,10 @@ cargo run --release -p crabslicer-conformance -- projects reference/build/projec
   different walls and settings. Then, each with classic and with Arachne walls: 24 kinds of walls, 38 kinds of solid
   layers and infill, and all the way to G-code with 38 sets of settings, for the model alone and for six copies of three
   objects. Then supports with 81 sets of settings, 39 of them trees and 32 with a raft, each layer's areas and lines,
-  and G-code with supports with 29 sets, 12 of them trees and 7 with a raft. Last, 27 more kinds of supports where random
-  parts of the model are painted or blocked and shapes ask for the same, 16 of them trees and 3 with a raft. Cases that
-  OrcaSlicer gives up on, since the model is too far from the origin, are counted and left out.
+  and G-code with supports with 29 sets, 12 of them trees and 7 with a raft. Last, 33 more kinds of supports where
+  random parts of the model are painted or blocked and shapes ask for the same, 20 of them trees, 3 with a raft and 6
+  mirrored after they were painted. Cases that OrcaSlicer gives up on, since the model is too far from the origin, are
+  counted and left out.
 - **`clip`** unites, cuts and offsets random polygons that cross themselves and each other, and finds the surfaces and
   walls of random layers and the shapes of supports, 5,000 a round.
 - **`profiles`** reads every profile, and fills in the G-code of each printer.

@@ -314,13 +314,9 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
     for (part, own) in object.parts.iter().zip(&mut own).filter(|(part, _)| is_solid(part)) {
         let first = whole.triangles.len();
         pieces.push(Piece { triangles: part.mesh.triangles.len(), settings: std::mem::take(own) });
-        let is_mirrored = append(&mut whole, part, transform);
 
-        if is_mirrored && !part.supports.is_empty() {
-            // How a triangle is split depends on the order of its corners, which is another one now.
-            unused.insert("Painted supports of mirrored parts".into());
-
-            continue;
+        if append(&mut whole, part, transform) {
+            paint.mirror(first..whole.triangles.len());
         }
 
         for (triangle, text) in part.supports.texts() {
@@ -536,7 +532,7 @@ mod tests {
             .sum();
 
         assert!((volume - 8000.0).abs() < 1.0, "{volume}");
-        assert!(found[0].paint.is_empty() && unused.len() == 1);
+        assert!(found[0].paint.has(crabslicer_mesh::Color::WANTED) && unused.is_empty());
     }
 
     #[test]

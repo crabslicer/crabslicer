@@ -4,11 +4,16 @@
 
 use std::fmt::Write;
 
+use crabslicer_clipper::{FillRule, Operation, clip_to_regions};
+use crabslicer_geometry::{Polygon, Region};
 use crabslicer_mesh::{Color, Paint, TriangleMesh};
 use crabslicer_slicing::SliceParams;
 use crabslicer_supports::{Request, Requests, Wish};
 
 use crate::Failure;
+
+/// In square millimetres. Areas that differ less are the same.
+const MOST_ROUNDING: f64 = 1e-4;
 
 /// What a model is given, in a way that depends on nothing but the model.
 #[derive(Clone, Copy, Debug, Default)]
@@ -18,6 +23,9 @@ pub struct Asks {
 
     /// Nothing is asked for, only blocked.
     pub only_blocks: bool,
+
+    /// The model was painted before it was mirrored.
+    pub is_mirrored: bool,
 }
 
 /// What is asked for with a model, in its own coordinates.
@@ -26,6 +34,7 @@ pub struct Asked {
     /// The number of a triangle, and the text for it.
     paint: Vec<(usize, String)>,
     shapes: Vec<(Wish, TriangleMesh)>,
+    is_mirrored: bool,
 }
 
 impl Asked {
@@ -83,7 +92,7 @@ impl Asked {
             }
         }
 
-        Self { paint, shapes }
+        Self { paint, shapes, is_mirrored: asks.is_mirrored }
     }
 
     pub fn requests(&self, mesh: &TriangleMesh, heights: &[f32], params: &SliceParams) -> Result<Requests, Failure> {
@@ -93,6 +102,48 @@ impl Asked {
             paint.set_text(*triangle, text)?;
         }
 
+        if !self.is_mirrored {
+            return self.requests_with(&paint, mesh, heights, params);
+        }
+
+        // As OrcaSlicer has it: the part as it was, and a transform that mirrors it. The contours run the other way then.
+        let before = TriangleMesh::new(
+            mesh.vertices.iter().map(|&[x, y, z]| [-x, y, z]).collect(),
+            mesh.triangles.iter().map(|&[a, b, c]| [a, c, b]).collect(),
+        );
+
+        let mut mirrors = *params;
+        mirrors.transform.0.iter_mut().for_each(|row| row[0] = -row[0]);
+        let found = self.requests_with(&paint, &before, heights, &mirrors)?;
+
+        // As the app has it: the part is mirrored already. That has to ask for the same places.
+        paint.mirror(0..mesh.triangles.len());
+        let of_app = self.requests_with(&paint, mesh, heights, params)?;
+
+        for (one, other) in [(&found.wanted, &of_app.wanted), (&found.blocked, &of_app.blocked)] {
+            if one.len() != other.len() {
+                return Err("paint on a mirrored part is on other layers".into());
+            }
+
+            for (layer, (one, other)) in one.iter().zip(other).enumerate() {
+                let area = not_in(one, other)? + not_in(other, one)?;
+
+                if area * params.scale.mm_per_unit().powi(2) > MOST_ROUNDING {
+                    return Err(format!("paint on a mirrored part is somewhere else in layer {layer}").into());
+                }
+            }
+        }
+
+        Ok(found)
+    }
+
+    fn requests_with(
+        &self,
+        paint: &Paint,
+        mesh: &TriangleMesh,
+        heights: &[f32],
+        params: &SliceParams,
+    ) -> Result<Requests, Failure> {
         let [wanted, blocked] = [Color::WANTED, Color::BLOCKED].map(|color| paint.painted(mesh, color));
         let (wanted, blocked) = (wanted?, blocked?);
 
@@ -109,6 +160,10 @@ impl Asked {
 
         for (triangle, text) in &self.paint {
             let _ = writeln!(lines, "text\tpaint\t{triangle} {text}");
+        }
+
+        if self.is_mirrored {
+            lines.push_str("text\tmirrored\t1\n");
         }
 
         for (wish, shape) in &self.shapes {
@@ -128,6 +183,13 @@ impl Asked {
 
         lines
     }
+}
+
+/// How much of some polygons is outside of others.
+fn not_in(some: &[Polygon], others: &[Polygon]) -> Result<f64, Failure> {
+    let left = clip_to_regions(Operation::Difference, some, others, FillRule::NonZero)?;
+
+    Ok(left.iter().map(Region::area).sum())
 }
 
 /// Numbers that look random, and are the same every time.

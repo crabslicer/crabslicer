@@ -169,6 +169,22 @@ static ModelObject *asked_supports(PrintObject &object)
     ModelObject &model = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
     ModelVolume &part  = *volume_of(model, ModelVolumeType::MODEL_PART, job_model.mesh);
 
+    // The part as it was before it was mirrored.
+    if (!job_text.texts["mirrored"].empty()) {
+        indexed_triangle_set mesh = job_model.mesh;
+        Transform3d          back = Transform3d::Identity();
+        back(0, 0) = -1;
+
+        for (stl_vertex &corner : mesh.vertices)
+            corner.x() = -corner.x();
+
+        for (stl_triangle_vertex_indices &triangle : mesh.indices)
+            std::swap(triangle[1], triangle[2]);
+
+        part.m_mesh = std::make_shared<const TriangleMesh>(std::move(mesh));
+        new (&part.m_transformation) Geometry::Transformation(job_model.place * back);
+    }
+
     for (const std::string &text : job_text.texts["paint"]) {
         size_t space = text.find(' ');
         part.supported_facets.set_triangle_from_string(std::stoi(text.substr(0, space)), text.substr(space + 1));

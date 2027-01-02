@@ -4,7 +4,7 @@
 //! Supports where somebody asked for them, and none where they are not wanted.
 
 use crabslicer_geometry::{Bounds, Point, Polygon};
-use crabslicer_mesh::TriangleMesh;
+use crabslicer_mesh::{Color, Paint, TriangleMesh};
 use crabslicer_slicing::{LayerHeights, SliceError, SliceParams};
 use crabslicer_supports::{
     Model, Request, Requests, ShapeStyle, SupportAreas, SupportParams, Threshold, TreeKind, TreeParams, WallPoint,
@@ -213,4 +213,20 @@ fn nonsense_is_an_error() {
     });
 
     assert_eq!(result, Err(ToolpathError::LayersDiffer));
+}
+
+/// In OrcaSlicer they are held from inside.
+#[test]
+fn mirrored_walls_are_held_from_outside() {
+    // Its right side was the left one before.
+    let mirrored = shape([[0.0, 10.0], [0.0, 10.0], [0.0, 10.0]]);
+    let mut paint = Paint::default();
+    (10..12).for_each(|triangle| paint.set(triangle, Color::WANTED));
+    paint.mirror(0..mirrored.triangles.len());
+    let wall = paint.painted(&mirrored, Color::WANTED).unwrap();
+    let found = requests(&[Request::Faces(Wish::Wanted, &wall)], &LayerHeights::even(0.2, 0.2, 50));
+    let points: Vec<&WallPoint> = found.on_walls.iter().flatten().collect();
+
+    assert_eq!(points.len(), 2);
+    assert!(points.iter().all(|point| point.place.x == 10 * MM as i64 && point.outward.x > 0));
 }

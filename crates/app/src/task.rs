@@ -204,10 +204,13 @@ mod web {
 
     /// The vertices, the triangles, the size, the name, the places, what is painted: the number of each triangle and its
     /// text, the shapes around it: what each is for, the vertices, the triangles, and its settings, the ears of its brim: the
-    /// place and the radius of each, its own settings: each key with its value after it, and its parts: how many triangles
-    /// each has, and its settings.
+    /// place and the radius of each, its own settings: each key with its value after it, its parts: how many triangles
+    /// each has, and its settings, and where the triangles of mirrored parts begin and end.
     fn to_parts(object: &Object) -> Array {
         let Object { model, pieces, paint, zones, ears, settings, places } = object;
+        let mirrored: Vec<u32> =
+            paint.mirrored().iter().flat_map(|part| [part.start as u32, part.end as u32]).collect();
+
         let paint: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
 
         let zones = zones.iter().map(|Shape { purpose, mesh, settings }| {
@@ -236,6 +239,7 @@ mod web {
             Float32Array::from(&ears[..]).into(),
             texts_of(settings).into(),
             pieces.collect::<Array>().into(),
+            Uint32Array::from(&mirrored[..]).into(),
         ])
     }
 
@@ -275,6 +279,10 @@ mod web {
             {
                 let _ = paint.set_text(triangle, text);
             }
+        }
+
+        for &[first, end] in parts.get(10).unchecked_into::<Uint32Array>().to_vec().as_chunks().0 {
+            paint.mirror(first as usize..end as usize);
         }
 
         let zones = parts.get(6).unchecked_into::<Array>();

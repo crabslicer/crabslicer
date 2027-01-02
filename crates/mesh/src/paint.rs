@@ -5,8 +5,10 @@
 //! What is painted on a mesh, such as where it should have supports. A triangle may be painted in part: it is split into
 //! smaller ones then, and those again.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 use crate::TriangleMesh;
 
@@ -130,6 +132,11 @@ impl Piece {
     }
 }
 
+/// The same triangle, seen from its other side.
+fn flipped<T>([a, b, c]: [T; 3]) -> [T; 3] {
+    [a, c, b]
+}
+
 fn corners_of(mesh: &TriangleMesh, triangle: usize) -> Option<[[f32; 3]; 3]> {
     let [a, b, c] = mesh.triangles.get(triangle)?.map(|corner| mesh.vertices.get(corner as usize).copied());
 
@@ -232,11 +239,40 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Paint {
     triangles: BTreeMap<usize, Piece>,
+
+    /// Triangles whose last two corners changed places after the texts for them were written.
+    mirrored: Vec<Range<usize>>,
 }
 
 impl Paint {
     pub fn is_empty(&self) -> bool {
         self.triangles.is_empty()
+    }
+
+    /// Says that these triangles are of a part that was mirrored, and that the last two corners of each have changed
+    /// places since, so that it looks outwards again.
+    ///
+    /// How a triangle is split depends on the order of its corners. The texts are for the order from before that.
+    pub fn mirror(&mut self, triangles: Range<usize>) {
+        if !triangles.is_empty() {
+            self.mirrored.push(triangles);
+        }
+    }
+
+    /// What [`Paint::mirror`] was told.
+    pub fn mirrored(&self) -> &[Range<usize>] {
+        &self.mirrored
+    }
+
+    fn is_mirrored(&self, triangle: usize) -> bool {
+        self.mirrored.iter().any(|triangles| triangles.contains(&triangle))
+    }
+
+    /// The corners in the order that its text is for.
+    fn corners_of(&self, mesh: &TriangleMesh, triangle: usize) -> Option<[[f32; 3]; 3]> {
+        let corners = corners_of(mesh, triangle)?;
+
+        Some(if self.is_mirrored(triangle) { flipped(corners) } else { corners })
     }
 
     /// Paints all of a triangle.
@@ -307,7 +343,7 @@ impl Paint {
         let mut has_changed = false;
 
         while let Some(triangle) = waiting.pop() {
-            let Some(corners) = corners_of(mesh, triangle) else {
+            let Some(corners) = self.corners_of(mesh, triangle) else {
                 continue;
             };
 
@@ -335,8 +371,14 @@ impl Paint {
         let mut found = Vec::new();
 
         for (&triangle, piece) in &self.triangles {
-            if let Some(corners) = corners_of(mesh, triangle) {
+            let first = found.len();
+
+            if let Some(corners) = self.corners_of(mesh, triangle) {
                 piece.collect(corners, color, &mut found);
+            }
+
+            if self.is_mirrored(triangle) {
+                found[first..].iter_mut().for_each(|corners| *corners = flipped(*corners));
             }
         }
 
@@ -364,8 +406,16 @@ impl Paint {
             return Err(PaintError::NoSuchTriangle);
         }
 
-        let neighbors = face_neighbors(mesh);
-        let mut pieces = Pieces::new(mesh);
+        let mut before = Cow::Borrowed(mesh);
+
+        for triangle in self.mirrored.iter().cloned().flatten() {
+            if let Some(corners) = before.to_mut().triangles.get_mut(triangle) {
+                *corners = flipped(*corners);
+            }
+        }
+
+        let neighbors = face_neighbors(&before);
+        let mut pieces = Pieces::new(&before);
 
         for (&triangle, piece) in &self.triangles {
             pieces.apply(triangle, piece, neighbors[triangle]);
@@ -374,7 +424,12 @@ impl Paint {
         let mut triangles = Vec::new();
 
         for (triangle, &beside) in neighbors.iter().enumerate() {
+            let first = triangles.len();
             pieces.collect(triangle, beside, color, &mut triangles);
+
+            if self.is_mirrored(triangle) {
+                triangles[first..].iter_mut().for_each(|corners| *corners = flipped(*corners));
+            }
         }
 
         Ok(without_unused(pieces, mesh, triangles))

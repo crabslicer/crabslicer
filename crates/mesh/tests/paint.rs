@@ -204,3 +204,45 @@ fn a_brush_stays_where_it_began() {
     assert!(!paint.brush(&mesh, &neighbors, 9, &brush, Color::WANTED));
     assert!(!paint.brush(&mesh, &neighbors, 0, &Brush { middle: [0.3, 0.3, 1.0], ..brush }, Color::WANTED));
 }
+
+#[test]
+fn paint_is_mirrored_with_its_part() {
+    let mesh = strip(4);
+    let split = text(&[0b0010, 0b1000, 0b0100, 0b0110, 0b0100, 0, 0b1000]);
+    let mirrored_at = |[x, y, z]: [f32; 3]| [-x, y, z];
+
+    let mirrored = TriangleMesh::new(
+        mesh.vertices.iter().copied().map(mirrored_at).collect(),
+        mesh.triangles.iter().map(|&[a, b, c]| [a, c, b]).collect(),
+    );
+
+    let (mut before, mut after) = (Paint::default(), Paint::default());
+    before.set_text(1, &split).unwrap();
+    after.set_text(1, &split).unwrap();
+    after.mirror(0..4);
+
+    for color in [Color::WANTED, Color::BLOCKED] {
+        let expected = before.painted(&mesh, color).unwrap();
+        let found = after.painted(&mirrored, color).unwrap();
+        let corners: Vec<_> = expected.vertices.iter().copied().map(mirrored_at).collect();
+        let triangles: Vec<_> = expected.triangles.iter().map(|&[a, b, c]| [a, c, b]).collect();
+
+        assert!(!triangles.is_empty());
+        assert_eq!((found.vertices, found.triangles), (corners, triangles));
+
+        // The same for what is shown.
+        let shown: Vec<_> =
+            before.pieces(&mesh, color).into_iter().map(|[a, b, c]| [a, c, b].map(mirrored_at)).collect();
+
+        assert_eq!(after.pieces(&mirrored, color), shown);
+    }
+
+    // And for what is painted later.
+    let brush = |middle| Brush { middle, radius: 0.4 };
+    let paint =
+        |paint: &mut Paint, mesh, middle| paint.brush(mesh, &face_neighbors(mesh), 1, &brush(middle), Color::WANTED);
+
+    assert!(paint(&mut before, &mesh, [0.5, 0.5, 0.0]));
+    assert!(paint(&mut after, &mirrored, [-0.5, 0.5, 0.0]));
+    assert_eq!(before.texts().collect::<Vec<_>>(), after.texts().collect::<Vec<_>>());
+}
