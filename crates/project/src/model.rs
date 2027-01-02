@@ -42,6 +42,9 @@ pub struct Item {
     pub id: Id,
     pub transform: Transform,
     pub is_printed: bool,
+
+    /// Is not put down on the bed. OrcaSlicer 2.4 wrote it here.
+    pub keeps_height: bool,
 }
 
 #[derive(Default)]
@@ -153,6 +156,7 @@ impl Package {
                     id: (file_key(tag.text("p:path")), tag.int("objectid")),
                     transform: place(tag, scale),
                     is_printed: tag.is_on("printable"),
+                    keeps_height: !tag.is_on("auto_drop"),
                 }),
                 _ => (),
             }

@@ -23,6 +23,9 @@ pub type Texts = Vec<(String, String)>;
 pub struct ObjectSettings {
     pub texts: Texts,
     pub parts: Vec<PartSettings>,
+
+    /// Whether it is not put down on the bed, if that is said.
+    pub keeps_height: Option<bool>,
 }
 
 pub struct PartSettings {
@@ -95,7 +98,10 @@ impl ModelSettings {
                 "object" => {
                     let id = tag.int("id");
 
-                    if settings.objects.insert(id, ObjectSettings::default()).is_some() {
+                    let keeps_height = tag.get("auto_drop").map(|text| int(text) == 0);
+                    let own = ObjectSettings { keeps_height, ..ObjectSettings::default() };
+
+                    if settings.objects.insert(id, own).is_some() {
                         return error("the settings of an object are there twice");
                     }
 

@@ -52,6 +52,9 @@ const NAME_HEIGHT: f32 = 30.0;
 
 const MOST_COPIES: usize = 100;
 
+/// How high above the bed a model can be put, in millimetres.
+const MOST_LIFT: f32 = 1000.0;
+
 /// The height of a box that shows only its title.
 const FOLDED: f32 = 48.0;
 
@@ -797,7 +800,7 @@ impl App {
 
     fn place(&mut self, id: u64, placement: Placement) {
         let Some(item) = self.plate.items().iter().find(|item| item.id == id) else { return };
-        let (before, height) = (item.placement, item.model.size[2]);
+        let (before, middle) = (item.placement, item.model.middle());
         self.plate.place(id, placement);
 
         // Under a pointer that turns the model, nothing else moves.
@@ -809,7 +812,7 @@ impl App {
         let [item] = self.plate.items() else { return };
 
         if before.scale == placement.scale {
-            self.camera.target.z += (item.model.size[2] - height) / 2.0;
+            self.camera.target.z += item.model.middle() - middle;
         } else {
             // The model looks as large as before, and the bed smaller or larger.
             let change = placement.scale / before.scale;
@@ -1410,7 +1413,7 @@ impl App {
         let item = self.plate.only_selected()?;
         let turning = self.turning.as_ref().filter(|turning| turning.id == item.id);
 
-        Some(turning.map_or_else(|| Rings::around(item.at(), item.model.size), |turning| turning.rings))
+        Some(turning.map_or_else(|| Rings::around(item.at(), &item.model), |turning| turning.rings))
     }
 
     /// Turns the model whose ring is dragged.
@@ -2650,7 +2653,7 @@ impl App {
             // How wide they are, a line of help, and to take them away.
             (Some(Tool::Ears), _) => 3 + usize::from(!has_painted_brim),
             (None, _) | (_, None) => 0,
-            (Some(Tool::Move), _) => 3,
+            (Some(Tool::Move), _) => 4,
             (Some(Tool::Rotate), _) => 4,
             (Some(Tool::LayFlat), _) => 1,
         };
@@ -2702,8 +2705,10 @@ impl App {
                 });
 
                 row(ui, "Scale", &mut |ui| {
-                    if number(ui, &mut placement.scale, " %", 90.0) {
-                        placement.scale = placement.scale.clamp(1.0, 2000.0);
+                    let mut scale = placement.scale;
+
+                    if number(ui, &mut scale, " %", 90.0) {
+                        placement = placement.scaled(scale.clamp(1.0, 2000.0));
                     }
                 });
 
@@ -2721,9 +2726,27 @@ impl App {
                             });
                         }
 
+                        row(ui, "Above bed", &mut |ui| {
+                            let mut lift = model.lift;
+
+                            if number(ui, &mut lift, " mm", 90.0) {
+                                placement = placement.lifted(size[2], lift.clamp(-size[2], MOST_LIFT));
+                            }
+                        });
+
                         row(ui, "", &mut |ui| {
                             if ui.add_sized([90.0, 28.0], egui::Button::new("Center")).clicked() {
                                 placement.at = [0.0; 2];
+                            }
+
+                            let on_bed = egui::Button::new("On bed");
+
+                            if ui
+                                .add_enabled_ui(placement.middle.is_some(), |ui| ui.add_sized([90.0, 28.0], on_bed))
+                                .inner
+                                .clicked()
+                            {
+                                placement.middle = None;
                             }
                         });
                     }

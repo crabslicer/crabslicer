@@ -68,6 +68,9 @@ pub struct Object {
 
     /// Its own, where it differs from the project.
     pub settings: Texts,
+
+    /// Stays above or below the bed if it is there. Others may be moved, see [`Project::rise`].
+    pub keeps_height: bool,
 }
 
 pub struct Part {
@@ -183,6 +186,48 @@ impl Project {
     }
 }
 
+impl Project {
+    /// How far a copy is moved up when the file is opened, in millimetres. Down if it is negative.
+    ///
+    /// What another program wrote is put on the bed. In a project, an object that is a single part may be sunk into the
+    /// bed, but not hang above it. One of several parts may do both, as long as some of it is above the bed.
+    pub fn rise(&self, object: &Object, copy: &Copy) -> f64 {
+        /// Less is from rounding.
+        const SUNK: f64 = -0.001_f32 as f64;
+
+        /// So much of an object stays above the bed.
+        const LEAST: f64 = 0.05;
+
+        // All copies are moved as the first one is. OrcaSlicer makes an object of each copy from another program.
+        let first = if self.is_project { object.copies.first().unwrap_or(copy) } else { copy };
+        let solids = || object.parts.iter().filter(|part| part.kind == PartKind::Model);
+
+        let heights = solids().flat_map(|part| {
+            let [_, _, [x, y, z, up]] = combined(&first.transform, &part.transform).0;
+
+            part.mesh.vertices.iter().map(move |vertex| {
+                let [a, b, c] = vertex.map(f64::from);
+
+                x * a + y * b + z * c + up
+            })
+        });
+
+        let (low, high) = heights.fold((f64::MAX, f64::MIN), |(low, high), height| (low.min(height), high.max(height)));
+
+        if object.keeps_height || low > high {
+            return 0.0;
+        }
+
+        match solids().count() {
+            _ if !self.is_project => -low,
+            1 if low >= SUNK || high < 0.0 => -low,
+            1 => 0.0,
+            _ if high < LEAST => LEAST - high,
+            _ => 0.0,
+        }
+    }
+}
+
 /// Each mesh with its middle at the origin, and where that was.
 type Meshes = HashMap<Id, (Arc<TriangleMesh>, [f64; 3])>;
 
@@ -251,6 +296,9 @@ fn make_object(package: &Package, id: &Id, settings: &ModelSettings, meshes: &mu
         copies: Vec::new(),
         brim_ears: Vec::new(),
         settings: Vec::new(),
+        keeps_height: own
+            .and_then(|own| own.keeps_height)
+            .unwrap_or_else(|| package.items.iter().any(|item| item.id.1 == id.1 && item.keeps_height)),
     };
 
     for (key, value) in own.into_iter().flat_map(|own| &own.texts) {

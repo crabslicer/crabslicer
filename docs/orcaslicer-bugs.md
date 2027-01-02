@@ -52,6 +52,7 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [41](#41-walls-inside-a-modifier-lose-some-settings) | Walls inside a modifier lose some settings | Read | Kept |
 | [42](#42-supports-do-not-keep-away-from-every-bridge) | Supports do not keep away from every bridge | Read | Kept |
 | [43](#43-branches-at-painted-walls-start-into-mirrored-models) | Branches at painted walls start into mirrored models | Read | Fixed here |
+| [44](#44-copies-are-as-high-as-the-first-one) | Copies are as high as the first one | Read | Fixed here |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -470,6 +471,18 @@ and which look down. But the normal a few lines below is not corrected, so it po
 - **Fix:** multiply the normal by `mirrored_sign`.
 - **Here:** the triangles of a mirrored model are turned around before, so that they look outwards
   (`mirrored_walls_are_held_from_outside`).
+
+### 44. Copies are as high as the first one
+
+`PrintObject.cpp`, `update_slicing_parameters()`, and `Model.cpp`, `update_min_max_z()`
+
+Copies of an object that are turned, scaled or placed at another height are sliced on their own. But how high each of them
+is, and so how many layers it gets, comes from `max_z()` of the whole object, which only looks at the first copy.
+
+- **When:** copies of one object reach up to different heights, such as when one is sunk deeper into the bed. Those that
+  are higher than the first one lose their top.
+- **Fix:** work out the height with the transform of the copies that are sliced, as `trafo_centered()` has it.
+- **Here:** each copy has its own height (`heights_are_those_of_the_file`).
 
 ## Harmless
 

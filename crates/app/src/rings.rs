@@ -5,6 +5,7 @@
 use crabslicer_view::Picture;
 use crabslicer_view::glam::{Vec2, Vec3};
 
+use crate::job::Model;
 use crate::place::Placement;
 
 /// Each ring is drawn as so many lines.
@@ -42,9 +43,9 @@ pub struct Rings {
 }
 
 impl Rings {
-    /// Around a model of this size that stands here on the bed.
-    pub fn around(at: Vec2, size: [f32; 3]) -> Self {
-        Self { middle: at.extend(size[2] / 2.0), radius: (Vec3::from(size).length() / 2.0).max(5.0) * 1.1 }
+    /// Around a model that is here on the bed.
+    pub fn around(at: Vec2, model: &Model) -> Self {
+        Self { middle: at.extend(model.middle()), radius: (Vec3::from(model.size).length() / 2.0).max(5.0) * 1.1 }
     }
 
     /// `angle` is in radians, counter-clockwise with the axis towards you.

@@ -202,7 +202,7 @@ mod web {
         }
     }
 
-    /// The vertices, the triangles, the size, the name, the places, what is painted: the number of each triangle and its
+    /// The vertices, the triangles, the size with how far it is above the bed, the name, the places, what is painted: the number of each triangle and its
     /// text, the shapes around it: what each is for, the vertices, the triangles, and its settings, the ears of its brim: the
     /// place and the radius of each, its own settings: each key with its value after it, its parts: how many triangles
     /// each has, and its settings, and where the triangles of mirrored parts begin and end.
@@ -231,7 +231,7 @@ mod web {
         Array::of(&[
             Float32Array::from(model.mesh.vertices.as_flattened()).into(),
             Uint32Array::from(model.mesh.triangles.as_flattened()).into(),
-            Float32Array::from(&model.size[..]).into(),
+            Float32Array::from(&[&model.size[..], &[model.lift]].concat()[..]).into(),
             model.name.as_str().into(),
             Float32Array::from(places.as_flattened()).into(),
             paint.join("\n").into(),
@@ -268,7 +268,7 @@ mod web {
         let mesh = mesh_from(parts, 0);
         let size = floats(2);
         let name = parts.get(3).as_string().unwrap_or_default();
-        let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]] };
+        let model = Model { name, mesh: mesh.into(), size: [size[0], size[1], size[2]], lift: size[3] };
 
         let mut paint = Paint::default();
 

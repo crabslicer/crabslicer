@@ -27,9 +27,6 @@ const MOST_EARS: usize = 1000;
 /// What a turned and scaled model may be off by, where it is one unit long.
 const PRECISION: f32 = 1e-4;
 
-/// Higher above the bed than this, or deeper below it, in millimetres, is not by rounding.
-const ON_BED: f32 = 0.01;
-
 /// What a 3MF file has for the bed.
 pub struct Opening {
     pub models: Vec<Found>,
@@ -142,7 +139,9 @@ impl Opening {
                 own => own,
             };
 
-            add(name, object, copies, &mut found, &mut unused)?;
+            let copies: Vec<(&Copy, f64)> = copies.iter().map(|&copy| (copy, project.rise(object, copy))).collect();
+
+            add(name, object, &copies, &mut found, &mut unused)?;
         }
 
         let settings = match project.settings.as_deref().map(Settings::of_project).transpose() {
@@ -256,17 +255,18 @@ fn is_used(part: &Part) -> bool {
     is_solid(part) || purpose(part).is_some()
 }
 
-/// Copies that are only turned and scaled share a model. One that is mirrored or stretched gets its own.
+/// Copies that are only turned and scaled share a model. One that is mirrored or stretched gets its own. Each comes with
+/// how far it is moved up.
 fn add(
     name: &str,
     object: &Object,
-    copies: &[&Copy],
+    copies: &[(&Copy, f64)],
     found: &mut Vec<Found>,
     unused: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let mut shared: Option<Found> = None;
 
-    for copy in copies {
+    for &(copy, rise) in copies {
         let turned = turned(&copy.transform);
 
         let (mut own, placement) = match turned {
@@ -286,11 +286,9 @@ fn add(
         let (low, high) = corners.fold((Vec3::MAX, Vec3::MIN), |(low, high), at| (low.min(at), high.max(at)));
         let middle = (low + high) / 2.0;
 
-        if low.z.abs() > ON_BED {
-            unused.insert("Heights above or below the bed".into());
-        }
+        let placement = Placement { at: middle.truncate().into(), ..placement };
 
-        own.placements.push(Placement { at: middle.truncate().into(), ..placement });
+        own.placements.push(placement.lifted(high.z - low.z, low.z + rise as f32));
 
         if turned.is_some() {
             shared = Some(own);
@@ -471,7 +469,15 @@ mod tests {
     }
 
     fn object(parts: Vec<Part>) -> Object {
-        Object { id: 1, name: "Thing".into(), parts, copies: Vec::new(), brim_ears: Vec::new(), settings: Vec::new() }
+        Object {
+            id: 1,
+            name: "Thing".into(),
+            parts,
+            copies: Vec::new(),
+            brim_ears: Vec::new(),
+            settings: Vec::new(),
+            keeps_height: false,
+        }
     }
 
     fn copy(rows: [[f64; 4]; 3]) -> Copy {
@@ -481,7 +487,8 @@ mod tests {
     /// The object as it is added, and what of it is not used.
     fn added(object: &Object, copies: &[Copy]) -> (Vec<Found>, BTreeSet<String>) {
         let (mut found, mut unused) = (Vec::new(), BTreeSet::new());
-        add("Thing", object, &copies.iter().collect::<Vec<_>>(), &mut found, &mut unused).unwrap();
+        add("Thing", object, &copies.iter().map(|copy| (copy, 0.0)).collect::<Vec<_>>(), &mut found, &mut unused)
+            .unwrap();
 
         (found, unused)
     }
@@ -516,6 +523,40 @@ mod tests {
             assert!(Vec3::from(size).abs_diff_eq(expected_size.into(), 1e-3), "{size:?}");
             assert!((0..2).all(|axis| (at[axis] - expected_at[axis]).abs() < 1e-3), "{at:?}");
         }
+    }
+
+    /// Its bottom is cut off, and another stays where it hangs.
+    #[test]
+    fn heights_are_those_of_the_file() {
+        let at = |up: f64| copy([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, up]]);
+        let (found, unused) = added(&object(vec![part(PartKind::Model, [0.0; 3])]), &[at(5.0), at(10.0), at(25.0)]);
+        let mut plate = Plate::default();
+        plate.add_found(found, None, [200.0; 2]);
+        let lifts: Vec<f32> = plate.items().iter().map(|item| item.model.lift).collect();
+
+        assert!(unused.is_empty());
+        assert!(
+            lifts.iter().zip([-5.0, 0.0, 15.0]).all(|(lift, expected)| (lift - expected).abs() < 1e-3),
+            "{lifts:?}"
+        );
+
+        let plan = example().plan.unwrap();
+        let sliced = |index: usize, plan: &Plan| slice(&plate.objects()[index..=index], plan, TIME, &|_| false);
+        let sunk = sliced(0, &plan).unwrap();
+
+        assert!((sunk.layer_tops.last().unwrap() - 15.0).abs() < 0.2);
+
+        let with = |supports: &str| {
+            let changes = Changes::from([("enable_support", supports.to_owned())]);
+
+            sliced(2, &crate::settings::change(&plan, &changes).unwrap())
+        };
+
+        assert!(with("0").is_err_and(|error| error.contains("nothing of Thing is on the bed")));
+
+        let held = with("1").unwrap();
+
+        assert!((held.layer_tops.last().unwrap() - 35.0).abs() < 0.2);
     }
 
     #[test]

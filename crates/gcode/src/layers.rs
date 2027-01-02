@@ -124,6 +124,15 @@ pub fn plan_layers(solids: &[Solid]) -> Vec<PrintedLayer> {
     layers
 }
 
+/// Whether the lowest layer of a model with its supports has any line in it. OrcaSlicer refuses to print one without.
+pub fn starts_on_bed(solid: &Solid) -> bool {
+    let Some(&(_, own, _)) = pair_with_supports(solid).first() else { return false };
+    let of_support = own.support.map(|support| &solid.supports[support]);
+
+    own.layer.is_some() && solid.has_lines_on_bed
+        || of_support.is_some_and(|support| support.parts.iter().any(|part| !part.lines.is_empty()))
+}
+
 fn top_of(solid: &Solid, own: Own) -> f64 {
     let of_support = || own.support.map_or(0.0, |support| solid.supports[support].top);
 

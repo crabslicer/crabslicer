@@ -18,11 +18,14 @@ pub struct Placement {
 
     /// Of the model's middle from the bed's, in millimetres.
     pub at: [f32; 2],
+
+    /// How high its middle is above the bed, in millimetres. Without, it stands on the bed.
+    pub middle: Option<f32>,
 }
 
 impl Default for Placement {
     fn default() -> Self {
-        Self { scale: 100.0, turn: [0.0; 3], at: [0.0; 2] }
+        Self { scale: 100.0, turn: [0.0; 3], at: [0.0; 2], middle: None }
     }
 }
 
@@ -40,9 +43,24 @@ impl Placement {
         self.with_rotation(Mat3::from_axis_angle(Vec3::AXES[axis], degrees.to_radians()) * self.rotation())
     }
 
-    /// Turned so that what now faces this way is down.
+    /// Turned so that what now faces this way is down, and on the bed.
     pub fn laid_on(self, normal: Vec3) -> Self {
-        self.with_rotation(Mat3::from_quat(Quat::from_rotation_arc(normal.normalize(), Vec3::NEG_Z)) * self.rotation())
+        let turn = Mat3::from_quat(Quat::from_rotation_arc(normal.normalize(), Vec3::NEG_Z));
+
+        Self { middle: None, ..self }.with_rotation(turn * self.rotation())
+    }
+
+    /// As much of the model stays below the bed as before, for its size.
+    pub fn scaled(self, scale: f32) -> Self {
+        Self { scale, middle: self.middle.map(|middle| middle * scale / self.scale), ..self }
+    }
+
+    /// With the lowest place of a model of this height so far above the bed, or below it if that is negative.
+    pub fn lifted(self, height: f32, lift: f32) -> Self {
+        /// In millimetres. Less is from rounding.
+        const LEAST: f32 = 0.001;
+
+        Self { middle: (lift.abs() >= LEAST).then_some(lift + height / 2.0), ..self }
     }
 
     pub fn with_rotation(self, rotation: Mat3) -> Self {

@@ -58,7 +58,24 @@ static int read(const char *path, const std::string &temporary)
         return 0;
     }
 
-    for (const ModelObject *object : model.objects) {
+    for (ModelObject *object : model.objects) {
+        // As Plater::load_files() does, which is not in the library.
+        std::vector<double> heights;
+
+        for (const ModelInstance *instance : object->instances)
+            heights.push_back(instance->get_offset().z());
+
+        object->ensure_on_bed(is_bbl || is_orca);
+
+        for (size_t i = 0; i < heights.size(); ++i) {
+            Vec3d moved = object->instances[i]->get_offset();
+            std::swap(heights[i], moved.z());
+            heights[i] -= moved.z();
+            object->instances[i]->set_offset(moved);
+        }
+
+        size_t number = 0;
+
         for (const ModelInstance *instance : object->instances) {
             std::printf("copy %d", int(instance->printable));
 
@@ -85,7 +102,7 @@ static int read(const char *path, const std::string &temporary)
             for (const BrimPoint &ear : object->brim_points)
                 std::printf(" ear %.6g %.6g %.6g %.6g", ear.pos.x(), ear.pos.y(), ear.pos.z(), ear.head_front_radius);
 
-            std::puts("");
+            std::printf(" rise %.5f\n", std::round(heights[number++] * 1e5) / 1e5 + 0.0);
         }
     }
 
@@ -162,9 +179,14 @@ static int write(unsigned number, const char *path, const std::string &temporary
             }
         }
 
+        object->auto_drop = below(4) != 0;
+
+        // Most are at the bed or reach below it.
+        const double lowest = below(2) ? -60 : 0;
+
         for (int copies = 1 + below(3); copies > 0; --copies) {
             ModelInstance *instance = object->add_instance();
-            instance->set_offset({between(0, 250), between(0, 250), between(0, 40)});
+            instance->set_offset({between(0, 250), between(0, 250), between(lowest, 40)});
             instance->printable = below(5) != 0;
 
             if (below(2)) {

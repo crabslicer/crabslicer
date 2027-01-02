@@ -88,6 +88,11 @@ fn model_fragment(in: Model) -> @location(0) vec4<f32> {
         discard;
     }
 
+    // The bed hides what is below it.
+    if in.world.z < -0.001 && scene.eye.z > 0.0 {
+        discard;
+    }
+
     return vec4<f32>(lit(in.color.rgb, normal), scene.model.y * in.color.a);
 }
 

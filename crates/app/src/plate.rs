@@ -171,8 +171,8 @@ impl Item {
     /// Whether a ray may meet the model.
     fn is_in_way(&self, origin: Vec3, direction: Vec3) -> bool {
         let half = self.size() / 2.0;
-        let low = (self.at() - half).extend(0.0);
-        let high = (self.at() + half).extend(self.model.size[2]);
+        let low = (self.at() - half).extend(self.model.lift);
+        let high = (self.at() + half).extend(self.model.top());
         let (one, other) = ((low - origin) / direction, (high - origin) / direction);
 
         one.min(other).max_element() <= one.max(other).min_element() + PRECISION
@@ -480,7 +480,7 @@ impl Plate {
         let Some(item) = self.items.iter_mut().find(|item| item.id == id) else { return };
         let before = std::mem::replace(&mut item.placement, placement);
 
-        if (before.scale, before.turn) != (placement.scale, placement.turn) {
+        if (Placement { at: placement.at, ..before }) != placement {
             item.model = item.original.placed(&placement);
             item.outline = outline(&item.model.mesh);
             item.shape = shape;
@@ -874,6 +874,9 @@ impl Plate {
             Some(Hit { id: item.id, triangle, place: place + at })
         });
 
+        // The bed hides what is below it.
+        let hits = hits.filter(|hit| hit.place.z >= -PRECISION || origin.z <= 0.0);
+
         hits.min_by(|one, other| one.place.distance(origin).total_cmp(&other.place.distance(origin)))
     }
 
@@ -898,9 +901,10 @@ impl Plate {
     /// The middle and the size of what all models take up together.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         let area = self.items.iter().map(Item::area).reduce(Area::with)?;
-        let height = self.items.iter().map(|item| item.model.size[2]).fold(0.0, f32::max);
+        let high = self.items.iter().map(|item| item.model.top()).fold(0.0, f32::max);
+        let low = self.items.iter().map(|item| item.model.lift).fold(0.0, f32::min);
 
-        Some((((area.low + area.high) / 2.0).extend(height / 2.0), (area.high - area.low).extend(height)))
+        Some((((area.low + area.high) / 2.0).extend((low + high) / 2.0), (area.high - area.low).extend(high - low)))
     }
 
     /// The same for the same models in the same places.
@@ -1089,7 +1093,7 @@ mod tests {
         let vertices = cube.mesh.vertices.iter().map(|vertex| [vertex[0] * x / 20.0, vertex[1] * y / 20.0, vertex[2]]);
         let mesh = TriangleMesh::new(vertices.collect(), cube.mesh.triangles.clone());
 
-        Model { name: "Block".into(), mesh: mesh.into(), size: [x, y, 20.0] }
+        Model { name: "Block".into(), mesh: mesh.into(), size: [x, y, 20.0], lift: 0.0 }
     }
 
     fn places(plate: &Plate) -> Vec<[f32; 2]> {
@@ -1119,6 +1123,38 @@ mod tests {
         assert_eq!(places(&plate)[0], [3.0, 4.0]);
         assert!(is_fine(&plate));
         assert_eq!(plate.only_selected().unwrap().id, plate.items()[1].id);
+    }
+
+    #[test]
+    fn models_can_be_sunk_into_the_bed_or_hang_above_it() {
+        let bed = [200.0; 2];
+        let mut plate = Plate::default();
+        let id = plate.add(cube(), bed);
+        let low = |plate: &Plate| plate.items()[0].model.mesh.vertices.iter().map(|at| at[2]).fold(f32::MAX, f32::min);
+        let place = |plate: &Plate| plate.items()[0].placement;
+
+        plate.place(id, place(&plate).lifted(20.0, -5.0));
+
+        assert_eq!((low(&plate), plate.items()[0].model.top(), plate.objects()[0].model.lift), (-5.0, 15.0, -5.0));
+
+        // The bed is in the way of what is below it.
+        let beside = Vec3::new(50.0, 0.0, 1.0);
+
+        assert!(plate.pick(beside, Vec3::new(-40.0, 0.0, 2.0)).is_some());
+        assert!(plate.pick(beside, Vec3::new(-40.0, 0.0, -3.0)).is_none());
+
+        // A quarter of it stays below, and its middle stays where it is when it is turned.
+        plate.place(id, place(&plate).scaled(200.0));
+
+        assert_eq!(low(&plate), -10.0);
+
+        plate.place(id, place(&plate).turned(0, 90.0));
+
+        assert!((low(&plate) + 10.0).abs() < 1e-3);
+
+        plate.place(id, place(&plate).laid_on(Vec3::X));
+
+        assert!(low(&plate).abs() < 1e-3 && place(&plate).middle.is_none());
     }
 
     #[test]
@@ -1406,7 +1442,7 @@ mod tests {
         assert!(down(12.0).is_some() && down(8.0).is_none() && down(14.0).is_none());
 
         // It goes with the model, but is not larger when that is.
-        plate.place(id, Placement { scale: 200.0, turn: [0.0, 0.0, 90.0], at: [30.0, 0.0] });
+        plate.place(id, Placement { scale: 200.0, turn: [0.0, 0.0, 90.0], at: [30.0, 0.0], middle: None });
 
         assert!(is_at(&plate, 30.0, 18.0) && plate.ear_radius() == Some(4.0));
 

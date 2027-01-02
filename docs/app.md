@@ -31,6 +31,10 @@ settings. Supports that are painted come along, and so do modifiers, parts that 
 for supports or block them. So do the settings that an object has of its own, and brim ears, which are printed when the
 brim of the project or of their object is Painted ears.
 
+Heights are kept as OrcaSlicer keeps them. What is below the bed is cut off. An object that is a single part and hangs
+above the bed is put down on it, unless the project says otherwise; one of several parts stays where it is. Models of
+other programs all stand on the bed.
+
 What is in the file and not used is listed below the profiles: seams, colors, fuzzy skin, other plates and filaments,
 and models that are not to be printed. Projects cannot be saved yet.
 
@@ -87,6 +91,8 @@ timed there.
   are arranged anew, unless that does not help either.
 - **Arrange** spreads the models over the bed, 5 mm apart. It sees each as a rectangle, and does not turn them.
 - **Move** drags what is selected over the bed, or takes the X and Y of a model's middle as the printer counts them.
+  **Above bed** is how high its lowest place is: below zero, the model is sunk into the bed and that much of it is cut
+  off. One that hangs above the bed needs supports, and is not sliced without.
 - **Rotate** turns a model around the axes of the bed, which it goes on standing on. Drag one of the three rings around
   it, which turns in steps of 5°, or 1° with Shift, or type the angles.
 - **Lay flat** shows the side under the pointer, and puts it on the bed with a click. A side that another part sticks out

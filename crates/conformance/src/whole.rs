@@ -39,6 +39,9 @@ pub struct Task {
     pub asks_for_places: bool,
     has_several: bool,
 
+    /// How far the lowest place of the model is above the bed, as a share of its height. Negative below.
+    lift: f32,
+
     /// Of each of several objects.
     own: Vec<Own>,
 }
@@ -135,15 +138,17 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
 
             tasks.push(Task {
                 name: format!(
-                    "{} with {} and {}{}",
+                    "{} with {} and {}{}{}",
                     printer.name,
                     process.name,
                     filament.name,
-                    if number % 4 == 2 { ", objects with their own settings" } else { "" }
+                    if number % 4 == 2 { ", objects with their own settings" } else { "" },
+                    ["", "", ", sunk into the bed", "", "", ", above the bed", ""][number % 7]
                 ),
                 settings,
                 asks_for_places: number % 2 == 0,
                 has_several: number % 2 == 1 && number % 3 != 0 || number % 4 == 2,
+                lift: [0.0, 0.0, -0.3, 0.0, 0.0, 0.25, 0.0][number % 7],
                 own: if number % 4 == 2 { own_settings(number / 4) } else { Vec::new() },
             });
         }
@@ -201,9 +206,10 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
 
     let (low, high) = mesh.vertices.iter().fold((f32::MAX, f32::MIN), |(low, high), v| (low.min(v[2]), high.max(v[2])));
     let mut mesh = mesh.clone();
-    mesh.vertices.iter_mut().for_each(|vertex| vertex[2] -= low);
+    let lift = (high - low) * task.lift;
+    mesh.vertices.iter_mut().for_each(|vertex| vertex[2] += lift - low);
 
-    let model = f64::from(high - low);
+    let model = f64::from(mesh.vertices.iter().map(|vertex| vertex[2]).fold(f32::MIN, f32::max));
     let never = || false;
     let mut plans = Vec::new();
 
@@ -495,9 +501,9 @@ pub fn compare(reference: &Path, folder: &Path, model: &Path) -> Result<bool, Fa
             Outcome::Different(what) => {
                 different += 1;
 
-                if different <= 20 {
-                    println!("DIFFER {}: {what}", task.name);
-                }
+                // What is different is only told of the first ones.
+                let what = if different <= 20 { &what[..] } else { "only named, as there are many" };
+                println!("DIFFER {}: {what}", task.name);
             }
             Outcome::NotMade(why) => *not_made.entry(why.clone()).or_default() += 1,
         }

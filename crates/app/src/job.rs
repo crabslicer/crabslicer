@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crabslicer_gcode::{
-    Ear, Own, OwnSettings, PrintedLayer, PrintedRegion, Solid, make_gcode, plan_layers, starts_with_lines,
+    Ear, Own, OwnSettings, PrintedLayer, PrintedRegion, Solid, make_gcode, plan_layers, starts_on_bed,
+    starts_with_lines,
 };
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh, read_obj, read_stl};
@@ -36,7 +37,7 @@ const SUPPORT_STEPS: usize = 3;
 /// More than any printer makes of one model.
 const MAX_LAYERS: f64 = 10_000.0;
 
-/// On the bed, with the bed's middle at the origin.
+/// With the bed's middle at the origin.
 #[derive(Clone)]
 pub struct Model {
     /// The file's, without its ending.
@@ -45,6 +46,9 @@ pub struct Model {
 
     /// Width, depth and height in millimetres.
     pub size: [f32; 3],
+
+    /// How far its lowest place is above the bed. What is below the bed is not printed.
+    pub lift: f32,
 }
 
 impl Model {
@@ -65,7 +69,17 @@ impl Model {
 
         let size = stand(&mut mesh);
 
-        Ok(Self { name: name.into(), mesh: mesh.into(), size })
+        Ok(Self { name: name.into(), mesh: mesh.into(), size, lift: 0.0 })
+    }
+
+    /// How high it reaches above the bed.
+    pub fn top(&self) -> f32 {
+        self.lift + self.size[2]
+    }
+
+    /// How high its middle is above the bed.
+    pub fn middle(&self) -> f32 {
+        self.lift + self.size[2] / 2.0
     }
 
     /// Times its size in the file.
@@ -73,14 +87,17 @@ impl Model {
         self.placed(&Placement { scale: scale * 100.0, ..Placement::default() })
     }
 
-    /// Scaled and turned, and still standing on the middle of the bed.
+    /// Scaled and turned, in the middle of the bed.
     pub fn placed(&self, placement: &Placement) -> Self {
         let change = placement.rotation() * (placement.scale / 100.0);
         let vertices = self.mesh.vertices.iter().map(|&vertex| (change * Vec3::from(vertex)).into()).collect();
         let mut mesh = TriangleMesh::new(vertices, self.mesh.triangles.clone());
         let size = stand(&mut mesh);
+        let lift = placement.middle.map_or(0.0, |middle| middle - size[2] / 2.0);
 
-        Self { name: self.name.clone(), mesh: mesh.into(), size }
+        mesh.vertices.iter_mut().for_each(|vertex| vertex[2] += lift);
+
+        Self { name: self.name.clone(), mesh: mesh.into(), size, lift }
     }
 }
 
@@ -236,7 +253,11 @@ impl Made {
         };
 
         let plan = own.as_ref().unwrap_or(plan);
-        let height = f64::from(model.size[2]);
+        let height = f64::from(model.top());
+
+        if height <= 0.0 {
+            return Err(format!("all of {} is below the bed", model.name));
+        }
 
         if height / plan.infill.layer_height > MAX_LAYERS {
             return Err(format!("that would be more than {MAX_LAYERS} layers, which is the most that is sliced here"));
@@ -517,6 +538,12 @@ pub fn slice(objects: &[Object], plan: &Plan, time: LocalTime, watch: Watch) -> 
     let make = |(index, object)| Made::new(object, plan, all.part(0.0, 0.8).part(each(index), each(index + 1)));
     let made: Vec<Made> = objects.iter().enumerate().map(make).collect::<Result<_, _>>()?;
     let solids: Vec<Solid> = made.iter().map(Made::solid).collect();
+
+    if let Some(index) = solids.iter().position(|solid| !starts_on_bed(solid)) {
+        let name = &objects[index].model.name;
+
+        return Err(format!("nothing of {name} is on the bed. Turn on supports, or place it lower"));
+    }
 
     let facts = plan.facts(name, time, &solids).map_err(in_words)?;
     plan.check_place(&facts, &solids).map_err(in_words)?;

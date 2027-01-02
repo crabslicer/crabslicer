@@ -200,6 +200,34 @@ fn a_mesh_that_is_inside_out_is_turned() {
 }
 
 #[test]
+fn only_projects_keep_heights_and_not_all() {
+    let risen = |up: f32, attributes: &str, item: &str, parts: usize| {
+        let mesh = cuboid([10.0; 3], false, "");
+        let components: String = (0..parts).map(|_| "<component objectid=\"1\"/>").collect();
+        let resources =
+            format!("<object id=\"1\">{mesh}</object><object id=\"2\"><components>{components}</components></object>");
+        let build = format!("<item objectid=\"2\" transform=\"1 0 0 0 1 0 0 0 1 0 0 {up}\" {item}/>");
+        let application = "<metadata name=\"Application\">OrcaSlicer-2.5.5</metadata>";
+        let text = model("", &resources, &build).replace("<resources>", &format!("{attributes}<resources>"));
+        let project = read(&text).unwrap();
+
+        assert_eq!(project.is_project, attributes == application);
+
+        (project.rise(&project.objects[0], &project.objects[0].copies[0]) * 100.0).round() / 100.0
+    };
+
+    let orca = "<metadata name=\"Application\">OrcaSlicer-2.5.5</metadata>";
+
+    // Another program's.
+    assert_eq!([risen(5.0, "", "", 1), risen(-5.0, "", "", 2)], [-5.0, 5.0]);
+    // One part, which is above the bed, sunk, or below it.
+    assert_eq!([5.0, -4.0, -11.0].map(|up| risen(up, orca, "", 1)), [-5.0, 0.0, 11.0]);
+    // The same with several.
+    assert_eq!([5.0, -4.0, -11.0].map(|up| risen(up, orca, "", 2)), [0.0, 0.0, 1.05]);
+    assert_eq!([5.0, -11.0].map(|up| risen(up, orca, "auto_drop=\"0\"", 1)), [0.0, 0.0]);
+}
+
+#[test]
 fn broken_paint_is_left_out() {
     let painted = |text: &str| {
         let mesh = cuboid([1.0; 3], false, &format!("paint_supports=\"{text}\""));

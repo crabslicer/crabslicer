@@ -34,7 +34,7 @@ pub use export::{
     starts_with_lines,
 };
 pub use format::general;
-pub use layers::{Own, PrintedLayer, plan_layers};
+pub use layers::{Own, PrintedLayer, plan_layers, starts_on_bed};
 pub use params::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, GcodeParams, Jerks,
     LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, SpeedShare, Speeds, Temperatures,

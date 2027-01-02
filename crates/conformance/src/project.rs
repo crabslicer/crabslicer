@@ -101,7 +101,9 @@ fn listed(project: &Project) -> Result<String, Failure> {
                 write!(text, " ear {x} {y} {z} {}", crabslicer_gcode::general(ear.radius.into()))?;
             }
 
-            writeln!(text)?;
+            // Rounding is a little different, and no zero has a sign.
+            let rise = (project.rise(object, copy) * 1e5).round() / 1e5 + 0.0;
+            writeln!(text, " rise {rise:.5}")?;
         }
     }
 
