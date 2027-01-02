@@ -113,6 +113,7 @@ mod web {
     use std::rc::Rc;
 
     use bytemuck::Zeroable;
+    use crabslicer_gcode::Ear;
     use crabslicer_mesh::{Paint, TriangleMesh};
     use crabslicer_profiles::Settings;
     use crabslicer_supports::Wish;
@@ -198,9 +199,10 @@ mod web {
     }
 
     /// The vertices, the triangles, the size, the name, the places, what is painted: the number of each triangle and its
-    /// text, and the shapes around it: whether supports are wanted there, the vertices, and the triangles.
+    /// text, the shapes around it: whether supports are wanted there, the vertices, and the triangles, and the ears of its
+    /// brim: the place and the radius of each.
     fn to_parts(object: &Object) -> Array {
-        let Object { model, paint, zones, places } = object;
+        let Object { model, paint, zones, ears, places } = object;
         let paint: Vec<String> = paint.texts().map(|(triangle, text)| format!("{triangle} {text}")).collect();
 
         let zones = zones.iter().map(|(wish, mesh)| {
@@ -211,6 +213,8 @@ mod web {
             ])
         });
 
+        let ears: Vec<f32> = ears.iter().flat_map(|&Ear { at: [x, y], radius }| [x, y, radius]).collect();
+
         Array::of(&[
             Float32Array::from(model.mesh.vertices.as_flattened()).into(),
             Uint32Array::from(model.mesh.triangles.as_flattened()).into(),
@@ -219,6 +223,7 @@ mod web {
             Float32Array::from(places.as_flattened()).into(),
             paint.join("\n").into(),
             zones.collect::<Array>().into(),
+            Float32Array::from(&ears[..]).into(),
         ])
     }
 
@@ -257,7 +262,16 @@ mod web {
             (wish, mesh_from(zone, 1).into())
         });
 
-        Object { model, paint: paint.into(), zones: zones.collect(), places: floats(4).as_chunks().0.to_vec() }
+        let ears = floats(7);
+        let ears = ears.as_chunks().0.iter().map(|&[x, y, radius]| Ear { at: [x, y], radius });
+
+        Object {
+            model,
+            paint: paint.into(),
+            zones: zones.collect(),
+            ears: ears.collect(),
+            places: floats(4).as_chunks().0.to_vec(),
+        }
     }
 
     /// Runs in the worker. Sends how many percent are done. Gives what went wrong in words, or what `read` takes.

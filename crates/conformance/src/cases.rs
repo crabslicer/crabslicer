@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crabslicer_gcode::GcodeParams;
+use crabslicer_gcode::{Ear, GcodeParams};
 use crabslicer_geometry::Point;
 use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::{
@@ -34,23 +34,46 @@ pub struct Case {
 pub struct Part {
     pub layers: Range<usize>,
     pub copies: Vec<Point>,
+
+    /// Where its brim is, if that is painted.
+    pub ears: Vec<Ear>,
 }
 
 impl Part {
     /// All of a model, where it is.
     pub fn whole(layers: usize) -> Vec<Self> {
-        vec![Self { layers: 0..layers, copies: vec![Point::default()] }]
+        vec![Self { layers: 0..layers, copies: vec![Point::default()], ears: Vec::new() }]
     }
 
     /// Objects of several heights with copies all around, two of which are as far from the corner of the bed.
     pub fn several(layers: usize) -> Vec<Self> {
         let copies = |places: &[(i64, i64)]| places.iter().map(|&(x, y)| Point::new(x * 1_000, y * 1_000)).collect();
 
-        vec![
-            Self { layers: 0..layers, copies: copies(&[(0, 0), (70_123, -40_000), (-40_000, 70_123)]) },
-            Self { layers: layers / 3..layers, copies: copies(&[(-65_500, -60_001)]) },
-            Self { layers: 0..layers.div_ceil(2), copies: copies(&[(60_000, 60_000), (-130_000, 5_000)]) },
-        ]
+        let parts = [
+            (0..layers, copies(&[(0, 0), (70_123, -40_000), (-40_000, 70_123)])),
+            (layers / 3..layers, copies(&[(-65_500, -60_001)])),
+            (0..layers.div_ceil(2), copies(&[(60_000, 60_000), (-130_000, 5_000)])),
+        ];
+
+        parts.into_iter().map(|(layers, copies)| Self { layers, copies, ears: Vec::new() }).collect()
+    }
+
+    /// With ears at corners all over a model. Those at higher ones may be inside it, or touch nothing.
+    fn with_ears(self, mesh: &TriangleMesh, params: &RegionParams) -> Self {
+        const RADII: [f32; 5] = [5.0, 2.5, 8.123_457, 0.3, 0.0];
+        const COUNT: usize = 9;
+
+        let Transform([across, deep, _]) = params.slice.transform;
+        let step = mesh.vertices.len().div_ceil(COUNT).max(1);
+
+        let ears = mesh.vertices.iter().step_by(step).zip(RADII.into_iter().cycle()).map(|(&[x, y, z], radius)| {
+            let at =
+                [across, deep].map(|[a, b, c, d]| (a * f64::from(x) + b * f64::from(y) + c * f64::from(z) + d) as f32);
+
+            Ear { at, radius }
+        });
+
+        Self { ears: ears.collect(), ..self }
     }
 }
 
@@ -266,6 +289,7 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
                 (name, Part::whole(heights.len())),
                 (format!("{name}, several objects").leak(), Part::several(heights.len())),
             ] {
+                let parts = parts.into_iter().map(|part| part.with_ears(mesh, &params)).collect();
                 let gcode = Stage::Gcode(Box::new(Job { print, gcode: gcode.clone(), supports, parts }));
 
                 cases.push(Case {

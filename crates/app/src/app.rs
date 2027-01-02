@@ -18,6 +18,7 @@ use eframe::egui_wgpu::RenderState;
 use web_time::Instant;
 
 use crate::choice::{self, Choice, Choices, Profiles, in_words};
+use crate::ear;
 use crate::explain::explain;
 use crate::files::{self, Arrived, Opened};
 use crate::job::{Model, middle_of_bed};
@@ -125,6 +126,11 @@ const PAINT: Icon = &[
         [13.0, 16.0],
         [12.5, 13.5],
     ],
+];
+const EARS: Icon = &[
+    &[[7.0, 4.0], [17.0, 4.0], [17.0, 15.0], [7.0, 15.0], [7.0, 4.0]],
+    &[[7.0, 12.0], [4.5, 12.7], [2.7, 14.5], [2.0, 17.0], [2.7, 19.5], [4.5, 21.3], [7.0, 22.0], [9.5, 21.3]],
+    &[[9.5, 21.3], [11.3, 19.5], [12.0, 17.0], [11.5, 15.0]],
 ];
 const ARRANGE: Icon = &[
     &[[4.0, 4.0], [11.0, 4.0], [11.0, 11.0], [4.0, 11.0], [4.0, 4.0]],
@@ -265,6 +271,7 @@ enum Tool {
     Rotate,
     LayFlat,
     Paint,
+    Ears,
 }
 
 /// What the Paint tool does: in what color, and how wide in millimetres.
@@ -283,6 +290,15 @@ struct Brush {
 
     /// Where it would paint, and how wide that is on the screen.
     spot: Option<(Pos2, f32)>,
+}
+
+/// What the Ears tool does.
+struct EarTool {
+    /// Of the next ear, in millimetres.
+    radius: f32,
+
+    /// From the pointer on the bed to the middle of the ear that follows it.
+    carried: Option<Flat>,
 }
 
 /// In millimetres, as the printer counts.
@@ -416,6 +432,7 @@ pub struct App {
     grabbed: Option<Grabbed>,
     turning: Option<Turning>,
     brush: Brush,
+    ears: EarTool,
     tab: Tab,
     search: String,
     list: Option<OpenList>,
@@ -575,6 +592,7 @@ impl App {
             grabbed: None,
             turning: None,
             brush: Brush { color: Color::WANTED, radius: 2.0, form: None, carried: None, last: None, spot: None },
+            ears: EarTool { radius: 5.0, carried: None },
             tab: Tab::Strength,
             search: String::new(),
             list: None,
@@ -629,7 +647,7 @@ impl App {
 
         // Only if nothing was done with it.
         if let (Some(starter), [item], false) = (self.starter, self.plate.items(), is_sample)
-            && (item.id, item.placement, item.is_marked()) == (starter, Placement::default(), false)
+            && (item.id, item.placement, item.is_marked() || item.has_ears()) == (starter, Placement::default(), false)
         {
             self.plate.delete(starter);
         }
@@ -818,9 +836,10 @@ impl App {
                     (Key::Z, true, true) | (Key::Y, true, false) => self.redo(),
                     (Key::D, true, false) => self.copy_selected(1),
                     (Key::A, true, false) => self.plate.select_all(),
-                    (Key::Delete | Key::Backspace, false, false) => match self.shown_zone() {
-                        Some(zone) => self.plate.delete_zone(zone),
-                        None => self.delete_selected(),
+                    (Key::Delete | Key::Backspace, false, false) => match (self.shown_zone(), self.shown_ear()) {
+                        (Some(zone), _) => self.plate.delete_zone(zone),
+                        (None, Some(ear)) => self.plate.delete_ear(ear),
+                        (None, None) => self.delete_selected(),
                     },
                     _ => {}
                 }
@@ -1198,7 +1217,19 @@ impl App {
             })
         });
 
-        models.chain(marks).chain(zones).collect()
+        let chosen = self.shown_ear();
+        let are_printed = self.has_painted_brim();
+
+        let ears = self.plate.items().iter().filter(|_| is_preparing).flat_map(|item| {
+            item.ears().map(move |(ear, solid)| {
+                let color = if chosen == Some([item.id, ear]) { look.accent } else { theme::EARS };
+                let opacity = if are_printed { 1.0 } else { 0.35 };
+
+                Standing { shape: solid.shape, at: item.at(), color: theme::screen(color), opacity }
+            })
+        });
+
+        models.chain(marks).chain(zones).chain(ears).collect()
     }
 
     /// The 3D view, behind everything. The models are in the middle of `free`, where no panel is.
@@ -1221,7 +1252,7 @@ impl App {
         self.use_rings(ui, &response, rect, &picture);
         let face = self.use_tool(ui, &response, rect, &picture);
 
-        let is_used = self.brush.last.is_some() || self.brush.carried.is_some();
+        let is_used = self.brush.last.is_some() || self.brush.carried.is_some() || self.ears.carried.is_some();
 
         if self.grabbed.is_some() || self.turning.is_some() || is_used {
             // The models move or are painted, and not the camera.
@@ -1254,7 +1285,10 @@ impl App {
             }
         }
 
-        for (_, _, solid) in self.plate.items().iter().flat_map(Item::zones) {
+        let of_zones = self.plate.items().iter().flat_map(Item::zones).map(|(_, _, solid)| solid);
+        let of_ears = self.plate.items().iter().flat_map(Item::ears).map(|(_, solid)| solid);
+
+        for solid in of_zones.chain(of_ears) {
             if !self.view.has_shape(solid.shape) {
                 let mesh = &solid.mesh;
                 self.view.set_shape(&self.graphics.device, solid.shape, &mesh.vertices, &mesh.triangles);
@@ -1266,6 +1300,7 @@ impl App {
                 item.shape == shape
                     || item.marks().any(|(mark, _)| mark == shape)
                     || item.zones().any(|(_, _, solid)| solid.shape == shape)
+                    || item.ears().any(|(_, solid)| solid.shape == shape)
             })
         });
 
@@ -1563,6 +1598,87 @@ impl App {
         self.plate.set_zone(Zone { middle, ..zone });
     }
 
+    /// The selected ear, while the tool is for ears.
+    fn shown_ear(&self) -> Option<[u64; 2]> {
+        let is_for_ears = self.mode == Mode::Prepare && self.tool == Some(Tool::Ears);
+
+        self.plate.selected_ear().filter(|_| is_for_ears)
+    }
+
+    /// Whether the ears are printed.
+    fn has_painted_brim(&self) -> bool {
+        let Ok(plan) = &self.choices.plan else { return false };
+
+        settings::choice("brim_type", &plan.settings, &self.changes) == "painted"
+    }
+
+    /// Puts ears under models, selects them, or moves them.
+    fn use_ears(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, picture: &Picture) {
+        let ray = |pointer| picture.ray(from_middle(rect, pointer) / half_of(rect));
+
+        let on_bed = |pointer| {
+            let (eye, direction) = ray(pointer);
+            let distance = -eye.z / direction.z;
+
+            // Not towards the sky.
+            (distance.is_finite() && distance > 0.0).then(|| (eye + direction * distance).truncate())
+        };
+
+        if response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let (eye, direction) = ray(pointer);
+
+            if let Some((ear, _)) = self.plate.pick_ear(eye, direction) {
+                self.plate.select_ear(Some(ear));
+            } else {
+                let hit = self.plate.pick(eye, direction);
+                self.plate.select_ear(None);
+                self.plate.select(hit.as_ref().map(|hit| hit.id), false);
+
+                if let Some(hit) = hit {
+                    self.plate.add_ear(&hit, self.ears.radius);
+                }
+            }
+        }
+
+        if response.drag_started_by(PointerButton::Primary) && !ui.input(|input| input.modifiers.shift) {
+            let pressed = ui.input(|input| input.pointer.press_origin());
+
+            let found = pressed.and_then(|pointer| {
+                let (eye, direction) = ray(pointer);
+
+                Some((self.plate.pick_ear(eye, direction)?.0, on_bed(pointer)?))
+            });
+
+            if let Some((ear, from)) = found {
+                self.plate.select_ear(Some(ear));
+                self.ears.carried = self.plate.ear_place().map(|at| at - from);
+            }
+        } else if !response.dragged_by(PointerButton::Primary) {
+            self.ears.carried = None;
+        }
+
+        if let (Some(way), Some(pointer)) = (self.ears.carried, response.interact_pointer_pos()) {
+            ui.set_cursor_icon(CursorIcon::Grabbing);
+
+            if let Some(at) = on_bed(pointer) {
+                let most = Flat::from(self.bed.size);
+                self.plate.move_ear((at + way).clamp(-most, most));
+            }
+
+            ui.ctx().request_repaint();
+        } else if let Some(pointer) = response.hover_pos().filter(|_| !response.dragged()) {
+            let (eye, direction) = ray(pointer);
+
+            if self.plate.pick_ear(eye, direction).is_some() {
+                ui.set_cursor_icon(CursorIcon::Grab);
+            } else if self.plate.pick(eye, direction).is_some() {
+                ui.set_cursor_icon(CursorIcon::Crosshair);
+            }
+        }
+    }
+
     /// Selects models, moves them, or lays one flat. Gives the side under the pointer that a model can be laid on.
     fn use_tool(
         &mut self,
@@ -1577,9 +1693,21 @@ impl App {
             self.grabbed = None;
             self.brush.last = None;
             self.brush.carried = None;
+            self.ears.carried = None;
 
             return None;
         }
+
+        if self.tool == Some(Tool::Ears) {
+            self.grabbed = None;
+            self.brush.last = None;
+            self.brush.carried = None;
+            self.use_ears(ui, response, rect, picture);
+
+            return None;
+        }
+
+        self.ears.carried = None;
 
         if self.tool == Some(Tool::Paint) {
             self.grabbed = None;
@@ -1835,6 +1963,7 @@ impl App {
             // So that all of them fit in a small window.
             if rect.width() < 720.0 {
                 ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().button_padding.x = theme::NARROW / 2.0;
             }
 
             ui.horizontal_top(|ui| match self.mode {
@@ -1876,6 +2005,15 @@ impl App {
                         if paint.on_hover_text("Paint or put shapes where supports should be, and where not").clicked()
                         {
                             self.tool = (!is_chosen).then_some(Tool::Paint);
+                        }
+                    });
+
+                    group(ui, "Brim", &mut |ui| {
+                        let is_chosen = self.tool == Some(Tool::Ears);
+                        let ears = theme::tool(ui, look, EARS, "Ears", is_chosen, !self.plate.is_empty());
+
+                        if ears.on_hover_text("Put discs of brim where the model could come off the bed").clicked() {
+                            self.tool = (!is_chosen).then_some(Tool::Ears);
                         }
                     });
 
@@ -2226,6 +2364,7 @@ impl App {
 
         let has_supports = self.has_supports();
         let zone = self.shown_zone().and_then(|_| self.plate.zone());
+        let has_painted_brim = self.has_painted_brim();
 
         let rows = match (self.tool, &only) {
             (Some(Tool::Paint), _) => {
@@ -2240,6 +2379,8 @@ impl App {
 
                 2 + own + usize::from(!has_supports)
             }
+            // How wide they are, a line of help, and to take them away.
+            (Some(Tool::Ears), _) => 3 + usize::from(!has_painted_brim),
             (None, _) | (_, None) => 0,
             (Some(Tool::Move), _) => 3,
             (Some(Tool::Rotate), _) => 4,
@@ -2341,7 +2482,7 @@ impl App {
                         ui.label(RichText::new("Click the side to put on the bed").color(look.dim));
                     }
                     // For more than one model too.
-                    Some(Tool::Paint) => {}
+                    Some(Tool::Paint | Tool::Ears) => {}
                 }
 
                 if placement != before {
@@ -2355,6 +2496,49 @@ impl App {
                 };
 
                 row(ui, &text, &mut |_| {});
+            }
+
+            if self.tool == Some(Tool::Ears) {
+                let chosen = self.shown_ear();
+                let has_ears = self.plate.selected().any(Item::has_ears);
+
+                row(ui, "Width", &mut |ui| {
+                    let mut width = 2.0 * self.plate.ear_radius().unwrap_or(self.ears.radius);
+
+                    if number(ui, &mut width, " mm", 90.0) {
+                        self.ears.radius = (width / 2.0).clamp(ear::LEAST, ear::MOST);
+                        self.plate.set_ear_radius(self.ears.radius);
+                    }
+                });
+
+                let text = if chosen.is_some() { "Drag the ear to move it" } else { "Click a model near the bed" };
+                row(ui, text, &mut |_| {});
+
+                row(ui, "", &mut |ui| {
+                    ui.add_enabled_ui(has_ears, |ui| {
+                        if ui.add_sized([90.0, 28.0], egui::Button::new("Remove all")).clicked() {
+                            self.plate.clear_ears();
+                        }
+                    });
+
+                    ui.add_enabled_ui(chosen.is_some(), |ui| {
+                        if ui.add_sized([76.0, 28.0], egui::Button::new("Remove")).clicked()
+                            && let Some(ear) = chosen
+                        {
+                            self.plate.delete_ear(ear);
+                        }
+                    });
+                });
+
+                if !has_painted_brim {
+                    row(ui, "Ears are off", &mut |ui| {
+                        if ui.add_sized([90.0, 28.0], egui::Button::new("Turn on")).clicked()
+                            && let Ok(plan) = &self.choices.plan
+                        {
+                            settings::choose("brim_type", "painted", &plan.settings, &mut self.changes);
+                        }
+                    });
+                }
             }
 
             if self.tool == Some(Tool::Paint) {
@@ -3053,6 +3237,7 @@ impl App {
                     ("Drag a ring, with Rotate chosen".into(), "Rotate in steps of 5°, or 1° with Shift"),
                     ("Drag on a model, with Paint chosen".into(), "Paint where supports should be, or not"),
                     ("Click a model, with a shape chosen".into(), "Put one there; drag it to move it"),
+                    ("Click a model, with Ears chosen".into(), "Put a disc of brim there; drag it to move it"),
                     (command(Key::D), "Clone"),
                     ("Delete or Backspace".into(), "Delete"),
                     (command(Key::Z), "Undo"),

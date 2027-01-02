@@ -164,6 +164,7 @@ const BRIMS: &[Name] = &[
     ("Inside holes", "inner_only"),
     ("Outside and inside holes", "outer_and_inner"),
     ("At corners", "brim_ears"),
+    ("Painted ears", "painted"),
     ("At the leading edge", "leading_edge_only"),
 ];
 

@@ -92,6 +92,7 @@ fn print_on_raft(
         has_lines_on_bed: true,
         copies,
         supports: &supports,
+        ears: &[],
     };
 
     let gcode = make_gcode(

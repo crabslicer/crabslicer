@@ -183,6 +183,7 @@ mod tests {
                     has_lines_on_bed: true,
                     copies: &[Point::default()],
                     supports: &[],
+                    ears: &[],
                 }],
                 [],
                 &flow,

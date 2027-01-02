@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use crabslicer_mesh::{Paint, Transform, TriangleMesh};
 use crabslicer_profiles::Settings;
-use crabslicer_project::{Copy, Object, Part, PartKind, Project, combined};
+use crabslicer_project::{BrimEar, Copy, Object, Part, PartKind, Project, combined};
 use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Mat3, Vec3};
 
+use crate::ear;
 use crate::job::Model;
 use crate::place::Placement;
 
@@ -18,6 +19,9 @@ use crate::place::Placement;
 const MOST_TRIANGLES: usize = 10_000_000;
 
 const MOST_MODELS: usize = 1000;
+
+/// Of one object.
+const MOST_EARS: usize = 1000;
 
 /// What a turned and scaled model may be off by, where it is one unit long.
 const PRECISION: f32 = 1e-4;
@@ -46,6 +50,9 @@ pub struct Found {
 
     /// Shapes that say where it should have supports and where not, beside the model as it is in `model`.
     pub zones: Vec<(Wish, TriangleMesh)>,
+
+    /// Discs of brim: where the middle of each is beside the model as it is in `model`, and its radius.
+    pub ears: Vec<(Vec3, f32)>,
 
     /// From the corner of the bed, unlike on a plate.
     pub placements: Vec<Placement>,
@@ -86,19 +93,25 @@ impl Opening {
             }
 
             let has = |kind: PartKind| object.parts.iter().any(|part| part.kind == kind);
-            let has_own = |settings: &[(String, String)]| settings.iter().any(|(key, _)| key != "extruder");
             note(has(PartKind::Negative), "Negative parts, which cut something out");
             note(has(PartKind::Modifier), "Modifiers, which have other settings inside");
             note(has(PartKind::Seam) || object.parts.iter().any(|part| part.has_seam), "Where seams should be");
             note(object.parts.iter().any(|part| part.has_colors), "Colors");
             note(object.parts.iter().any(|part| part.has_fuzzy_skin), "Painted fuzzy skin");
-            note(!object.brim_ears.is_empty(), "Brim ears");
-
-            let of_solids = object.parts.iter().filter(|part| is_solid(part));
-            let has_own_parts = of_solids.into_iter().any(|part| has_own(&part.settings));
-            note(has_own(&object.settings) || has_own_parts, "Settings of one object or part alone");
 
             chosen.push((object, printed));
+        }
+
+        // OrcaSlicer offers this for the object whose ears are painted. Here all have the same brim.
+        let are_painted = are_ears_wanted(&chosen.iter().map(|(object, _)| *object).collect::<Vec<_>>());
+        let has_own = |settings: &[(String, String)]| {
+            settings.iter().any(|(key, _)| key != "extruder" && !(are_painted && key == "brim_type"))
+        };
+
+        for (object, _) in &chosen {
+            let of_parts = object.parts.iter().filter(|part| is_solid(part)).map(|part| &part.settings);
+            let has_any = [&object.settings].into_iter().chain(of_parts).any(|settings| has_own(settings));
+            note(has_any, "Settings of one object or part alone");
         }
 
         let models: usize = chosen.iter().map(|(_, copies)| copies.len()).sum();
@@ -130,13 +143,17 @@ impl Opening {
         }
 
         let settings = match project.settings.as_deref().map(Settings::of_project).transpose() {
-            Ok(Some((settings, unknown))) => {
+            Ok(Some((mut settings, unknown))) => {
                 if settings.count("filament_diameter") > 1 {
                     unused.insert("All filaments but the first".into());
                 }
 
                 if !unknown.is_empty() {
                     unused.insert(format!("Settings that could not be understood: {}", unknown.join(", ")));
+                }
+
+                if are_painted || found.iter().any(|found| !found.ears.is_empty()) {
+                    use_ears(&mut settings, are_painted, &mut unused);
                 }
 
                 Some(settings)
@@ -165,6 +182,20 @@ fn wish(part: &Part) -> Option<Wish> {
         PartKind::SupportWanted => Some(Wish::Wanted),
         PartKind::SupportBlocked => Some(Wish::Blocked),
         _ => None,
+    }
+}
+
+/// Whether the brim of each object is painted, whatever that of the project is.
+fn are_ears_wanted(objects: &[&Object]) -> bool {
+    objects.iter().all(|object| object.settings.iter().any(|(key, value)| key == "brim_type" && value == "painted"))
+}
+
+/// For a project with brim ears, or one that has them for each object.
+fn use_ears(settings: &mut Settings, are_wanted: bool, unused: &mut BTreeSet<String>) {
+    let is_set = are_wanted && settings.set("brim_type", "painted").is_ok();
+
+    if !is_set && settings.choice("brim_type") != "painted" {
+        unused.insert("Brim ears, as the brim is of another kind".into());
     }
 }
 
@@ -260,18 +291,29 @@ fn built(name: &str, object: &Object, transform: &Transform, unused: &mut BTreeS
         }
     }
 
-    Ok(Found { model, paint, zones, placements: Vec::new() })
+    let is_usable = |ear: &&BrimEar| ear.radius > 0.0 && ear.radius <= ear::MOST;
+    let usable: Vec<&BrimEar> = object.brim_ears.iter().filter(is_usable).take(MOST_EARS).collect();
+
+    if usable.len() < object.brim_ears.len() {
+        unused.insert("Brim ears that are too small, too large or too many".into());
+    }
+
+    let ears = usable.into_iter().map(|ear| (placed(transform, ear.at) + moved, ear.radius)).collect();
+
+    Ok(Found { model, paint, zones, ears, placements: Vec::new() })
 }
 
 /// Where the corners of a part are.
 fn corners<'a>(part: &'a Part, transform: &Transform) -> impl Iterator<Item = Vec3> + 'a {
     let place = combined(transform, &part.transform).0;
 
-    part.mesh.vertices.iter().map(move |&[x, y, z]| {
-        let at = place.map(|[a, b, c, d]| a * f64::from(x) + b * f64::from(y) + c * f64::from(z) + d);
+    part.mesh.vertices.iter().map(move |&vertex| placed(&Transform(place), vertex))
+}
 
-        Vec3::from(at.map(|value| value as f32))
-    })
+fn placed(transform: &Transform, [x, y, z]: [f32; 3]) -> Vec3 {
+    let at = transform.0.map(|[a, b, c, d]| a * f64::from(x) + b * f64::from(y) + c * f64::from(z) + d);
+
+    Vec3::from(at.map(|value| value as f32))
 }
 
 /// Gives whether the part is mirrored. Its triangles still look outwards.
@@ -336,6 +378,7 @@ mod tests {
     use crate::plate::Plate;
 
     use super::*;
+    use crabslicer_view::glam::Vec2;
 
     const TIME: LocalTime = LocalTime { year: 2026, month: 3, day: 14, hour: 15, minute: 9, second: 26 };
     const WRITTEN: &[u8] = include_bytes!("../../../tests/data/project.3mf");
@@ -458,6 +501,32 @@ mod tests {
         assert!(high.abs_diff_eq(Vec3::new(10.0, 20.0, 20.0), 1e-3), "{high}");
     }
 
+    #[test]
+    fn brim_ears_go_with_their_model() {
+        let mut object = object(vec![part(PartKind::Model, [5.0, 0.0, 10.0])]);
+        object.brim_ears =
+            vec![BrimEar { at: [15.0, 10.0, 0.0], radius: 4.0 }, BrimEar { at: [0.0, 0.0, 0.0], radius: -1.0 }];
+
+        let copies = [
+            copy([[0.0, -1.0, 0.0, 90.0], [1.0, 0.0, 0.0, 90.0], [0.0, 0.0, 1.0, 0.0]]),
+            // Mirrored.
+            copy([[-1.0, 0.0, 0.0, 50.0], [0.0, 1.0, 0.0, 50.0], [0.0, 0.0, 1.0, 0.0]]),
+        ];
+
+        let (found, unused) = added(&object, &copies);
+        let mut plate = Plate::default();
+        plate.add_found(found, Some([100.0; 2]), [200.0; 2]);
+        let ears: Vec<_> = plate.objects().iter().flat_map(|object| object.ears.clone()).collect();
+
+        // A quarter turn and the mirror both bring it to the corner on the other side.
+        let is_there = |ear: &crabslicer_gcode::Ear| {
+            Vec2::from(ear.at).abs_diff_eq(Vec2::new(-10.0, 10.0), 1e-3) && ear.radius == 4.0
+        };
+
+        assert_eq!((ears.len(), unused.len()), (2, 1));
+        assert!(ears.iter().all(is_there), "{ears:?}");
+    }
+
     /// Parts that reach into each other are one body, and not a hole.
     #[test]
     fn overlapping_parts_are_one() {
@@ -483,8 +552,30 @@ mod tests {
 
         assert!(opening.has_places);
         assert_eq!(opening.models.iter().map(|found| found.placements.len()).sum::<usize>(), 2);
-        assert!(opening.unused.contains("Brim ears"));
+        assert!(opening.models.iter().any(|found| !found.ears.is_empty()));
+        assert!(!opening.unused.contains("Brim ears"));
         assert!(plan.gcode.temperatures.nozzle > 0);
+    }
+
+    #[test]
+    fn a_brim_painted_for_all_objects_is_used() {
+        let with_brims = |kinds: &[&str]| {
+            let mut settings = example().plan.unwrap().settings;
+            settings.set("brim_type", "auto_brim").unwrap();
+
+            let objects: Vec<Object> = kinds
+                .iter()
+                .map(|kind| Object { settings: vec![("brim_type".into(), (*kind).into())], ..object(Vec::new()) })
+                .collect();
+
+            let mut unused = BTreeSet::new();
+            use_ears(&mut settings, are_ears_wanted(&objects.iter().collect::<Vec<_>>()), &mut unused);
+
+            (settings.choice("brim_type").to_owned(), unused.len())
+        };
+
+        assert_eq!(with_brims(&["painted", "painted"]), ("painted".into(), 0));
+        assert_eq!(with_brims(&["painted", "outer_only"]), ("auto_brim".into(), 1));
     }
 
     #[test]

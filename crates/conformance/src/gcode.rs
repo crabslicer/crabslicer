@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crabslicer_gcode::{
-    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Filament, Flavor, FlowRatios, Gcode, GcodeParams,
+    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, Gcode, GcodeParams,
     LiftKind, Object, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures, starts_with_lines,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
@@ -33,6 +33,7 @@ pub struct MadePart<'a> {
     walls: Vec<LayerWalls>,
     infill: Vec<Vec<Infill>>,
     supports: Vec<PrintedSupport>,
+    ears: &'a [Ear],
 }
 
 impl<'a> MadePart<'a> {
@@ -76,7 +77,7 @@ impl<'a> MadePart<'a> {
         let last = heights.tops().last().map_or(0.0, |&top| f64::from(top as f32));
         let model_height = model_height.unwrap_or(last);
 
-        Ok(Self { layers, heights, model_height, copies: &part.copies, walls, infill, supports })
+        Ok(Self { layers, heights, model_height, copies: &part.copies, walls, infill, supports, ears: &part.ears })
     }
 
     pub fn object(&self) -> Object<'_> {
@@ -87,13 +88,15 @@ impl<'a> MadePart<'a> {
             has_lines_on_bed: starts_with_lines(&self.walls, &self.infill),
             copies: self.copies,
             supports: &self.supports,
+            ears: self.ears,
         };
 
         Object { solid, walls: &self.walls, infill: &self.infill }
     }
 }
 
-/// What reference/gcode_text.cpp reads of the parts: for each the first layer, the one after the last, and the copies.
+/// What reference/gcode_text.cpp reads of the parts: for each the first layer, the one after the last, and the copies,
+/// and then the ears of each.
 pub fn part_lines(parts: &[Part]) -> String {
     let line = |part: &Part| {
         let copies: String = part.copies.iter().map(|copy| format!(" {} {}", copy.x, copy.y)).collect();
@@ -101,7 +104,13 @@ pub fn part_lines(parts: &[Part]) -> String {
         format!("text\tobject\t{} {}{copies}\n", part.layers.start, part.layers.end)
     };
 
-    parts.iter().map(line).collect()
+    let ears = |part: &Part| {
+        let ears: String = part.ears.iter().map(|Ear { at: [x, y], radius }| format!("{x} {y} {radius} ")).collect();
+
+        format!("text\tears\t{ears}\n")
+    };
+
+    parts.iter().map(line).chain(parts.iter().map(ears)).collect()
 }
 
 /// The settings of supports as the reference reads them, over its numbers.
@@ -237,11 +246,17 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
 
     let Brim { kind, width, gap, flow_ratio, resolution, .. } = params.brim;
     let usual_ears = BrimEars { widest_corner: 125.0, detail: 1.0, is_only_outside: false };
-    let ears = if let BrimKind::Ears(ears) = kind { ears } else { usual_ears };
+
+    let ears = match kind {
+        BrimKind::Ears(ears) => ears,
+        BrimKind::Painted { is_only_outside } => BrimEars { is_only_outside, ..usual_ears },
+        _ => usual_ears,
+    };
 
     numbers.push(match kind {
         BrimKind::Auto(_) => 0.0,
         BrimKind::Ears(_) => 1.0,
+        BrimKind::Painted { .. } => 2.0,
         BrimKind::Outside => 3.0,
         BrimKind::Inside => 4.0,
         BrimKind::Both => 5.0,
@@ -362,6 +377,8 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
 
     let combined = |params: GcodeParams| GcodeParams { brim: Brim { is_combined: true, ..params.brim }, ..params };
     let ears = BrimEars { widest_corner: 125.0, detail: 1.0, is_only_outside: false };
+
+    let painted = |is_only_outside| BrimKind::Painted { is_only_outside };
 
     let automatic = |material: usize, speed| {
         let (adhesion, thermal_length) = MATERIALS[material];
@@ -570,6 +587,10 @@ pub fn printed(variable_width: Option<VariableWidth>) -> Vec<(&'static str, Prin
                 ..with_skirt(&modern, Skirt { loops: 0, ..plain.skirt })
             },
         ),
+        ("gcode, painted brim ears", print(usual), with_brim(&modern, painted(false), 5.0, 0.0)),
+        ("gcode, painted brim ears outside", print(uneven), with_brim(&on_bed, painted(true), 0.0, 0.1)),
+        ("gcode, painted brim ears combined", print(grid), combined(with_brim(&plain, painted(false), 0.0, 0.2))),
+        ("gcode, painted brim ears, little room", print(usual), with_brim(&little_room, painted(false), 3.0, 0.05)),
     ]
 }
 
@@ -653,6 +674,9 @@ pub fn printed_with_supports(
 
     let (print, params, supports) = based_on("gcode, brim ears");
     add("gcode, supports, brim ears", (print, params, SupportParams { is_crossed: true, ..supports }));
+
+    let (print, params, supports) = based_on("gcode, painted brim ears outside");
+    add("gcode, supports, painted brim ears", (print, params, supports));
 
     let (print, mut params, supports) = based_on("gcode, brim without a skirt");
     params.is_precise = true;
@@ -754,6 +778,9 @@ pub fn printed_with_supports(
     params.cooling = Cooling { support_interface_fan: Some(90), fan_min: 20.0, ..params.cooling };
     params.skirt = Skirt { loops: 2, height: 10_000, most_layer_height: 0.2, ..params.skirt };
     add("gcode, strong trees, fast", (print, params, supports));
+
+    let (print, params, supports) = with_trees(based_on("gcode, painted brim ears combined"), hybrid);
+    add("gcode, hybrid trees, painted brim ears", (print, params, supports));
 
     let (print, mut params, supports) = with_trees(based_on("gcode, brim on both sides"), hybrid);
     params.speeds = Speeds { small_supports: SpeedShare::Percent(30.0), small_support_radius: 4.0, ..params.speeds };

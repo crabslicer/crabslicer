@@ -9,6 +9,7 @@ use crabslicer_mesh::{Brush, Color, Paint, TriangleMesh, face_neighbors};
 use crabslicer_supports::Wish;
 use crabslicer_view::glam::{Vec2, Vec3};
 
+use crate::ear::{self, Ear};
 use crate::job::{Model, Object};
 use crate::place::{self, Placement};
 use crate::project::Found;
@@ -65,6 +66,12 @@ pub struct Item {
 
     /// What each of `zones` is drawn and sliced from, as `model` is.
     solids: Vec<Solid>,
+
+    /// Discs of brim that were put at it.
+    ears: Arc<Vec<Ear>>,
+
+    /// The number of each of `ears` that is on the bed, where that is, and what it is drawn from.
+    discs: Vec<(u64, Vec2, Solid)>,
 }
 
 #[derive(Clone)]
@@ -77,7 +84,8 @@ pub struct Solid {
 impl PartialEq for Item {
     /// The rest follows from these.
     fn eq(&self, other: &Self) -> bool {
-        (self.id, self.placement, self.strokes, &self.zones) == (other.id, other.placement, other.strokes, &other.zones)
+        (self.id, self.placement, self.strokes) == (other.id, other.placement, other.strokes)
+            && (&self.zones, &self.ears) == (&other.zones, &other.ears)
     }
 }
 
@@ -94,6 +102,15 @@ impl Item {
     /// The shapes around it: the number of each, what it says, and what it is drawn from.
     pub fn zones(&self) -> impl Iterator<Item = (u64, Wish, &Solid)> {
         self.zones.iter().zip(&self.solids).map(|(zone, solid)| (zone.id, zone.wish(), solid))
+    }
+
+    pub fn has_ears(&self) -> bool {
+        !self.ears.is_empty()
+    }
+
+    /// The ears that are on the bed: the number of each, and what it is drawn from.
+    pub fn ears(&self) -> impl Iterator<Item = (u64, &Solid)> {
+        self.discs.iter().map(|(id, _, solid)| (*id, solid))
     }
 
     /// From the model in its file to where it is on the bed.
@@ -203,8 +220,8 @@ pub struct Hit {
     pub place: Vec3,
 }
 
-/// The file of a model, what is painted on it, where it stands, and the shapes around it.
-pub type Placed = (u64, u64, Placement, Arc<Vec<Kept>>);
+/// The file of a model, what is painted on it, where it stands, and the shapes and the ears around it.
+pub type Placed = (u64, u64, Placement, Arc<Vec<Kept>>, Arc<Vec<Ear>>);
 
 #[derive(Default)]
 pub struct Plate {
@@ -214,7 +231,10 @@ pub struct Plate {
     /// The model of the shape that is selected, and the shape.
     zone: Option<[u64; 2]>,
 
-    /// Given to items, files and shapes.
+    /// The same for the ear that is selected.
+    ear: Option<[u64; 2]>,
+
+    /// Given to items, files, shapes and ears.
     last_number: u64,
 
     /// The models before each step that can be undone, and after each that was.
@@ -294,12 +314,15 @@ impl Plate {
     pub fn add_found(&mut self, found: Vec<Found>, middle: Option<[f32; 2]>, bed: [f32; 2]) -> bool {
         let mut new = Vec::new();
 
-        for Found { model, paint, zones, placements } in found {
+        for Found { model, paint, zones, ears, placements } in found {
             let mut first = self.item(model);
             first.strokes = if paint.is_empty() { 0 } else { self.next_number() };
             first.paint = paint.into();
             first.zones =
                 zones.iter().map(|(wish, mesh)| Kept::free(self.next_number(), *wish, mesh)).collect::<Vec<_>>().into();
+
+            let ears = ears.iter().map(|&(place, radius)| Ear::in_file(self.next_number(), place, radius));
+            first.ears = ears.collect::<Vec<_>>().into();
 
             for placement in placements {
                 let [x, y] = middle.unwrap_or_default();
@@ -319,6 +342,7 @@ impl Plate {
                     item.shape = self.next_number();
                     self.renew_marks_of(&mut item);
                     self.renew_zones_of(&mut item);
+                    self.renew_ears_of(&mut item);
                 }
 
                 new.push(item);
@@ -357,6 +381,8 @@ impl Plate {
             neighbors: Arc::default(),
             zones: Arc::default(),
             solids: Vec::new(),
+            ears: Arc::default(),
+            discs: Vec::new(),
         }
     }
 
@@ -435,6 +461,7 @@ impl Plate {
             self.last_number = shape;
             self.renew_marks(id);
             self.renew_zones(id);
+            self.renew_ears(id);
         }
     }
 
@@ -528,13 +555,23 @@ impl Plate {
 
     /// The shape that a ray meets first, and where, if no model is before it.
     pub fn pick_zone(&self, origin: Vec3, direction: Vec3) -> Option<([u64; 2], Vec3)> {
+        self.pick_solid(origin, direction, |item| item.zones().map(|(zone, _, solid)| (zone, solid)).collect())
+    }
+
+    /// The same for anything that goes with a model and has a number.
+    fn pick_solid(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        solids: fn(&Item) -> Vec<(u64, &Solid)>,
+    ) -> Option<([u64; 2], Vec3)> {
         let hits = self.items.iter().flat_map(|item| {
             let at = item.at().extend(0.0);
 
-            item.zones().filter_map(move |(zone, _, solid)| {
+            solids(item).into_iter().filter_map(move |(number, solid)| {
                 let (_, place) = place::pick(&solid.mesh, origin - at, direction)?;
 
-                Some(([item.id, zone], place + at))
+                Some(([item.id, number], place + at))
             })
         });
 
@@ -542,6 +579,112 @@ impl Plate {
         let model = self.pick(origin, direction).map_or(f32::INFINITY, |hit| hit.place.distance(origin));
 
         (nearest.1.distance(origin) <= model).then_some(nearest)
+    }
+
+    /// Puts an ear under a place on a model, and selects it. `radius` is in millimetres.
+    pub fn add_ear(&mut self, hit: &Hit, radius: f32) {
+        let id = self.next_number();
+        let Some(item) = self.items.iter_mut().find(|item| item.id == hit.id) else { return };
+        let ear = Ear::new(id, hit.place.truncate(), radius.clamp(ear::LEAST, ear::MOST), &item.frame());
+
+        Arc::make_mut(&mut item.ears).push(ear);
+        self.renew_ears(hit.id);
+        self.select_ear(Some([hit.id, id]));
+    }
+
+    /// The model and the ear are given by their numbers.
+    pub fn select_ear(&mut self, ear: Option<[u64; 2]>) {
+        self.ear = ear;
+
+        if let Some([item, _]) = ear {
+            self.select(Some(item), false);
+        }
+    }
+
+    /// The ear that is selected, and its model, by their numbers.
+    pub fn selected_ear(&self) -> Option<[u64; 2]> {
+        let [id, ear] = self.ear?;
+
+        // It may be gone since, or another model selected.
+        let item = self.only_selected().filter(|item| item.id == id)?;
+
+        item.ears.iter().any(|own| own.id == ear).then_some([id, ear])
+    }
+
+    /// Of the ear that is selected, in millimetres.
+    pub fn ear_radius(&self) -> Option<f32> {
+        let [_, ear] = self.selected_ear()?;
+
+        self.only_selected()?.ears.iter().find(|own| own.id == ear).map(|own| own.radius)
+    }
+
+    /// Where the middle of the ear that is selected is on the bed.
+    pub fn ear_place(&self) -> Option<Vec2> {
+        let [_, ear] = self.selected_ear()?;
+        let item = self.only_selected()?;
+
+        item.discs.iter().find(|(number, ..)| *number == ear).map(|(_, at, _)| *at + item.at())
+    }
+
+    pub fn set_ear_radius(&mut self, radius: f32) {
+        self.change_ear(|ear, _| ear.radius = radius.clamp(ear::LEAST, ear::MOST));
+    }
+
+    /// Puts the ear that is selected somewhere else on the bed.
+    pub fn move_ear(&mut self, at: Vec2) {
+        self.change_ear(|ear, frame| ear.move_to(at, frame));
+    }
+
+    fn change_ear(&mut self, change: impl FnOnce(&mut Ear, &Frame)) {
+        let Some([id, number]) = self.selected_ear() else { return };
+        let Some(item) = self.items.iter_mut().find(|item| item.id == id) else { return };
+        let frame = item.frame();
+
+        if let Some(ear) = Arc::make_mut(&mut item.ears).iter_mut().find(|ear| ear.id == number) {
+            change(ear, &frame);
+        }
+
+        self.renew_ears(id);
+    }
+
+    pub fn delete_ear(&mut self, [id, number]: [u64; 2]) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            Arc::make_mut(&mut item.ears).retain(|ear| ear.id != number);
+            self.renew_ears(id);
+        }
+    }
+
+    /// Takes all ears away from the models that are selected.
+    pub fn clear_ears(&mut self) {
+        let selected = &self.selected;
+
+        for item in self.items.iter_mut().filter(|item| selected.contains(&item.id)) {
+            item.ears = Arc::default();
+            item.discs.clear();
+        }
+    }
+
+    /// The ear that a ray meets first, and where, if no model is before it.
+    pub fn pick_ear(&self, origin: Vec3, direction: Vec3) -> Option<([u64; 2], Vec3)> {
+        self.pick_solid(origin, direction, |item| item.ears().collect())
+    }
+
+    fn renew_ears(&mut self, id: u64) {
+        self.renew(id, Self::renew_ears_of);
+    }
+
+    fn renew_ears_of(&mut self, item: &mut Item) {
+        // From the middle of the bed, as the model itself.
+        let placement = Placement { at: [0.0; 2], ..item.placement };
+        let frame = Frame::new(&placement, &item.original.mesh, &item.model.mesh);
+
+        let disc = |ear: &Ear| {
+            let at = ear.on_bed(&frame)?;
+
+            Some((ear.id, at, Solid { shape: self.next_number(), mesh: ear::disc(at, ear.radius).into() }))
+        };
+
+        item.discs = item.ears.iter().filter_map(disc).collect();
     }
 
     /// The shapes around a model are not where they were.
@@ -668,10 +811,12 @@ impl Plate {
 
     /// The same for the same models in the same places.
     pub fn contents(&self) -> Vec<Placed> {
-        self.items.iter().map(|item| (item.file, item.strokes, item.placement, item.zones.clone())).collect()
+        let placed = |item: &Item| (item.file, item.strokes, item.placement, item.zones.clone(), item.ears.clone());
+
+        self.items.iter().map(placed).collect()
     }
 
-    /// What is to be printed. Copies with the same size, rotation, paint and shapes are one object.
+    /// What is to be printed. Copies with the same size, rotation, paint, shapes and ears are one object.
     pub fn objects(&self) -> Vec<Object> {
         let mut objects: Vec<(&Item, Object)> = Vec::new();
 
@@ -679,7 +824,8 @@ impl Plate {
             let at = item.placement.at;
 
             let is_same = |other: &Item| {
-                (other.file, other.strokes, &other.zones) == (item.file, item.strokes, &item.zones)
+                (other.file, other.strokes, &other.zones, &other.ears)
+                    == (item.file, item.strokes, &item.zones, &item.ears)
                     && Placement { at, ..other.placement } == item.placement
             };
 
@@ -689,7 +835,15 @@ impl Plate {
                     let zones = item.zones().map(|(_, wish, solid)| (wish, solid.mesh.clone())).collect();
                     let (model, paint) = (item.model.clone(), item.paint.clone());
 
-                    objects.push((item, Object { model, paint, zones, places: vec![at] }));
+                    let on_bed = item.discs.iter().filter_map(|(number, at, _)| {
+                        let ear = item.ears.iter().find(|ear| ear.id == *number)?;
+
+                        Some(crabslicer_gcode::Ear { at: at.to_array(), radius: ear.radius })
+                    });
+
+                    let ears = on_bed.collect();
+
+                    objects.push((item, Object { model, paint, zones, ears, places: vec![at] }));
                 }
             }
         }
@@ -1093,6 +1247,69 @@ mod tests {
         plate.clear_marks();
 
         assert!(plate.items().iter().all(|item| !item.is_marked() && item.marks().next().is_none()));
+    }
+
+    #[test]
+    fn ears_go_with_a_model_and_can_be_undone() {
+        let mut plate = Plate::default();
+        let id = plate.add(cube(), BED);
+        plate.settle();
+
+        let plain = plate.contents();
+        let hit = plate.pick(Vec3::new(9.0, 0.0, 100.0), Vec3::NEG_Z).unwrap();
+        plate.add_ear(&hit, 4.0);
+        plate.settle();
+
+        let is_at =
+            |plate: &Plate, x: f32, y: f32| plate.ear_place().is_some_and(|at| at.abs_diff_eq(Vec2::new(x, y), 1e-3));
+
+        assert!(is_at(&plate, 9.0, 0.0) && plate.ear_radius() == Some(4.0));
+        assert!(plate.contents() != plain);
+
+        // What is beside the model can be picked, and what is under it not.
+        let down = |x: f32| plate.pick_ear(Vec3::new(x, 0.0, 100.0), Vec3::NEG_Z);
+
+        assert!(down(12.0).is_some() && down(8.0).is_none() && down(14.0).is_none());
+
+        // It goes with the model, but is not larger when that is.
+        plate.place(id, Placement { scale: 200.0, turn: [0.0, 0.0, 90.0], at: [30.0, 0.0] });
+
+        assert!(is_at(&plate, 30.0, 18.0) && plate.ear_radius() == Some(4.0));
+
+        let [object] = &plate.objects()[..] else { panic!("one model is one object") };
+
+        assert!(Vec2::from(object.ears[0].at).abs_diff_eq(Vec2::new(0.0, 18.0), 1e-3));
+
+        // On its side, it has the ear in the air, until it is turned back.
+        plate.place(id, Placement { turn: [0.0, -90.0, 0.0], ..Placement::default() });
+
+        assert!(plate.objects()[0].ears.is_empty() && plate.items()[0].has_ears());
+
+        plate.place(id, Placement::default());
+        plate.copy_selected(1, BED);
+
+        assert_eq!(plate.objects().iter().map(|object| object.ears.len()).collect::<Vec<_>>(), [1]);
+
+        let ear = [id, plate.items()[0].ears().next().unwrap().0];
+        let at = plate.items()[0].at() + Vec2::new(-10.0, 0.0);
+        plate.select_ear(Some(ear));
+        plate.move_ear(at);
+        plate.set_ear_radius(6.0);
+
+        assert!(is_at(&plate, at.x, at.y) && plate.objects().len() == 2);
+
+        plate.settle();
+        plate.undo();
+        plate.undo();
+
+        assert!(plate.contents() == plain && plate.selected_ear().is_none());
+
+        plate.redo();
+        let ear = [id, plate.items()[0].ears().next().unwrap().0];
+        plate.select_ear(Some(ear));
+        plate.delete_ear(ear);
+
+        assert_eq!(plate.contents(), plain);
     }
 
     #[test]

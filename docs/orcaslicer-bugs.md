@@ -43,6 +43,8 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [32](#32-a-number-of-corners-becomes-an-allowed-error) | A number of corners becomes an allowed error | Read | Kept |
 | [33](#33-objects-of-two-files-share-a-mesh) | Objects of two files share a mesh | Seen | Fixed here |
 | [34](#34-parts-in-inches-are-put-together-in-millimetres) | Parts in inches are put together in millimetres | Seen | Fixed here |
+| [35](#35-the-ears-of-copies-are-turned-like-the-first) | The ears of copies are turned like the first | Read | Fixed here |
+| [36](#36-ears-in-holes-depend-on-the-width-of-the-brim) | Ears in holes depend on the width of the brim | Read | Kept |
 | [11](#11-the-wipe-tower-is-looked-for-in-the-corner) | The wipe tower is looked for in the corner | Seen | Kept |
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
@@ -354,6 +356,29 @@ far the circle may be off, so it becomes 25 nanometres. A circle with a radius o
 third place, for the tips, calls `make_circle_num_segments()` and is right.
 
 - **Fix:** `make_circle_num_segments(...)` in all three.
+
+### 35. The ears of copies are turned like the first
+
+`Brim.cpp`, `make_brim_ears()`
+
+Copies of an object that are turned or scaled differently are sliced each on their own. But the painted ears of all are
+put where `model_object()->instances[0]` has them, with the rotation and the scale of the first copy.
+
+- **When:** an object with painted brim ears has copies that are turned or scaled differently. The ears of the others are
+  then beside where they were painted, or are left out as they touch nothing.
+- **Fix:** take the transformation of the copies that are sliced, `object->trafo()`, which has no place on the bed yet.
+- **Here:** the ears of each copy go with it (`brim_ears_go_with_their_model`).
+
+### 36. Ears in holes depend on the width of the brim
+
+`Brim.cpp`, `outer_inner_brim_area()`
+
+Painted ears have a width of their own, and outside a model only that counts. In a hole, all that is further from its edge
+than `brim_width` is taken away from the ear, as it is from an ordinary brim.
+
+- **When:** an ear was painted in a hole. With `brim_width` at 0, which a painted brim is allowed to have, there is nothing
+  left of it.
+- **Fix:** take nothing away when the brim is painted.
 
 ## Harmless
 

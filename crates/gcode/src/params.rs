@@ -5,6 +5,13 @@
 use crabslicer_geometry::{Point, Polygon};
 
 use crate::GcodeError;
+use crate::export::Solid;
+
+/// In millimetres. A brim is made of as many lines as it takes, so a mistake here would take forever.
+const WIDEST_BRIM: f64 = 1000.0;
+
+/// From the origin of its solid, in millimetres.
+const FURTHEST_EAR: f64 = 1e6;
 
 /// Which dialect of G-code the printer's firmware speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,14 +371,20 @@ pub enum BrimKind {
 
     /// Only at corners.
     Ears(BrimEars),
+
+    /// Only where a solid has ears of its own.
+    Painted {
+        is_only_outside: bool,
+    },
 }
 
 impl Brim {
-    /// Whether any model gets one, as far as the settings tell.
-    pub(crate) fn is_wanted(&self) -> bool {
+    /// Whether any model gets one, as far as the settings and the painted ears tell.
+    pub(crate) fn is_wanted(&self, solids: &[Solid]) -> bool {
         match self.kind {
             BrimKind::None => false,
             BrimKind::Auto(_) => true,
+            BrimKind::Painted { .. } => self.width > 0.0 || solids.iter().any(|solid| !solid.ears.is_empty()),
             _ => self.width > 0.0,
         }
     }
@@ -386,7 +399,30 @@ impl BrimKind {
         match self {
             BrimKind::Inside | BrimKind::Both => true,
             BrimKind::Ears(ears) => !ears.is_only_outside,
+            BrimKind::Painted { is_only_outside } => !is_only_outside,
             _ => false,
+        }
+    }
+}
+
+/// A disc of brim that was put in one place by hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ear {
+    /// Its middle, from the origin of the solid, in millimetres.
+    pub at: [f32; 2],
+
+    /// In millimetres.
+    pub radius: f32,
+}
+
+impl Ear {
+    pub(crate) fn check(&self) -> Result<(), GcodeError> {
+        let is_near = self.at.into_iter().all(|value| f64::from(value.abs()) <= FURTHEST_EAR);
+
+        if is_near && (0.0..=WIDEST_BRIM).contains(&f64::from(self.radius)) {
+            Ok(())
+        } else {
+            Err(GcodeError::OutOfRange)
         }
     }
 }
@@ -607,9 +643,6 @@ impl GcodeParams {
         /// In degrees. No printer gets hotter.
         const HOTTEST: u32 = 600;
 
-        /// In millimetres. A brim is made of as many lines as it takes, so a mistake here would take forever.
-        const WIDEST_BRIM: f64 = 1000.0;
-
         /// In units: more than any bed, also of the coarser scale.
         const FURTHEST: u64 = 1_000_000_000_000;
 
@@ -718,13 +751,13 @@ impl GcodeParams {
         let is_near = |point: &Point| point.x.unsigned_abs().max(point.y.unsigned_abs()) <= FURTHEST;
 
         let is_kind_usable = match brim.kind {
+            BrimKind::None | BrimKind::Outside | BrimKind::Inside | BrimKind::Both | BrimKind::Painted { .. } => true,
             BrimKind::Auto(AutoBrim { adhesion, thermal_length, speed }) => {
                 is_ratio(adhesion) && is_speed(thermal_length) && is_usable(speed)
             }
             BrimKind::Ears(BrimEars { widest_corner, detail, .. }) => {
                 (0.0..=180.0).contains(&widest_corner) && is_usable(detail)
             }
-            BrimKind::None | BrimKind::Outside | BrimKind::Inside | BrimKind::Both => true,
         };
 
         let is_brim_usable = is_kind_usable

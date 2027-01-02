@@ -273,7 +273,7 @@ static void simplify(ExtrusionEntityCollection &collection, double resolution)
 }
 
 // What the brim wants to know of a model: how high it is, and that it has one volume.
-static ModelObject *model_of(PrintObject &object, double height)
+static ModelObject *model_of(PrintObject &object, double height, const BrimPoints &ears)
 {
     ModelObject &model  = *static_cast<ModelObject*>(calloc(1, sizeof(ModelObject)));
     ModelVolume &volume = *static_cast<ModelVolume*>(calloc(1, sizeof(ModelVolume)));
@@ -285,6 +285,7 @@ static ModelObject *model_of(PrintObject &object, double height)
     volume.m_mesh = std::make_shared<const TriangleMesh>(
         indexed_triangle_set({ { 0, 1, 2 } }, { { 0.f, 0.f, 0.f }, { 1.f, 0.f, 0.f }, { 0.f, 1.f, float(height) } }));
     model.volumes.push_back(&volume);
+    model.brim_points = ears;
 
     groupedVolumeSlices group;
     group.groupId    = 0;
@@ -325,6 +326,7 @@ struct Part
 {
     std::vector<ExPolygons> layers;
     std::vector<Point>      copies;
+    BrimPoints              ears;
 };
 
 static std::vector<Part> read_parts(const std::vector<ExPolygons> &layers)
@@ -335,10 +337,15 @@ static std::vector<Part> read_parts(const std::vector<ExPolygons> &layers)
         std::istringstream words(job_text.text("object", i));
         size_t             from, to;
         words >> from >> to;
-        parts.push_back({ { layers.begin() + from, layers.begin() + to }, {} });
+        parts.push_back({ { layers.begin() + from, layers.begin() + to }, {}, {} });
 
         for (long long x, y; words >> x >> y; )
             parts.back().copies.emplace_back(coord_t(x), coord_t(y));
+
+        std::istringstream ears(job_text.text("ears", i));
+
+        for (float x, y, radius; ears >> x >> y >> radius; )
+            parts.back().ears.emplace_back(x, y, 0.f, radius);
     }
 
     return parts;
@@ -465,13 +472,15 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<double
         region.m_print_region_id = 0;
         object.m_print = all;
         static_cast<ObjectBase&>(object).m_id = ObjectID(all->m_objects.size());
-        object.m_model_object = model_of(object, is_whole ? model_height : object.m_layers.back()->print_z);
+        object.m_model_object = model_of(object, is_whole ? model_height : object.m_layers.back()->print_z, part.ears);
 
         for (const Point &copy : part.copies) {
             PrintInstance instance {};
             instance.print_object   = &object;
             auto         *model    = static_cast<ModelInstance*>(calloc(1, sizeof(ModelInstance)));
+            new (&model->m_transformation) Geometry::Transformation();
             model->object          = object.m_model_object;
+            object.m_model_object->instances.push_back(model);
             instance.model_instance = model;
             instance.shift          = shift + copy;
             object.m_instances.push_back(instance);

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crabslicer_gcode::{Own, PrintedLayer, Solid, make_gcode, plan_layers, starts_with_lines};
+use crabslicer_gcode::{Ear, Own, PrintedLayer, Solid, make_gcode, plan_layers, starts_with_lines};
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh, read_obj, read_stl};
 use crabslicer_profiles::{LocalTime, Plan};
@@ -118,6 +118,9 @@ pub struct Object {
     /// Shapes that say the same, where they are around the model.
     pub zones: Vec<(Wish, Arc<TriangleMesh>)>,
 
+    /// Discs of brim, from the middle of the model. Only used if the settings ask for a painted brim.
+    pub ears: Vec<Ear>,
+
     /// The middle of each copy, in millimetres from the middle of the bed.
     pub places: Vec<[f32; 2]>,
 }
@@ -125,7 +128,7 @@ pub struct Object {
 impl Object {
     /// In the middle of the bed.
     pub fn alone(model: Model) -> Self {
-        Self { model, paint: Arc::default(), zones: Vec::new(), places: vec![[0.0; 2]] }
+        Self { model, paint: Arc::default(), zones: Vec::new(), ears: Vec::new(), places: vec![[0.0; 2]] }
     }
 }
 
@@ -167,6 +170,7 @@ struct Made {
     walls: Vec<LayerWalls>,
     infill: Vec<Vec<Infill>>,
     supports: Vec<PrintedSupport>,
+    ears: Vec<Ear>,
 
     /// In millimetres.
     model_height: f64,
@@ -210,7 +214,7 @@ impl Made {
         let scaled = |value: f32| plan.infill.scale.scaled(value.into()).round() as i64;
         let copies: Vec<Point> = places.iter().map(|&[x, y]| Point::new(scaled(x), scaled(y))).collect();
 
-        let supports = match &plan.supports {
+        let supports = match &plan.supports_beside(&object.ears) {
             Some(params) => {
                 let (layers, surfaces, walls) = (&layers[..], &surfaces[..], &walls[..]);
                 let bed = &plan.bed_around(&copies)[..];
@@ -236,7 +240,7 @@ impl Made {
             None => Vec::new(),
         };
 
-        Ok(Self { layers, heights, walls, infill, supports, model_height: height, copies })
+        Ok(Self { layers, heights, walls, infill, supports, ears: object.ears.clone(), model_height: height, copies })
     }
 
     fn solid(&self) -> Solid<'_> {
@@ -247,6 +251,7 @@ impl Made {
             has_lines_on_bed: starts_with_lines(&self.walls, &self.infill),
             copies: &self.copies,
             supports: &self.supports,
+            ears: &self.ears,
         }
     }
 
@@ -414,6 +419,22 @@ mod tests {
 
     fn generic() -> Plan {
         Profiles::generic().choose(&Choice::default()).unwrap().plan.unwrap()
+    }
+
+    #[test]
+    fn ears_are_printed_when_the_brim_is_painted() {
+        let plan = example().plan.unwrap();
+        let object = Object { ears: vec![Ear { at: [10.0, 10.0], radius: 5.0 }], ..Object::alone(cube()) };
+
+        let has_brim = |kind: &str| {
+            let changes = Changes::from([("brim_type", kind.to_owned()), ("brim_width", "0".to_owned())]);
+            let plan = change(&plan, &changes).unwrap();
+
+            slice(std::slice::from_ref(&object), &plan, TIME, &|_| false).unwrap().gcode.contains(";TYPE:Brim")
+        };
+
+        assert!(has_brim("painted"));
+        assert!(!has_brim("outer_only"));
     }
 
     fn slice_alone(model: &Model, plan: &Plan) -> Result<Sliced, String> {

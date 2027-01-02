@@ -25,7 +25,7 @@ use crate::layers::{PrintedLayer, count_support, plan_layers, skirt_heights};
 use crate::lines::{Line, Loop, Role};
 use crate::outline_tree::OutlineTree;
 use crate::overhangs::{Step, cut_at_overhangs};
-use crate::params::{Cooling, Flavor, GcodeParams, SpeedShare};
+use crate::params::{Cooling, Ear, Flavor, GcodeParams, SpeedShare};
 use crate::seams::{LayerInput, Seams};
 use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
 use crate::supports::{SupportFills, Thread, covered, stays_inside};
@@ -85,6 +85,9 @@ pub struct Solid<'a> {
 
     /// From the lowest up. Their layers need not be those of the model.
     pub supports: &'a [PrintedSupport],
+
+    /// Only with [`BrimKind::Painted`](crate::BrimKind::Painted).
+    pub ears: &'a [Ear],
 }
 
 impl Solid<'_> {
@@ -181,6 +184,8 @@ pub fn make_gcode(
         objects.iter().map(|object| Ready::new(object, print, params, is_cancelled)).collect::<Result<_, _>>()?;
 
     let solids: Vec<Solid> = objects.iter().map(|object| object.solid).collect();
+    check_ears(&solids)?;
+
     let layers = plan_layers(&solids);
     let skirt_heights = skirt_heights(&layers, params.skirt.height as usize, params.skirt.most_layer_height);
 
@@ -255,6 +260,7 @@ pub fn measure_first_layer(
 ) -> Result<FirstLayer, GcodeError> {
     print.check()?;
     params.check()?;
+    check_ears(solids)?;
 
     let brims = make_brims(solids, &brim_flow(print, params)?, params, print.scale)?;
     let flow = Flow::new(skirt_width(print, params), print.first_layer_height as f32)?;
@@ -262,7 +268,7 @@ pub fn measure_first_layer(
     let of_models = || solids.iter().flat_map(|solid| solid.corners(1, params.position));
     let mut of_supports = Vec::new();
 
-    if params.brim.is_wanted() {
+    if params.brim.is_wanted(solids) {
         for solid in solids {
             of_supports.extend(solid.supports_on_bed(0.0, params.position, print.scale)?);
         }
@@ -272,7 +278,7 @@ pub fn measure_first_layer(
     let bounds = Bounds::of(of_models().chain(of_supports).chain(brims.corners()));
     let mut corners = skirt.outline;
 
-    if params.brim.is_wanted() {
+    if params.brim.is_wanted(solids) {
         corners.extend(around_brims(solids, &brims, params, print.scale)?);
     }
 
@@ -286,6 +292,10 @@ pub fn measure_first_layer(
     }
 
     Ok(FirstLayer { outline: convex_hull(corners).points, bounds })
+}
+
+fn check_ears(solids: &[Solid]) -> Result<(), GcodeError> {
+    solids.iter().flat_map(|solid| solid.ears).try_for_each(Ear::check)
 }
 
 /// In units, how much wider lines of supports are taken to be, so that they become one with what they touch.

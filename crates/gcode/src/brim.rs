@@ -14,7 +14,7 @@ use crabslicer_supports::PrintedSupport;
 use crabslicer_toolpaths::{Flow, order_outside_in};
 
 use crate::export::{Solid, center_of_mass};
-use crate::params::{AutoBrim, Brim, BrimEars, BrimKind, GcodeParams};
+use crate::params::{AutoBrim, Brim, BrimEars, BrimKind, Ear, GcodeParams};
 use crate::supports::covered;
 
 /// How far sides and round corners may be off, in millimetres.
@@ -60,7 +60,7 @@ struct Around {
 pub fn make_brims(solids: &[Solid], flow: &Flow, params: &GcodeParams, scale: Scale) -> Result<Brims, ClipError> {
     let brim = &params.brim;
 
-    if !brim.is_wanted() {
+    if !brim.is_wanted(solids) {
         return Ok(Brims::default());
     }
 
@@ -181,6 +181,7 @@ impl<'a> Maker<'a> {
 
                 let outer = match self.brim.kind {
                     BrimKind::Ears(ears) => self.ears(&inner, width, ears, true),
+                    BrimKind::Painted { .. } => self.painted_ears(solid.ears),
                     _ => offset_to_regions(&inner, width, self.round)?,
                 };
 
@@ -196,6 +197,7 @@ impl<'a> Maker<'a> {
 
                 let outer = match self.brim.kind {
                     BrimKind::Ears(ears) => self.ears(&outer, width, ears, false),
+                    BrimKind::Painted { .. } => self.painted_ears(solid.ears),
                     _ => outer,
                 };
 
@@ -266,9 +268,6 @@ impl<'a> Maker<'a> {
 
     /// Discs on the corners of outlines, or on those of holes, whose outlines are then given as they would be without.
     fn ears(&self, outlines: &[Region], width: f32, ears: BrimEars, is_outside: bool) -> Vec<Region> {
-        /// Of a disc.
-        const SIDES: u32 = 24;
-
         let radius = (width - self.gap - self.line) as i64;
 
         if radius <= 0 {
@@ -278,16 +277,7 @@ impl<'a> Maker<'a> {
         let detail = self.scale.scaled(ears.detail) as i64;
         let least_turn = (180.0 - ears.widest_corner) * PI / 180.0;
 
-        let disc = (0..SIDES).map(|side| {
-            let angle = 2.0 * PI * f64::from(side) / f64::from(SIDES);
-
-            Point::new(
-                (radius as f64 * math::cos(angle)).round() as i64,
-                (radius as f64 * math::sin(angle)).round() as i64,
-            )
-        });
-
-        let disc = Region::new(Polygon::new(disc.collect()), Vec::new());
+        let disc = disc(radius);
 
         let corners = outlines.iter().flat_map(|region| {
             let points = &region.outline.points;
@@ -310,6 +300,16 @@ impl<'a> Maker<'a> {
         });
 
         corners.flat_map(|corner| moved(std::slice::from_ref(&disc), corner)).collect()
+    }
+
+    /// Each island of a solid has all of its ears, as in OrcaSlicer. What is twice there is joined later.
+    fn painted_ears(&self, ears: &[Ear]) -> Vec<Region> {
+        let units = |value: f32| self.scale.scaled(value.into()) as i64;
+        let wide_enough = ears.iter().filter(|ear| units(ear.radius) > 0);
+
+        wide_enough
+            .flat_map(|ear| moved(&[disc(units(ear.radius))], Point::new(units(ear.at[0]), units(ear.at[1]))))
+            .collect()
     }
 
     /// Where the printer cannot print, as far as a brim could get.
@@ -421,6 +421,19 @@ impl<'a> Maker<'a> {
 
         order_outside_in(&rings)
     }
+}
+
+/// One ear around the origin, in units.
+fn disc(radius: i64) -> Region {
+    const SIDES: u32 = 24;
+
+    let corners = (0..SIDES).map(|side| {
+        let angle = 2.0 * PI * f64::from(side) / f64::from(SIDES);
+
+        Point::new((radius as f64 * math::cos(angle)).round() as i64, (radius as f64 * math::sin(angle)).round() as i64)
+    });
+
+    Region::new(Polygon::new(corners.collect()), Vec::new())
 }
 
 /// How wide a brim a model needs so that it neither tips over nor comes off as it cools, in millimetres.
@@ -639,6 +652,10 @@ mod tests {
 
     /// Of a model this high with a copy at each of these places along x, with lines that are this far apart.
     fn brims_of(region: &Region, height: f64, copies: &[i64], brim: Brim, spacing: f32) -> Brims {
+        brims_with_ears(region, height, copies, brim, spacing, &[])
+    }
+
+    fn brims_with_ears(region: &Region, height: f64, copies: &[i64], brim: Brim, spacing: f32, ears: &[Ear]) -> Brims {
         let layers = [vec![region.clone()]];
         let heights = LayerHeights::even(0.2, 0.2, 1);
         let copies: Vec<Point> = copies.iter().map(|&x| Point::new(x * MM, 0)).collect();
@@ -652,6 +669,7 @@ mod tests {
             has_lines_on_bed: true,
             copies: &copies,
             supports: &[],
+            ears,
         };
 
         make_brims(&[solid], &flow, &params, Scale::default()).unwrap()
@@ -674,6 +692,43 @@ mod tests {
 
             assert_eq!(count(&brims), expected, "{width} {spacing}");
         }
+    }
+
+    #[test]
+    fn a_painted_ear_is_as_wide_as_it_was_painted() {
+        let brim = Brim { gap: 0.1, ..usual(BrimKind::Painted { is_only_outside: true }, 15.0) };
+        let ear = Ear { at: [20.0, 20.0], radius: 10.0 };
+        let brims = brims_with_ears(&cube(), 20.0, &[0], brim, 0.5, &[ear]);
+
+        let distances = brims.loops.iter().flatten().flatten().map(|point| {
+            let (x, y) = ((point.x - 20 * MM) as f64, (point.y - 20 * MM) as f64);
+
+            x.hypot(y) / MM as f64
+        });
+
+        let furthest = distances.fold(0.0, f64::max);
+
+        assert!((9.5..10.0).contains(&furthest), "{furthest}");
+    }
+
+    #[test]
+    fn painted_ears_are_in_holes_only_if_wanted() {
+        let at_both = [Ear { at: [0.0, 0.0], radius: 3.0 }, Ear { at: [5.0, 5.0], radius: 3.0 }];
+
+        let inside = |is_only_outside, width| {
+            let brim = usual(BrimKind::Painted { is_only_outside }, width);
+            let brims = brims_with_ears(&with_hole(), 20.0, &[0], brim, 0.5, &at_both);
+            let is_inside = |ring: &&Vec<Point>| ring.iter().all(|point| point.x > 5 * MM && point.y > 5 * MM);
+            let inside = brims.loops.iter().flatten().filter(is_inside).count();
+
+            (inside > 0, count(&brims) > inside)
+        };
+
+        assert_eq!(inside(true, 5.0), (false, true));
+        assert_eq!(inside(false, 5.0), (true, true));
+
+        // In a hole, an ear is no wider than the brim would be, as in OrcaSlicer.
+        assert_eq!(inside(false, 0.0), (false, true));
     }
 
     #[test]

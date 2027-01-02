@@ -126,7 +126,7 @@ The engine crates keep no global state and touch no files or network. Threads ar
 - [x] Arachne walls, whose width varies ([#4](https://github.com/crabslicer/crabslicer/issues/4))
 - [x] Classic walls, but for [the thinnest parts](docs/porting.md#stages)
 - [x] Solid layers and infill, in [nine patterns](docs/porting.md#stages)
-- [x] Brims, but for ears that were painted ([#7](https://github.com/crabslicer/crabslicer/issues/7))
+- [x] Brims, also with ears that were painted ([#7](https://github.com/crabslicer/crabslicer/issues/7))
 - [x] G-code for one material, but for [what is listed here](docs/porting.md#stages)
 - [x] OrcaSlicer's profiles, for Marlin, Klipper, RepRapFirmware and Repetier, [but not Bambu Lab's](docs/porting.md#stages)
 - [x] The print time of G-code, [as OrcaSlicer estimates it](docs/porting.md#stages)

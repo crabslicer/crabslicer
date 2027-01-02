@@ -232,7 +232,7 @@ mod tests {
     }
 
     fn solid<'a>(heights: &'a LayerHeights, supports: &'a [PrintedSupport]) -> Solid<'a> {
-        Solid { layers: &[], heights, model_height: 1.0, has_lines_on_bed: true, copies: &[], supports }
+        Solid { layers: &[], heights, model_height: 1.0, has_lines_on_bed: true, copies: &[], supports, ears: &[] }
     }
 
     fn own(layer: Option<usize>, support: Option<usize>) -> Own {

@@ -36,9 +36,6 @@ const PATTERNS: &[&str] = &[
 ];
 const SOLID_PATTERNS: &[&str] = &["rectilinear", "alignedrectilinear", "monotonic", "monotonicline"];
 
-const BRIMS: &[&str] =
-    &["no_brim", "auto_brim", "outer_only", "inner_only", "outer_and_inner", "leading_edge_only", "brim_ears"];
-
 /// Of the same words, only one gets through.
 const HOLES: &str = "Holes, corners and shrinking material are not corrected for";
 const SOLID: &str = "Solid areas are filled with straight lines, not with the pattern of the profile";
@@ -57,7 +54,6 @@ const RULES: &[Rule] = &[
     rule("detect_thin_wall", &["0"], "0", THIN),
     rule("gap_infill_speed", &["0"], "0", "Gaps narrower than a line stay open, in solid areas and between classic walls"),
     rule("gap_fill_target", &["nowhere"], "nowhere", ""),
-    rule("brim_type", BRIMS, "no_brim", "Brim ears are not made where they were painted"),
     rule("draft_shield", &["disabled"], "disabled", "No draft shield is made"),
     rule("skirt_type", &["combined"], "combined", ""),
     rule("seam_position", &["back"], "back", "Seams are at the back"),

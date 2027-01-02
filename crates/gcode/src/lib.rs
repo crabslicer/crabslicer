@@ -33,7 +33,7 @@ pub use export::{CustomGcode, FirstLayer, Gcode, Object, Solid, make_gcode, meas
 pub use format::general;
 pub use layers::{Own, PrintedLayer, plan_layers};
 pub use params::{
-    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Filament, Flavor, FlowRatios, GcodeParams, Jerks,
+    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, GcodeParams, Jerks,
     LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, SpeedShare, Speeds, Temperatures,
 };
 

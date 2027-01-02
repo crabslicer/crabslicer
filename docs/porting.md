@@ -109,7 +109,7 @@ And where it differs:
 Left out of the G-code so far:
 
 - **Seams** that are aligned, nearest or random. They go to the back, and are lined up from layer to layer.
-- **Ironing and brim ears that were painted**, and several materials, with their tool changes and wipe towers.
+- **Ironing**, and several materials, with their tool changes and wipe towers.
 - **Several objects one after the other** (`print_sequence`), or in the order of their list (`print_order`). They are
   printed layer by layer, in the order that OrcaSlicer usually takes.
 - **Travel around walls** (`reduce_crossing_wall`) and **slower overhangs** (`enable_overhang_speed`).
@@ -195,7 +195,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_seam_placer.cpp` | `crates/gcode/src/seams.rs` | Painted and precise seams |
 | `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
-| `fff_print/test_printgcode.cpp` of 2.4.2, `test_gcode.cpp`, `test_skirt_brim.cpp`, `test_cooling.cpp`, `test_wipe.cpp` | `crates/gcode/tests/gcode.rs`, `crates/gcode/src/brim.rs` | Those of painted brim ears, brims on belts, a skirt for each object, estimates, arcs, wiping inwards, overhang fans and the list of settings |
+| `fff_print/test_printgcode.cpp` of 2.4.2, `test_gcode.cpp`, `test_skirt_brim.cpp`, `test_cooling.cpp`, `test_wipe.cpp` | `crates/gcode/tests/gcode.rs`, `crates/gcode/src/brim.rs` | Those of brims on belts, a skirt for each object, estimates, arcs, wiping inwards, overhang fans and the list of settings |
 | `fff_print/test_support_material.cpp` | `crates/supports/tests/supports`, `crates/gcode/tests/supports.rs` | Those of ironing, and the warning that supports are needed |
 | `fff_print/test_tree_support.cpp` | `crates/supports/tests/supports/rafts.rs`, `trees.rs`, `branches.rs` | |
 | `fff_print/test_print.cpp`, the one on blocked supports above a raft | `crates/supports/src/trees/volumes.rs` | The rest of that file |

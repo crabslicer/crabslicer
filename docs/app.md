@@ -22,10 +22,11 @@ and the settings stay as they are.
 
 Of a file from another program, or for a printer of Bambu Lab, only the models are used. So are those of a project that are
 on its first plate, with the first filament. Parts of an object are put together to one model. Supports that are painted
-and shapes that ask for them or block them come along.
+and shapes that ask for them or block them come along. So do brim ears, which are printed when the brim of the project
+is Painted ears, or when OrcaSlicer was told so for each of its objects.
 
 What is in the file and not used is listed below the profiles: negative parts, modifiers, settings of one object alone,
-seams, colors, fuzzy skin, brim ears, other plates and filaments, models that are not to be printed, and supports that are
+seams, colors, fuzzy skin, other plates and filaments, models that are not to be printed, and supports that are
 painted on a mirrored part. Projects cannot be saved yet.
 
 ## egui and wgpu
@@ -91,6 +92,11 @@ timed there.
 - **Box, Cylinder and Sphere**, beside the brush in the same tool, are shapes that say the same as paint. A click on a
   model puts one there. Drag it to move it over the bed, or up and down when looking from the side, and type its size,
   its place and how it is turned. It belongs to the model, and moves, turns, grows and is copied with it.
+- **Ears** puts discs of brim under a model, where it could come off the bed, such as at a corner. A click on a model
+  puts one below the pointer. Drag it to move it, and type how wide it is. It belongs to the model, and moves, turns and
+  is copied with it, but keeps its width. Ears are printed when the brim is set to Painted ears, and are pale until
+  then. One that touches no model is not printed, and in a hole, an ear reaches no further than the width of the brim.
+  As with all brims, Simulation shows its lines, and the plain preview does not.
 - **Undo** and **Redo** go through the last 100 changes to the models. Settings are not among them.
 
 The arrow in a box over the 3D view folds it down to its title, in Prepare and in Preview.

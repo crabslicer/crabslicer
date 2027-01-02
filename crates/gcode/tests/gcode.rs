@@ -4,7 +4,7 @@
 //! test_wipe.cpp), as far as they are about what the port does, and some on what a print needs. That the G-code is the same as OrcaSlicer's is for the conformance tool.
 
 use crabslicer_gcode::{
-    AutoBrim, Brim, BrimKind, CustomGcode, Gcode, GcodeError, GcodeParams, Object, Solid, make_gcode,
+    AutoBrim, Brim, BrimKind, CustomGcode, Ear, Gcode, GcodeError, GcodeParams, Object, Solid, make_gcode,
     measure_first_layer, plan_layers,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
@@ -43,6 +43,7 @@ fn try_print(
         has_lines_on_bed: true,
         copies: &[Point::default()],
         supports: &[],
+        ears: &[],
     };
 
     make_gcode(
@@ -266,6 +267,7 @@ fn stops_when_cancelled_or_given_other_layers() {
         has_lines_on_bed: true,
         copies: &[Point::default()],
         supports: &[],
+        ears: &[],
     };
 
     let object = Object { solid, walls: &[], infill: &[] };
@@ -301,6 +303,7 @@ fn finishes_each_copy_before_the_next() {
                 has_lines_on_bed: true,
                 copies: &two,
                 supports: &[],
+                ears: &[],
             },
             walls: &of_high.0,
             infill: &of_high.1,
@@ -313,6 +316,7 @@ fn finishes_each_copy_before_the_next() {
                 has_lines_on_bed: true,
                 copies: &one,
                 supports: &[],
+                ears: &[],
             },
             walls: &of_low.0,
             infill: &of_low.1,
@@ -357,6 +361,7 @@ fn kinds_beside_a_brim(gap: i64, is_combined: bool, speed: f64) -> (Vec<String>,
         has_lines_on_bed: true,
         copies: &copies,
         supports: &[],
+        ears: &[],
     };
 
     let object = Object { solid, walls: &walls, infill: &infill };
@@ -402,6 +407,7 @@ fn what_is_printed_first_includes_the_brim() {
         has_lines_on_bed: true,
         copies: &copies,
         supports: &[],
+        ears: &[],
     };
 
     let measure = |kind, loops| {
@@ -427,6 +433,58 @@ fn what_is_printed_first_includes_the_brim() {
     let (around_model, _) = measure(BrimKind::None, 1);
 
     assert!(outline < around_model - 4.0 && outline < bounds - 1.0, "{outline} {around_model} {bounds}");
+}
+
+#[test]
+fn painted_ears_are_where_they_were_put() {
+    let layers = vec![vec![block(20)]];
+    let heights = heights_of(&layers);
+    let print = InfillParams::usual(0.4, 0.2);
+    let usual = GcodeParams::usual(0.4);
+    let copies = [Point::default()];
+
+    // Where the first layer begins and ends from left to right.
+    let measure = |ears: &[Ear], width| {
+        let solid = Solid {
+            layers: &layers,
+            heights: &heights,
+            model_height: 0.2,
+            has_lines_on_bed: true,
+            copies: &copies,
+            supports: &[],
+            ears,
+        };
+
+        let brim = Brim { kind: BrimKind::Painted { is_only_outside: false }, width, ..usual.brim.clone() };
+        let skirt = crabslicer_gcode::Skirt { loops: 0, ..usual.skirt };
+        let params = GcodeParams { brim, skirt, ..usual.clone() };
+
+        measure_first_layer(&[solid], &print, &params).map(|first| {
+            let bounds = first.bounds.unwrap();
+
+            [bounds.min.x, bounds.max.x].map(|value| value as f64 / MM as f64)
+        })
+    };
+
+    let ear = |x, radius| Ear { at: [x, 10.0], radius };
+    let is_near = |ears: &[Ear], expected: [f64; 2]| {
+        let found = measure(ears, 0.0).unwrap();
+
+        found.iter().zip(expected).all(|(one, other)| (one - other).abs() < 0.05)
+    };
+
+    // With or without a width in the settings, which is not that of the ears.
+    assert_eq!(measure(&[], 5.0).unwrap(), [0.0, 20.0]);
+    assert_eq!(measure(&[], 0.0).unwrap(), [0.0, 20.0]);
+    assert!(is_near(&[ear(0.0, 4.0)], [-4.0, 20.0]));
+    assert!(is_near(&[ear(0.0, 4.0), ear(20.0, 6.0)], [-4.0, 26.0]));
+
+    // One that touches nothing would come off.
+    assert!(is_near(&[ear(-30.0, 4.0)], [0.0, 20.0]));
+
+    for bad in [ear(0.0, -1.0), ear(0.0, f32::NAN), ear(0.0, 1e9), ear(f32::INFINITY, 4.0)] {
+        assert_eq!(measure(&[bad], 0.0), Err(GcodeError::OutOfRange));
+    }
 }
 
 #[test]
@@ -503,6 +561,7 @@ fn islands_of_all_copies_are_one_tour() {
             has_lines_on_bed: true,
             copies: &copies,
             supports: &[],
+            ears: &[],
         },
         walls: &walls,
         infill: &infill,
@@ -608,6 +667,7 @@ fn layers_are_printed_where_the_first_object_has_them() {
         has_lines_on_bed: true,
         copies: &[],
         supports: &[],
+        ears: &[],
     };
 
     let tops_of = |solids: &[Solid]| plan_layers(solids).iter().map(|layer| layer.top).collect::<Vec<f64>>();

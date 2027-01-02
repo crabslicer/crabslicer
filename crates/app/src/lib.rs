@@ -4,6 +4,7 @@
 
 mod app;
 mod choice;
+mod ear;
 mod explain;
 mod files;
 #[cfg(not(target_arch = "wasm32"))]

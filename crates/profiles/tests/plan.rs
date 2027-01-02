@@ -2,7 +2,7 @@
 
 //! From the files of a brand to what a print needs.
 
-use crabslicer_gcode::{BrimKind, Flavor, Solid};
+use crabslicer_gcode::{BrimKind, Ear, Flavor, Solid};
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_profiles::{Brand, LocalTime, Plan, Settings};
 use crabslicer_slicing::ExpansionDirection;
@@ -48,6 +48,7 @@ fn alone<'a>(layers: &'a [Vec<Region>], heights: &'a LayerHeights) -> Solid<'a> 
         has_lines_on_bed: true,
         copies: &[Point { x: 0, y: 0 }],
         supports: &[],
+        ears: &[],
     }
 }
 
@@ -324,11 +325,15 @@ fn a_brim_is_what_the_profile_asks_for() {
     assert!(matches!(kind("brim_ears", "5"), BrimKind::Ears(ears) if ears.widest_corner == 125.0));
     assert!(matches!(kind("auto_brim", "0"), BrimKind::Auto(_)));
 
-    // Ears that are painted would need a project file.
-    let painted = with_settings(&[("brim_type", "painted"), ("brim_width", "5")]);
+    // Ears that are painted have a width of their own.
+    let painted = with_settings(&[("brim_type", "painted"), ("brim_width", "0"), ("enable_support", "1")]);
 
-    assert_eq!(painted.gcode.brim.kind, BrimKind::None);
-    assert!(painted.changes.iter().any(|change| change.contains("painted")));
+    assert_eq!(painted.gcode.brim.kind, BrimKind::Painted { is_only_outside: false });
+
+    let has_brim = |ears: &[Ear]| painted.supports_beside(ears).unwrap().brim.is_some();
+
+    assert!(!has_brim(&[]));
+    assert!(has_brim(&[Ear { at: [0.0; 2], radius: 5.0 }]));
 }
 
 #[test]
@@ -427,6 +432,7 @@ fn knows_all_models_of_a_print() {
             has_lines_on_bed: true,
             copies: &two,
             supports: &[],
+            ears: &[],
         },
         Solid {
             layers: &low,
@@ -435,6 +441,7 @@ fn knows_all_models_of_a_print() {
             has_lines_on_bed: true,
             copies: &one,
             supports: &[],
+            ears: &[],
         },
     ];
 
@@ -454,6 +461,7 @@ fn knows_all_models_of_a_print() {
         has_lines_on_bed: true,
         copies: &[at(0), at(105)],
         supports: &[],
+        ears: &[],
     }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();
 

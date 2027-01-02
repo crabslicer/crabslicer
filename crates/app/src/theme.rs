@@ -115,6 +115,9 @@ pub const AXES: [Color32; 3] =
 /// Of what is painted on a model: where supports should be, and where not.
 pub const PAINTS: [Color32; 2] = [Color32::from_rgb(0x3d, 0x8b, 0xe8), Color32::from_rgb(0xe5, 0x48, 0x4d)];
 
+/// Of discs of brim that were put at a model.
+pub const EARS: Color32 = Color32::from_rgb(0x3f, 0xa8, 0x5a);
+
 /// From the lowest value to the highest.
 pub const SCALE: [Color32; 3] =
     [Color32::from_rgb(0x3a, 0x7a, 0xbe), Color32::from_rgb(0xd6, 0xc4, 0x78), Color32::from_rgb(0xe8, 0x56, 0x2c)];
@@ -308,12 +311,17 @@ pub fn color_scale(ui: &Ui, rect: Rect) {
     ui.painter().add(mesh);
 }
 
+/// With less than this around the names of buttons, in points, tools are as narrow as they can be.
+pub const NARROW: f32 = 2.0;
+
 /// A button with an icon above its name. One that is not enabled says why when pointed at.
 pub fn tool(ui: &mut Ui, look: &Look, icon: Icon, name: &str, is_chosen: bool, is_enabled: bool) -> Response {
     let font = TextStyle::Button.resolve(ui.style());
-    let width = ui.painter().layout_no_wrap(name.into(), font.clone(), look.ink).size().x + 18.0;
+    // Closer together in a small window, where there is less between the groups too.
+    let (around, least) = if ui.spacing().button_padding.x < NARROW { (6.0, 46.0) } else { (18.0, 56.0) };
+    let width = ui.painter().layout_no_wrap(name.into(), font.clone(), look.ink).size().x + around;
     let sense = if is_enabled { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(vec2(width.max(56.0), 54.0), sense);
+    let (rect, response) = ui.allocate_exact_size(vec2(width.max(least), 54.0), sense);
     let ink = if is_enabled { look.ink } else { look.dim.gamma_multiply(0.7) };
 
     response.widget_info(|| WidgetInfo::selected(Role::Button, is_enabled, is_chosen, name));

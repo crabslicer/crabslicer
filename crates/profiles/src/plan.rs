@@ -6,9 +6,9 @@
 
 use crabslicer_clipper::{FillRule, Operation, clip};
 use crabslicer_gcode::{
-    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, CustomGcode, Filament, Flavor, FlowRatios, GcodeParams,
-    Jerks, LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds, Temperatures,
-    measure_first_layer, plan_layers,
+    Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, CustomGcode, Ear, Filament, Flavor, FlowRatios,
+    GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds,
+    Temperatures, measure_first_layer, plan_layers,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
@@ -127,6 +127,19 @@ impl Plan {
             Some(supports) => LayerHeights::on_raft(self.infill.layer_height, least, model, supports.model_bottom()),
             None => LayerHeights::new(self.infill.first_layer_height, self.infill.layer_height, least, model),
         }
+    }
+
+    /// How a solid with these ears gets its supports, which are not where its brim begins.
+    pub fn supports_beside(&self, ears: &[Ear]) -> Option<SupportParams> {
+        let mut supports = self.supports?;
+
+        // A painted brim needs no width in the settings.
+        if matches!(self.gcode.brim.kind, BrimKind::Painted { .. }) && !ears.is_empty() {
+            let room = BrimRoom { is_outside: false, is_inside: false, gap: self.gcode.brim.gap };
+            supports.brim.get_or_insert(room);
+        }
+
+        Some(supports)
     }
 
     /// The bed as an object sees it that is printed in these places. All copies get the supports of the first one.
@@ -864,6 +877,9 @@ impl Settings {
             // That of a raft is its own.
             _ if self.raft_layers() > 0 => BrimKind::None,
             "auto_brim" => BrimKind::Auto(self.auto_brim()),
+
+            // Each ear has a width of its own.
+            "painted" => BrimKind::Painted { is_only_outside: self.is("brim_ears_outer_only") },
             _ if width <= 0.0 => BrimKind::None,
 
             // Only a belt has a leading edge.

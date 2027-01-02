@@ -84,11 +84,11 @@ impl Frame {
         Self { rotation, scale, origin }
     }
 
-    fn put(&self, place: Vec3) -> Vec3 {
+    pub fn put(&self, place: Vec3) -> Vec3 {
         self.rotation * place * self.scale - self.origin
     }
 
-    fn take(&self, place: Vec3) -> Vec3 {
+    pub fn take(&self, place: Vec3) -> Vec3 {
         self.rotation.transpose() * (place + self.origin) / self.scale
     }
 }
