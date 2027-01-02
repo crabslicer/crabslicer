@@ -190,7 +190,7 @@ impl SeamPaint {
             }
         }
 
-        PaintedOutline { points, has_exact_ends: !wanted.is_empty(), middles }
+        PaintedOutline { points, has_exact_ends: !wanted.is_empty(), has_exact_gaps: !blocked.is_empty(), middles }
     }
 
     /// Whether seams are wanted all along an outline, which says as little as if they were not wanted anywhere.
@@ -351,6 +351,9 @@ pub struct PaintedOutline {
     /// Whether it is known where the paint for wanted seams begins and ends. Those are points then.
     pub has_exact_ends: bool,
 
+    /// The same of the paint for blocked ones.
+    pub has_exact_gaps: bool,
+
     /// The middle of each part with such ends, and how long it is.
     pub middles: Vec<([f32; 3], f64)>,
 }
@@ -503,13 +506,13 @@ fn add_border(painted: &TriangleMesh, transform: &Transform, border: &mut Vec<([
     }
 }
 
-fn is_mirrored(transform: &Transform) -> bool {
+pub fn is_mirrored(transform: &Transform) -> bool {
     let [[a, b, c, _], [d, e, f, _], [g, h, i, _]] = transform.0;
 
     a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g) < 0.0
 }
 
-fn place_corners(face: [[f32; 3]; 3], transform: &Transform) -> [[f32; 3]; 3] {
+pub fn place_corners<const N: usize>(face: [[f32; 3]; N], transform: &Transform) -> [[f32; 3]; N] {
     face.map(|corner| {
         let [x, y, z] = corner.map(f64::from);
 
@@ -719,14 +722,14 @@ fn length(vector: Flat) -> f64 {
 
 /// From OrcaSlicer's test_seam_placer.cpp.
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     const WIDTH: f32 = 0.4;
     const SIDE: f32 = 20.0;
 
     /// From 0 to 20 mm, and so high.
-    fn cube(height: f32) -> TriangleMesh {
+    pub fn cube(height: f32) -> TriangleMesh {
         let corner = |index: usize| [index & 1, index >> 1 & 1, index >> 2].map(|is_far| is_far as f32 * SIDE);
 
         let vertices = (0..8).map(corner).map(|[x, y, z]| [x, y, z / SIDE * height]).collect();
@@ -740,7 +743,7 @@ mod tests {
     }
 
     /// With a color for each side, in the order above.
-    fn painted(height: f32, colors: [Color; 6]) -> SeamPaint {
+    pub fn painted(height: f32, colors: [Color; 6]) -> SeamPaint {
         let mut paint = Paint::default();
 
         for (side, color) in colors.into_iter().enumerate() {

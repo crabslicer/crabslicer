@@ -132,8 +132,9 @@ cargo run --release -p crabslicer-conformance -- projects reference/build/projec
   compares all of the G-code. The original works out its own layers from the height of the model. A third of the prints
   have several objects of different heights, a third have supports, a fifth have a raft, and a fourth have objects with
   settings of their own. A seventh of the models are sunk into the bed, and a seventh hang above it. In a third, seams
-  are painted or asked for with shapes, which `SEAMS=all` does in every one and `SEAMS=none` in none. `ONLY="their own
-  settings"` takes those, `ONLY=Voron` takes only the printers with that in their name, and `EVERY=10` every tenth.
+  are painted or asked for with shapes, which `SEAMS=all` does in every one and `SEAMS=none` in none. All five
+  positions of seams take turns. `ONLY="their own settings"` takes those, `ONLY=Voron` takes only the printers with that in
+  their name, and `EVERY=10` every tenth.
 - **`parts`**, **`regions`** and **`prints`** put random parts together to objects, with cuts and modifiers: how they are
   split into regions, all lines of those, and the G-code of up to three such objects with supports, rafts and settings of
   their own. They take the number of rounds before the models, and `ONLY=7` is round 7 alone. `regions` and `prints` need

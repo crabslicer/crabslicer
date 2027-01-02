@@ -99,7 +99,7 @@ SplitObject split_object(const std::vector<float> &heights, const MeshSlicingPar
 
     PrintObject &print_object = *static_cast<PrintObject*>(calloc(1, sizeof(PrintObject)));
 
-    return { regions, slices_to_regions(print, print_object, model.volumes, *regions, heights, std::move(slices), true, [] {}) };
+    return { regions, slices_to_regions(print, print_object, model.volumes, *regions, heights, std::move(slices), true, [] {}), &model };
 }
 
 static void print_points(const char *kind, const Polygon &polygon)

@@ -5,7 +5,7 @@
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMeshSlicer.hpp"
 
-namespace Slic3r { class PrintObjectRegions; }
+namespace Slic3r { class ModelObject; class PrintObjectRegions; }
 
 // The parts of an object, as the texts named "part" in the job have them, split into regions: their settings, and what
 // each has of each layer. Only the parts from one number up to another.
@@ -13,6 +13,8 @@ struct SplitObject
 {
     Slic3r::PrintObjectRegions                            *regions;
     std::vector<std::vector<Slic3r::ExPolygons>> slices;
+    // The parts themselves.
+    Slic3r::ModelObject *model;
 };
 
 SplitObject split_object(const std::vector<float> &heights, const Slic3r::MeshSlicingParamsEx &params,

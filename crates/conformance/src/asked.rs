@@ -2,12 +2,13 @@
 
 //! Places where supports or seams are asked for and where they are not wanted: paint on a model, and shapes around it.
 
+use std::borrow::Cow;
 use std::fmt::Write;
 
 use crabslicer_clipper::{FillRule, Operation, clip_to_regions};
-use crabslicer_gcode::{SeamKind, SeamPaint, SeamRequests, SeamShape};
+use crabslicer_gcode::{ModelSurface, SeamKind, SeamPaint, SeamRequests, SeamShape, SurfacePart};
 use crabslicer_geometry::{Polygon, Region};
-use crabslicer_mesh::{Color, Paint, TriangleMesh};
+use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh};
 use crabslicer_slicing::SliceParams;
 use crabslicer_supports::{Request, Requests, Wish};
 
@@ -274,7 +275,7 @@ impl AskedSeams {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.paint.is_empty() && self.shapes.is_empty() && self.hole.is_none()
+        self.paint.is_empty() && self.shapes.is_empty() && self.hole.is_none() && !self.is_mirrored
     }
 
     /// As the app has it, where a part is mirrored already.
@@ -307,6 +308,27 @@ impl AskedSeams {
             paint: SeamPaint::new(&parts, &params.transform)?,
             shapes: self.shapes.iter().map(shape).collect::<Result<_, _>>()?,
         })
+    }
+
+    /// The model with what is cut out of it. `params` are those that it was cut with.
+    pub fn surface(&self, mesh: &TriangleMesh, params: &SliceParams) -> Result<ModelSurface, Failure> {
+        let mut mesh = Cow::Borrowed(mesh);
+        let transform = params.transform;
+        let mut of_model = transform;
+
+        // As it was before, which decides where its triangles begin.
+        if self.is_mirrored {
+            let mesh = mesh.to_mut();
+            mesh.vertices.iter_mut().for_each(|corner| corner[0] = -corner[0]);
+            mesh.triangles.iter_mut().for_each(|triangle| triangle.swap(1, 2));
+            of_model.0.iter_mut().for_each(|row| row[0] = -row[0]);
+        }
+
+        let whole = SurfacePart { mesh: &mesh, transform: of_model, is_cut_out: false };
+        let hole = self.hole.iter().map(|mesh| SurfacePart { mesh, transform, is_cut_out: true });
+        let parts: Vec<SurfacePart> = [whole].into_iter().chain(hole).collect();
+
+        Ok(ModelSurface::new(&parts, &Transform::IDENTITY, &|| false)?)
     }
 
     /// What reference/support_areas.cpp reads.

@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, Gcode, GcodeParams,
-    LiftKind, Object, OtherFlowRatios, OwnSettings, PrintedRegion, Retraction, SeamRequests, Skirt, Solid, SpeedShare,
-    Speeds, Temperatures, starts_with_lines,
+    LiftKind, ModelSurface, Object, OtherFlowRatios, OwnSettings, PrintedRegion, Retraction, SeamRequests, Skirt,
+    Solid, SpeedShare, Speeds, Temperatures, starts_with_lines,
 };
 use crabslicer_geometry::{Point, Polygon, Region};
 use crabslicer_mesh::TriangleMesh;
@@ -39,6 +39,7 @@ pub struct MadePart<'a> {
     supports: Vec<PrintedSupport>,
     ears: &'a [Ear],
     seams: Option<SeamRequests>,
+    surface: Option<&'a ModelSurface>,
 
     /// If it has settings of its own.
     pub own: Option<&'a Plan>,
@@ -95,17 +96,21 @@ impl<'a> MadePart<'a> {
             supports,
             ears: &part.ears,
             seams: None,
+            surface: None,
             own: None,
         })
     }
 
-    /// `params` are those that `mesh` was cut with.
+    /// `params` are those that `mesh` was cut with. The surface is that of the model, if it is known.
     pub fn with_seams(
         mut self,
         asked: &AskedSeams,
         mesh: &TriangleMesh,
         params: &SliceParams,
+        surface: Option<&'a ModelSurface>,
     ) -> Result<Self, Failure> {
+        self.surface = surface;
+
         if !asked.is_empty() {
             self.seams = Some(asked.requests(mesh, &self.heights.middles(), params)?);
         }
@@ -128,6 +133,7 @@ impl<'a> MadePart<'a> {
             supports: &self.supports,
             ears: self.ears,
             seams: self.seams.as_ref(),
+            surface: self.surface,
             own: self.own.map(|plan| OwnSettings { print: &plan.infill, gcode: &plan.gcode }),
         };
 
@@ -260,7 +266,7 @@ pub fn gcode_numbers(print: &Print, params: &GcodeParams) -> Vec<f64> {
     numbers.extend([yes(cooling.slows_down), cooling.least_layer_time, cooling.least_speed]);
     numbers.extend([cooling.keeps_outer_wall_speed, cooling.keeps_fan_on].map(yes));
     numbers.extend([skirt.loops.into(), skirt.distance, skirt.height.into(), skirt.start_angle, skirt.least_filament]);
-    numbers.push(params.seam_gap);
+    numbers.extend([params.seam_position as usize as f64, params.seam_gap]);
     numbers.extend([temperatures.first_layer_nozzle, temperatures.nozzle].map(f64::from));
     numbers.extend([temperatures.first_layer_bed, temperatures.bed].map(f64::from));
     numbers.extend([params.height_offset, params.position.x as f64, params.position.y as f64]);

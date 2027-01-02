@@ -192,6 +192,7 @@ mod tests {
                     supports: &[],
                     ears: &[],
                     seams: None,
+                    surface: None,
                     own: None,
                 }],
                 [],

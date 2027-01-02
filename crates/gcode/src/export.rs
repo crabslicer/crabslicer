@@ -29,6 +29,7 @@ use crate::params::{Cooling, Ear, Flavor, GcodeParams, SpeedShare};
 use crate::seams::{LayerInput, SeamRequests, Seams};
 use crate::skirt::{SkirtLines, convex_hull, make_skirt, start_at};
 use crate::supports::{SupportFills, Thread, covered, stays_inside};
+use crate::surface::ModelSurface;
 use crate::writer::{EPSILON, Writer, additional_fan_command, exhaust_fan_command, fan_command};
 use crate::{GcodeError, for_each_layer};
 
@@ -100,6 +101,9 @@ pub struct Solid<'a> {
 
     /// Where its seams should be, in its own coordinates.
     pub seams: Option<&'a SeamRequests>,
+
+    /// Of the model. Only some [`SeamPosition`]s need it.
+    pub surface: Option<&'a ModelSurface>,
 
     /// Those of its first region. Without, it is printed with the settings of the print.
     pub own: Option<OwnSettings<'a>>,
@@ -465,7 +469,7 @@ impl<'a> Ready<'a> {
             return Err(GcodeError::LayersDiffer);
         }
 
-        let seams = Seams::new(&input, solid.seams, print.scale, is_cancelled)?;
+        let seams = Seams::new(&input, solid.seams, params.seam_position, solid.surface, print.scale, is_cancelled)?;
 
         let tolerance = print.scale.scaled(params.resolution);
         let supports =
@@ -1079,7 +1083,7 @@ impl<'a> Printer<'a> {
             for ring in lines.walls.iter().copied().flatten() {
                 if ring.is_closed {
                     let mut ring = ring.clone();
-                    object.seams.open(self.layer_of_model(), &mut ring);
+                    object.seams.open(self.layer_of_model(), &mut ring, self.place());
                     self.print_loop(&ring, None, below);
                 } else {
                     self.print_open_wall(&ring.lines, None, below);

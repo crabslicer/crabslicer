@@ -50,6 +50,7 @@ fn alone<'a>(layers: &'a [Vec<Region>], heights: &'a LayerHeights) -> Solid<'a> 
         supports: &[],
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     }
 }
@@ -552,6 +553,7 @@ fn knows_all_models_of_a_print() {
             supports: &[],
             ears: &[],
             seams: None,
+            surface: None,
             own: None,
         },
         Solid {
@@ -563,6 +565,7 @@ fn knows_all_models_of_a_print() {
             supports: &[],
             ears: &[],
             seams: None,
+            surface: None,
             own: None,
         },
     ];
@@ -585,6 +588,7 @@ fn knows_all_models_of_a_print() {
         supports: &[],
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     }];
     let facts = plan.facts("block", LocalTime::default(), &beside).unwrap();

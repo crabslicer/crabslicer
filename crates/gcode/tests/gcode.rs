@@ -45,6 +45,7 @@ fn try_print(
         supports: &[],
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     };
 
@@ -271,6 +272,7 @@ fn stops_when_cancelled_or_given_other_layers() {
         supports: &[],
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     };
 
@@ -309,6 +311,7 @@ fn finishes_each_copy_before_the_next() {
                 supports: &[],
                 ears: &[],
                 seams: None,
+                surface: None,
                 own: None,
             },
             regions: &[PrintedRegion::whole(&of_high.0, &of_high.1)],
@@ -323,6 +326,7 @@ fn finishes_each_copy_before_the_next() {
                 supports: &[],
                 ears: &[],
                 seams: None,
+                surface: None,
                 own: None,
             },
             regions: &[PrintedRegion::whole(&of_low.0, &of_low.1)],
@@ -369,6 +373,7 @@ fn kinds_beside_a_brim(gap: i64, is_combined: bool, speed: f64) -> (Vec<String>,
         supports: &[],
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     };
 
@@ -417,6 +422,7 @@ fn what_is_printed_first_includes_the_brim() {
         supports: &[],
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     };
 
@@ -464,6 +470,7 @@ fn painted_ears_are_where_they_were_put() {
             supports: &[],
             ears,
             seams: None,
+            surface: None,
             own: None,
         };
 
@@ -575,6 +582,7 @@ fn islands_of_all_copies_are_one_tour() {
             supports: &[],
             ears: &[],
             seams: None,
+            surface: None,
             own: None,
         },
         regions: &[PrintedRegion::whole(&walls, &infill)],
@@ -682,6 +690,7 @@ fn layers_are_printed_where_the_first_object_has_them() {
         supports: &[],
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     };
 
@@ -729,6 +738,7 @@ fn objects_have_their_own_speeds() {
             supports: &[],
             ears: &[],
             seams: None,
+            surface: None,
             own,
         };
 

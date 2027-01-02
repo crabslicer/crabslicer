@@ -58,6 +58,7 @@ What only depends on the computer, such as the order of equal things, is no bug 
 | [12](#12-the-height-is-written-twice) | The height is written twice | Seen | Kept |
 | [14](#14-a-mark-for-the-fan-stays-in-the-file) | A mark for the fan stays in the file | Seen | Kept |
 | [29](#29-steps-of-slim-trees-without-effect) | Steps of slim trees without effect | Read | Kept |
+| [46](#46-the-first-triangle-is-forgotten-when-a-model-is-thinned-out) | The first triangle is forgotten when a model is thinned out | Read | Kept |
 
 Files are below `src/libslic3r`.
 
@@ -539,6 +540,18 @@ always taken out.
   strong trees, `movement.dot(...)` is asked while it is still zero.
 - In `generate_contact_points()`, the result of `overhang_bounds.inflated(-radius_scaled)` is thrown away.
 - There, too, each area of hybrid trees is added twice: by `insert_point()` and right after it.
+
+### 46. The first triangle is forgotten when a model is thinned out
+
+`ShortEdgeCollapse.cpp`, `remove_face()` in `its_short_edge_collpase()`
+
+When a triangle is taken out, those beside it become neighbors of each other. Whether there is one is asked with
+`n_a > 0` and `n_b > 0`, but the first triangle has the number 0. It keeps a neighbor that is gone, and when it goes
+itself, that one is taken out again in place of the right one.
+
+- **When:** a model has more than 16,000 triangles, and its seams are aligned or nearest. At most a triangle or so of the
+  model that is looked at for hidden places is wrong.
+- **Fix:** `>= 0`.
 
 ## Opening 3MF files
 

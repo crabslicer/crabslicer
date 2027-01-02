@@ -181,6 +181,14 @@ const SOLID: &[Name] = &[
     ("Aligned rectilinear", "alignedrectilinear"),
 ];
 
+const SEAMS: &[Name] = &[
+    ("Nearest", "nearest"),
+    ("Aligned", "aligned"),
+    ("Aligned at the back", "aligned_back"),
+    ("Back", "back"),
+    ("Random", "random"),
+];
+
 const WALLS: &[Name] = &[("Arachne", "arachne"), ("Classic", "classic")];
 
 const BRIMS: &[Name] = &[
@@ -232,7 +240,7 @@ pub const ROWS: &[Row] = &[
     row(Tab::Quality, "Layer height", "Layer height", height("layer_height")),
     row(Tab::Quality, "Layer height", "First layer height", height("initial_layer_print_height")),
     row(Tab::Quality, "Line width", "Line widths", Field::NotYet),
-    row(Tab::Quality, "Seam", "Seam position", Field::NotYet),
+    row(Tab::Quality, "Seam", "Seam position", Field::Choice { key: "seam_position", names: SEAMS }),
     row(Tab::Quality, "Seam", "Scarf joint seam", Field::NotYet),
     row(Tab::Quality, "Ironing", "Ironing", Field::NotYet),
     row(Tab::Strength, "Walls", "Wall loops", count("wall_loops", 1.0)),

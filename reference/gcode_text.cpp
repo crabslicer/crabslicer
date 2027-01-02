@@ -58,8 +58,6 @@ bool RetractWhenCrossingPerimeters::travel_inside_internal_regions(const Layer &
 SmallAreaInfillFlowCompensator::~SmallAreaInfillFlowCompensator() {}
 double SmallAreaInfillFlowCompensator::modify_flow(double, double, ExtrusionRole) { not_here(); }
 Point TimelapsePosPicker::pick_pos(const PosPickCtx &) { not_here(); }
-void its_short_edge_collpase(indexed_triangle_set &, size_t) { not_here(); }
-TriangleSetSamples sample_its_uniform_parallel(size_t, const indexed_triangle_set &) { not_here(); }
 const WipeTowerData &Print::wipe_tower_data(size_t) const { return m_wipe_tower_data; }
 bool wipe_tower_layer_is_sparse(const std::vector<WipeTower::ToolChangeResult> &) { not_here(); }
 bool wipe_tower_layer_is_combined_away(const std::vector<WipeTower::ToolChangeResult> &) { not_here(); }
@@ -171,6 +169,7 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     one(print.min_skirt_length);
 
     // The rest.
+    object.seam_position.value = SeamPosition(int(number()));
     length(region.seam_gap);
     ints(print.nozzle_temperature_initial_layer);
     ints(print.nozzle_temperature);
@@ -225,7 +224,6 @@ static Point read_settings(PrintConfig &print, PrintObjectConfig &object, PrintR
     print.machine_max_acceleration_extruding.values.assign(2, 0.);
     print.machine_max_acceleration_travel.values.assign(2, 0.);
     print.enable_overhang_bridge_fan.values.assign(1, true);
-    object.seam_position.value           = spRear;
     set_option(region.enable_overhang_speed, false);
     region.wipe_on_loops.value           = false;
     apply_job_settings(print);
@@ -443,6 +441,8 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float>
                  const std::vector<double> &numbers, double model_height, const MeshSlicingParamsEx &params, const char *heading)
 {
     Print *all = nullptr;
+    // Of objects of several parts.
+    std::vector<ModelObject*> wholes;
 
     for (const Part &part : read_parts(layers)) {
         job_text.object = all ? all->m_objects.size() : 0;
@@ -479,6 +479,7 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float>
                                  settings.region, from, to);
         }
 
+        wholes.push_back(split ? split->model : nullptr);
         FilledPrint  filled = make_filled_print(part.layers, numbers, own, split ? &*split : nullptr);
         PrintObject &object = *filled.object;
 
@@ -630,9 +631,8 @@ void print_gcode(const std::vector<ExPolygons> &layers, const std::vector<float>
     file.write(gcode.preamble());
 
     // What the brim wanted to know of the models is not what the seams want to know.
-    if (!job_text.texts["seams"].empty())
-        for (PrintObject *object : print.m_objects)
-            object->m_model_object = asked_seams();
+    for (size_t i = 0; i < print.m_objects.size(); ++ i)
+        print.m_objects[i]->m_model_object = wholes[i] ? wholes[i] : asked_seams();
 
     gcode.m_seam_placer.init(print, [] {});
     file.write(gcode.set_extruder(0, 0.));

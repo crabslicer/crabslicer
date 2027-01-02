@@ -111,9 +111,10 @@ timed there.
   model puts one there. Drag it to move it over the bed, or up and down when looking from the side, and type its size,
   its place and how it is turned. It belongs to the model, and moves, turns, grows and is copied with it.
 - **Paint**, under Seams, has the same brush and the same shapes for where seams should be, in teal, and where not, in
-  orange. Each wall has one seam in each layer. Where nothing is marked, it is at the back. A shape can also say where
-  inside of it the seam goes: in the middle, or at the left or the right edge, which count more than all else. Of other
-  shapes, the one that was added last counts most, and all of them count more than paint.
+  orange. Each wall has one seam in each layer. Where nothing is marked, it goes where **Seam position** in the settings,
+  under Quality, says. A shape can also say where inside of it the seam goes: in the middle, or at the left or the right
+  edge, which count more than all else. Of other shapes, the one that was added last counts most, and all of them count
+  more than paint.
 - **Modify** puts the same shapes into a model for something else. One for **Settings** has settings of its own, for what of
   the model is inside: they are under Shape in the settings, beside those of all objects and of the one object. One for
   **Cut out** is taken out of the model. All cuts are made before the settings count. The model is see-through while this

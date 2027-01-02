@@ -16,14 +16,18 @@ mod lines;
 mod outline_tree;
 mod overhangs;
 mod params;
+mod random;
 mod seam_paint;
 mod seam_shapes;
 mod seams;
 mod skirt;
 mod spline;
 mod supports;
+mod surface;
 #[cfg(test)]
 mod tests;
+mod thinning;
+mod vectors;
 mod writer;
 
 use std::fmt;
@@ -39,11 +43,12 @@ pub use format::general;
 pub use layers::{Own, PrintedLayer, plan_layers, starts_on_bed};
 pub use params::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, Ear, Filament, Flavor, FlowRatios, GcodeParams, Jerks,
-    LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, SpeedShare, Speeds, Temperatures,
+    LiftKind, MachineLimits, OtherFlowRatios, Retraction, SeamPosition, Skirt, SpeedShare, Speeds, Temperatures,
 };
 pub use seam_paint::SeamPaint;
 pub use seam_shapes::{SeamKind, SeamShape};
 pub use seams::SeamRequests;
+pub use surface::{ModelSurface, SurfacePart};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GcodeError {
@@ -56,6 +61,9 @@ pub enum GcodeError {
     /// A setting is too small or too large.
     OutOfRange,
 
+    /// Seams should be where nobody sees them, but nobody said what the model looks like.
+    NoSurface,
+
     /// The settings of the lines are not usable, or the skirt or the brim could not be made.
     Toolpaths(ToolpathError),
 }
@@ -66,6 +74,7 @@ impl fmt::Display for GcodeError {
             Self::Cancelled => write!(f, "cancelled"),
             Self::LayersDiffer => write!(f, "the regions, walls and infill are not of the same layers"),
             Self::OutOfRange => write!(f, "a setting is too small or too large"),
+            Self::NoSurface => write!(f, "the surface of the model is needed to hide the seams"),
             Self::Toolpaths(error) => error.fmt(f),
         }
     }

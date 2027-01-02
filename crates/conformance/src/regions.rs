@@ -5,11 +5,13 @@
 use std::path::Path;
 use std::process::Command;
 
-use crabslicer_gcode::{Object, OwnSettings, PrintedRegion, Solid, make_gcode, starts_with_lines};
+use crabslicer_gcode::{
+    ModelSurface, Object, OwnSettings, PrintedRegion, Solid, SurfacePart, make_gcode, starts_with_lines,
+};
 use crabslicer_geometry::{Point, Region};
-use crabslicer_mesh::TriangleMesh;
+use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_profiles::{LocalTime, Plan};
-use crabslicer_slicing::{Arrangement, LayerHeights, Part, Surface, SurfaceKind, find_surfaces_among};
+use crabslicer_slicing::{Arrangement, LayerHeights, Part, PartKind, Surface, SurfaceKind, find_surfaces_among};
 use crabslicer_supports::{Model, ModelRegion, PrintedSupport, Requests, draw_supports, find_support_areas};
 use crabslicer_toolpaths::{
     FillArea, FillRegion, FillStyle, Infill, LayerWalls, ToolpathError, WallRegion, anchor_bridges,
@@ -82,6 +84,9 @@ pub struct MadeObject {
 
     /// In millimetres.
     pub model_height: f64,
+
+    /// If its seams should be where nobody sees them.
+    surface: Option<ModelSurface>,
     pub whole: Vec<Vec<Region>>,
     pub original: Vec<Vec<Vec<Region>>>,
     pub surfaces: Vec<Vec<Vec<Surface>>>,
@@ -147,7 +152,24 @@ impl MadeObject {
 
         let model_height = height_of(parts);
 
-        Ok(Self { plans, heights, model_height, whole, original, surfaces, walls, areas, fills, supports: Vec::new() })
+        let of_surface: Vec<SurfacePart> = parts
+            .iter()
+            .filter(|part| part.kind != PartKind::Modifier)
+            .map(|part| SurfacePart {
+                mesh: &part.mesh,
+                transform: part.transform,
+                is_cut_out: part.kind == PartKind::Negative,
+            })
+            .collect();
+
+        let surface = match plan.gcode.seam_position.needs_surface() {
+            true => Some(ModelSurface::new(&of_surface, &Transform::IDENTITY, &never)?),
+            false => None,
+        };
+
+        let supports = Vec::new();
+
+        Ok(Self { plans, heights, model_height, surface, whole, original, surfaces, walls, areas, fills, supports })
     }
 
     /// How large it is makes a difference to some trees, but not whether that is so.
@@ -206,6 +228,7 @@ impl MadeObject {
             supports: &self.supports,
             ears: &[],
             seams: None,
+            surface: self.surface.as_ref(),
             own: Some(self.own(0)),
         }
     }

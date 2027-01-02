@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crabslicer_gcode::{
-    Ear, Own, OwnSettings, PrintedLayer, PrintedRegion, SeamPaint, SeamRequests, SeamShape, Solid, make_gcode,
-    plan_layers, starts_on_bed, starts_with_lines,
+    Ear, ModelSurface, Own, OwnSettings, PrintedLayer, PrintedRegion, SeamPaint, SeamRequests, SeamShape, Solid,
+    SurfacePart, make_gcode, plan_layers, starts_on_bed, starts_with_lines,
 };
 use crabslicer_geometry::{Point, Region, Scale};
 use crabslicer_mesh::{Color, Paint, Transform, TriangleMesh, read_obj, read_stl};
@@ -243,6 +243,9 @@ struct Made {
     /// None if nobody says where they should be.
     seams: Option<SeamRequests>,
 
+    /// If seams should be where it is hard to see them.
+    surface: Option<ModelSurface>,
+
     /// In millimetres.
     model_height: f64,
 
@@ -373,7 +376,12 @@ impl Made {
         let ears = object.ears.clone();
         let seams = seams_of(object, &heights, &of_parts.slice, &step(1.0, 1.0, 1))?;
 
-        Ok(Self { layers, heights, plans, walls, infill, supports, ears, seams, model_height: height, copies })
+        let surface = match plan.gcode.seam_position.needs_surface() {
+            true => Some(surface_of(&parts, &step(1.0, 1.0, 1))?),
+            false => None,
+        };
+
+        Ok(Self { layers, heights, plans, walls, infill, supports, ears, seams, surface, model_height: height, copies })
     }
 
     fn solid(&self) -> Solid<'_> {
@@ -390,6 +398,7 @@ impl Made {
             supports: &self.supports,
             ears: &self.ears,
             seams: self.seams.as_ref(),
+            surface: self.surface.as_ref(),
             own: self.plans.first().map(own_settings),
         }
     }
@@ -533,6 +542,21 @@ fn requests_of(
     let params = SliceParams { scale, ..SliceParams::default() };
 
     Requests::new(&all, &heights.middles(), &params, is_cancelled).map_err(words)
+}
+
+/// What an object looks like, with what is cut out of it.
+fn surface_of(parts: &[Part], is_cancelled: &(dyn Fn() -> bool + Sync)) -> Result<ModelSurface, String> {
+    let seen = parts.iter().filter(|part| part.kind != PartKind::Modifier);
+
+    let parts: Vec<SurfacePart> = seen
+        .map(|part| SurfacePart {
+            mesh: part.mesh,
+            transform: part.transform,
+            is_cut_out: part.kind == PartKind::Negative,
+        })
+        .collect();
+
+    ModelSurface::new(&parts, &Transform::IDENTITY, is_cancelled).map_err(words)
 }
 
 /// Where its seams should be and where not. None if nobody says so.
@@ -873,6 +897,52 @@ mod tests {
         }
     }
 
+    /// How far to the right and to the back of the middle the seams of the outer walls are.
+    fn seams_in(gcode: &str, plan: &Plan) -> Vec<[f32; 2]> {
+        let middle = middle_of_bed(plan);
+        let lines: Vec<&str> = gcode.lines().collect();
+        let starts = lines.iter().enumerate().filter(|(_, line)| **line == ";TYPE:Outer wall");
+
+        let places = starts.filter_map(|(index, _)| {
+            // It travels there before.
+            let travel = lines[..index].iter().rev().find(|line| line.starts_with("G1 X"))?;
+            let mut words = travel.split(' ').skip(1).map(|word| word[1..].parse::<f32>().unwrap());
+
+            Some([words.next()? - middle[0], words.next()? - middle[1]])
+        });
+
+        places.collect()
+    }
+
+    fn with_seams(position: &str) -> Plan {
+        change(&generic(), &Changes::from([("seam_position", position.to_owned())])).unwrap()
+    }
+
+    #[test]
+    fn seams_are_where_the_settings_say() {
+        let seams = |position: &str| {
+            let plan = with_seams(position);
+
+            seams_in(&slice(&[Object::alone(cube())], &plan, TIME, &|_| false).unwrap().gcode, &plan)
+        };
+
+        let is_corner = |[x, y]: &[f32; 2]| x.abs() > 9.0 && y.abs() > 9.0;
+
+        for position in ["nearest", "aligned", "aligned_back", "back"] {
+            let seams = seams(position);
+
+            assert!(seams.len() > 50 && seams.iter().all(is_corner), "{position}: {seams:?}");
+        }
+
+        for position in ["aligned_back", "back"] {
+            assert!(seams(position).iter().all(|[_, y]| *y > 9.0), "{position}");
+        }
+
+        let by_chance = seams("random");
+
+        assert!(by_chance.iter().filter(|seam| is_corner(seam)).count() < by_chance.len() / 2);
+    }
+
     /// Seams are at the back, unless something says otherwise.
     #[test]
     fn seams_are_where_they_are_asked_for() {
@@ -889,7 +959,6 @@ mod tests {
 
         let small = Arc::new(small);
 
-        // How far to the front the seams of the outer walls are, and how far to the right.
         let seams = |is_painted: bool, kind: Option<SeamKind>| {
             let model = cube();
             let mut paint = Paint::default();
@@ -903,21 +972,9 @@ mod tests {
             let shape = |kind| Shape { purpose: Purpose::Seam(kind), mesh: small.clone(), settings: Arc::default() };
             let zones = kind.map(shape).into_iter().collect();
             let object = Object { seams: paint.into(), zones, ..Object::alone(model) };
-            let plan = generic();
-            let middle = middle_of_bed(&plan);
-            let gcode = slice(&[object], &plan, TIME, &|_| false).unwrap().gcode;
-            let lines: Vec<&str> = gcode.lines().collect();
-            let starts = lines.iter().enumerate().filter(|(_, line)| **line == ";TYPE:Outer wall");
+            let plan = with_seams("back");
 
-            let places = starts.filter_map(|(index, _)| {
-                // It travels there before.
-                let travel = lines[..index].iter().rev().find(|line| line.starts_with("G1 X"))?;
-                let mut words = travel.split(' ').skip(1).map(|word| word[1..].parse::<f32>().unwrap());
-
-                Some([words.next()? - middle[0], words.next()? - middle[1]])
-            });
-
-            places.collect::<Vec<[f32; 2]>>()
+            seams_in(&slice(&[object], &plan, TIME, &|_| false).unwrap().gcode, &plan)
         };
 
         let plain = seams(false, None);

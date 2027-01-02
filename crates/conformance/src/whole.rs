@@ -55,11 +55,11 @@ pub type Own = &'static [(&'static str, &'static str)];
 /// What one object may have otherwise. Between them, they reach all that is not as the rest of the print then.
 pub const OWN: [Own; 20] = [
     &[("sparse_infill_density", "35%"), ("sparse_infill_pattern", "grid"), ("wall_loops", "4")],
-    &[("layer_height", "0.16"), ("outer_wall_speed", "33"), ("seam_gap", "0.3")],
+    &[("layer_height", "0.16"), ("outer_wall_speed", "33"), ("seam_gap", "0.3"), ("seam_position", "random")],
     &[("brim_type", "outer_only"), ("brim_width", "6"), ("brim_object_gap", "0.15"), ("brim_flow_ratio", "1.1")],
     &[("raft_layers", "2"), ("brim_type", "outer_only"), ("brim_width", "4")],
     &[("enable_support", "1"), ("support_speed", "44"), ("small_support_perimeter_speed", "60%")],
-    &[("brim_type", "auto_brim"), ("inner_wall_speed", "321")],
+    &[("brim_type", "auto_brim"), ("inner_wall_speed", "321"), ("seam_position", "nearest")],
     &[("inner_wall_speed", "71"), ("sparse_infill_speed", "62"), ("top_surface_speed", "53"), ("bridge_speed", "17")],
     &[("print_flow_ratio", "0.93"), ("bottom_solid_infill_flow_ratio", "1.05"), ("brim_type", "outer_and_inner")],
     &[("default_acceleration", "1234"), ("travel_acceleration", "2345"), ("default_jerk", "7"), ("travel_jerk", "9")],
@@ -75,7 +75,7 @@ pub const OWN: [Own; 20] = [
     &[("enable_support", "1"), ("support_type", "tree(auto)"), ("support_style", "organic"), ("brim_type", "no_brim")],
     &[("top_shell_layers", "1"), ("bottom_shell_layers", "1"), ("sparse_infill_density", "8%")],
     &[("initial_layer_acceleration", "345"), ("initial_layer_jerk", "6"), ("outer_wall_acceleration", "456")],
-    &[("brim_type", "brim_ears"), ("brim_width", "8"), ("brim_ears_max_angle", "150"), ("outer_wall_speed", "250")],
+    &[("brim_type", "brim_ears"), ("brim_width", "8"), ("brim_ears_max_angle", "150"), ("seam_position", "back")],
     &[("raft_layers", "4"), ("enable_support", "1"), ("layer_height", "0.12"), ("default_acceleration", "2222")],
     &[("enable_overhang_speed", "1"), ("overhang_2_4_speed", "21"), ("overhang_3_4_speed", "12"), ("wall_loops", "1")],
     &[("brim_type", "auto_brim"), ("outer_wall_speed", "400"), ("small_perimeter_speed", "150%")],
@@ -89,7 +89,8 @@ pub const OWN: [Own; 20] = [
 
 /// Prints on every printer, each with another process and filament that go with it. Every third one has several objects, every third
 /// one supports, and every fifth one a raft. Every fourth one has objects with settings of their own. For every third one
-/// seams are asked for, or for all with `SEAMS=all`, and for none with `SEAMS=none`.
+/// seams are asked for, or for all with `SEAMS=all`, and for none with `SEAMS=none`. They take turns with where those go that
+/// nobody asks for.
 pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
     let brands = read_brands(folder)?;
     let mut tasks = Vec::new();
@@ -113,6 +114,13 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
                 // Chance would not be the same twice.
                 let template = settings.text(key).replace("random(", "min(");
                 settings.set(key, &escape_if_list(key, &template))?;
+            }
+
+            // Most have them aligned.
+            if let Some(position) =
+                [None, Some("nearest"), Some("aligned_back"), Some("random"), Some("back")][number / 5 % 5]
+            {
+                settings.set("seam_position", position)?;
             }
 
             if number % 3 == 1 {
@@ -144,10 +152,11 @@ pub fn tasks(folder: &Path) -> Result<Vec<Task>, Failure> {
 
             tasks.push(Task {
                 name: format!(
-                    "{} with {} and {}{}{}",
+                    "{} with {} and {}, seams {}{}{}",
                     printer.name,
                     process.name,
                     filament.name,
+                    settings.choice("seam_position"),
                     if number % 4 == 2 { ", objects with their own settings" } else { "" },
                     ["", "", ", sunk into the bed", "", "", ", above the bed", ""][number % 7]
                 ),
@@ -251,6 +260,9 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
         .seams
         .map_or_else(AskedSeams::default, |number| AskedSeams::new(&mesh, number / 3 % AskedSeams::WAYS, number));
 
+    let needs_surface = [&plan].into_iter().chain(&plans).any(|plan| plan.gcode.seam_position.needs_surface());
+    let surface = if needs_surface { Some(seams.surface(&mesh, &plan.regions.slice)?) } else { None };
+
     let made: Vec<MadePart> = parts
         .iter()
         .enumerate()
@@ -268,7 +280,7 @@ pub fn make(mesh: &TriangleMesh, task: &Task) -> Result<Result<Made, String>, Fa
             let print = Print { surfaces: plan.surfaces, walls: plan.walls, infill: plan.infill };
             let place = Place { bed: plan.bed_around(&part.copies), size: size_around(&mesh, &plan.regions) };
             let made = MadePart::new(&layers, heights, height, part, &print, plan.supports.as_ref(), &place)?;
-            let mut made = made.with_seams(&seams, &mesh, &plan.regions.slice)?;
+            let mut made = made.with_seams(&seams, &mesh, &plan.regions.slice, surface.as_ref())?;
 
             made.own = own;
 

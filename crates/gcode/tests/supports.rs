@@ -100,6 +100,7 @@ fn print_on_raft(
         supports: &supports,
         ears: &[],
         seams: None,
+        surface: None,
         own: None,
     };
 

@@ -2,7 +2,7 @@
 # The files of src/libslic3r that are built into the reference, for build.sh and fits.sh.
 
 # As they are.
-PLAIN=(libslic3r Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils ClipperZUtils Surface \
+PLAIN=(libslic3r ShortEdgeCollapse TriangleSetSampling NormalUtils Point MultiPoint Polygon Line Polyline ExPolygon BoundingBox ClipperUtils ClipperZUtils Surface \
     SurfaceCollection Flow ExtrusionEntity ExtrusionEntityCollection PrintConfig Config MaterialType Circle \
     BridgeDetector VariableWidth PrincipalComponents2D Geometry Geometry/ConvexHull Layer \
     PrintRegion MutablePolygon Fill/FillCrossHatch EdgeGrid GCodeWriter Extruder Slicing PlaceholderParser \

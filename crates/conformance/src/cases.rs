@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crabslicer_gcode::{Ear, GcodeParams};
+use crabslicer_gcode::{Ear, GcodeParams, SeamPosition};
 use crabslicer_geometry::Point;
 use crabslicer_mesh::{Transform, TriangleMesh};
 use crabslicer_slicing::{
@@ -104,6 +104,10 @@ pub enum Stage {
 }
 
 pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
+    use SeamPosition::{Aligned, AlignedBack, Back, Nearest, Random};
+
+    const SEAM_POSITIONS: [SeamPosition; 5] = [Back, Nearest, Aligned, Random, AlignedBack];
+
     let upright = Transform::IDENTITY;
     let layers = layer_heights(mesh, &upright);
     let on_vertices = vertex_heights(mesh);
@@ -294,7 +298,9 @@ pub fn cases_for(mesh: &TriangleMesh) -> Vec<Case> {
             ] {
                 let parts = parts.into_iter().map(|part| part.with_ears(mesh, &params)).collect();
                 let seams = AskedSeams::default();
-                let gcode = Stage::Gcode(Box::new(Job { print, gcode: gcode.clone(), supports, parts, seams }));
+                let seam_position = SEAM_POSITIONS[index % SEAM_POSITIONS.len()];
+                let gcode = GcodeParams { seam_position, ..gcode.clone() };
+                let gcode = Stage::Gcode(Box::new(Job { print, gcode, supports, parts, seams }));
 
                 cases.push(Case {
                     name: named(name),

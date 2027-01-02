@@ -481,6 +481,31 @@ pub struct Temperatures {
     pub chamber: u32,
 }
 
+/// Where a wall begins and ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SeamPosition {
+    /// Close to where the nozzle is.
+    Nearest,
+
+    /// Where it is hard to see, such as in corners, and in a line from layer to layer.
+    Aligned,
+
+    /// The same, but rather not at the front.
+    AlignedBack,
+
+    /// As far back as it can be, and in a line from layer to layer.
+    #[default]
+    Back,
+    Random,
+}
+
+impl SeamPosition {
+    /// Whether it depends on what is easy to see.
+    pub fn needs_surface(self) -> bool {
+        matches!(self, Self::Nearest | Self::Aligned | Self::AlignedBack)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GcodeParams {
     pub flavor: Flavor,
@@ -495,6 +520,9 @@ pub struct GcodeParams {
     pub skirt: Skirt,
     pub brim: Brim,
     pub temperatures: Temperatures,
+
+    /// Where walls begin and end, unless somebody says so for a model.
+    pub seam_position: SeamPosition,
 
     /// How far before its start a wall ends, in millimetres, so that the seam is not a bump.
     pub seam_gap: f64,
@@ -651,6 +679,7 @@ impl GcodeParams {
                 bed: 45,
                 chamber: 0,
             },
+            seam_position: SeamPosition::Back,
             seam_gap: 0.1 * nozzle_diameter,
             widest_nozzle: nozzle_diameter,
             height_offset: 0.0,

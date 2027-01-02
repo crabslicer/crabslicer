@@ -56,7 +56,6 @@ const RULES: &[Rule] = &[
     rule("gap_fill_target", &["nowhere"], "nowhere", ""),
     rule("draft_shield", &["disabled"], "disabled", "No draft shield is made"),
     rule("skirt_type", &["combined"], "combined", ""),
-    rule("seam_position", &["back"], "back", "Seams are at the back"),
     rule("seam_slope_type", &["none"], "none", "Seams are plain, not scarfed"),
     rule("unsupported_wall_last", &["0"], "0", ""),
     rule("staggered_inner_seams", &["0"], "0", ""),

@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use crabslicer_clipper::{FillRule, Operation, clip};
 use crabslicer_gcode::{
     Accelerations, AutoBrim, Brim, BrimEars, BrimKind, Cooling, CustomGcode, Ear, Filament, Flavor, FlowRatios,
-    GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios, Retraction, Skirt, Solid, SpeedShare, Speeds,
-    Temperatures, measure_first_layer, plan_layers,
+    GcodeParams, Jerks, LiftKind, MachineLimits, OtherFlowRatios, Retraction, SeamPosition, Skirt, Solid, SpeedShare,
+    Speeds, Temperatures, measure_first_layer, plan_layers,
 };
 use crabslicer_geometry::{Bounds, Point, Polygon, Region, Scale};
 use crabslicer_mesh::Transform;
@@ -1060,6 +1060,13 @@ impl Settings {
                 } else {
                     0
                 },
+            },
+            seam_position: match self.choice("seam_position") {
+                "nearest" => SeamPosition::Nearest,
+                "aligned_back" => SeamPosition::AlignedBack,
+                "back" => SeamPosition::Back,
+                "random" => SeamPosition::Random,
+                _ => SeamPosition::Aligned,
             },
             seam_gap: self.amount_of("seam_gap", number("nozzle_diameter")),
             widest_nozzle: self.numbers("nozzle_diameter").into_iter().fold(0.0, f64::max),

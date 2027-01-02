@@ -164,6 +164,11 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
             let Job { print, gcode, supports, parts, seams } = &**settings;
             let heights = |part: &Part| even_heights(&print.infill, supports.as_ref(), part.layers.len());
 
+            let surface = match gcode.seam_position.needs_surface() {
+                true => Some(seams.surface(&case.mesh, &case.params.slice)?),
+                false => None,
+            };
+
             let parts: Vec<MadePart> = parts
                 .iter()
                 .map(|part| {
@@ -177,6 +182,7 @@ fn run_port(case: &Case) -> Result<Layers, Failure> {
                         seams,
                         &case.mesh,
                         &case.params.slice,
+                        surface.as_ref(),
                     )
                 })
                 .collect::<Result<_, _>>()?;

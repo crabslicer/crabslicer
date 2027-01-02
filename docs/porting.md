@@ -113,9 +113,7 @@ And where it differs:
 
 Left out of the G-code so far:
 
-- **Seams** that are aligned, nearest or random. They go to the back, or to where they were painted or asked for with a
-  shape, and are lined up from layer to layer. OrcaSlicer's warnings about shapes that change nothing, or not all that
-  they should, are left out too.
+- **Warnings about shapes for seams** that change nothing, or not all that they should.
 - **Ironing**, and several materials, with their tool changes and wipe towers.
 - **Several objects one after the other** (`print_sequence`), or in the order of their list (`print_order`). They are
   printed layer by layer, in the order that OrcaSlicer usually takes.
@@ -182,6 +180,11 @@ in the model. They rarely show, as a last digit in a spiral lift. `LayerHeights`
 The curve through the seams adds up many small numbers, and the last digit depends on how many the processor takes at
 once. The port adds them one after another; the reference is built to do so for that one curve (`reference/spline.cpp`).
 
+Seams that hide look at 30,000 places all over the model, and at models of more than 16,000 triangles with fewer of them.
+OrcaSlicer picks both by chance, but always the same. Which triangles it takes out depends on how the C++ library
+shuffles, which differs between systems. The port does it as OrcaSlicer on a Mac. A seam that is nearest can go elsewhere
+when the last digit changes, since two places are often nearly as good.
+
 ## Ported tests
 
 | OrcaSlicer | Here | Left out so far |
@@ -197,7 +200,7 @@ once. The port adds them one after another; the reference is built to do so for 
 | `fff_print/test_printobject.cpp` | `crates/toolpaths/tests/infill.rs` | All but those of solid layers and bridges |
 | `fff_print/test_fill.cpp` | `crates/toolpaths/src/infill/tests.rs` | Those that read G-code, and those of patterns that are not here |
 | `fff_print/test_gcodewriter.cpp` | `crates/gcode/src/tests.rs`, `crates/profiles/tests/plan.rs` | Arcs, belt printers, turned axes, and more than one nozzle |
-| `fff_print/test_seam_placer.cpp`, both `test_precise_seam.cpp` | `crates/gcode/src/seams.rs`, `seam_paint.rs`, `seam_shapes.rs` | Those of seams that are not at the back, and of warnings |
+| `fff_print/test_seam_placer.cpp`, both `test_precise_seam.cpp` | `crates/gcode/src/seams.rs`, `seam_paint.rs`, `seam_shapes.rs`, `surface.rs` | Those of warnings |
 | `libslic3r/test_seam_contour.cpp` | `crates/gcode/src/contours.rs` | Those that only differ in the shapes |
 | `libslic3r/test_shortest_path.cpp`, `test_ordering_strategies.cpp` | `crates/toolpaths/src/travel.rs` | The snake order, which is not here |
 | `fff_print/test_printgcode.cpp` of 2.4.2, `test_gcode.cpp`, `test_skirt_brim.cpp`, `test_cooling.cpp`, `test_wipe.cpp` | `crates/gcode/tests/gcode.rs`, `crates/gcode/src/brim.rs` | Those of brims on belts, a skirt for each object, estimates, arcs, wiping inwards, overhang fans and the list of settings |
