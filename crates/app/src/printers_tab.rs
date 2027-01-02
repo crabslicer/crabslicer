@@ -1052,7 +1052,24 @@ mod tests {
         }
     }
 
+    /// Once the button stands still. A window that has grown is only put in the middle again in the next frame.
     fn click(window: &mut Window, button: &str) {
+        let place = |window: &Window| window.get_by_role_and_label(Role::Button, button).rect();
+        let start = Instant::now();
+        let mut last = place(window);
+
+        loop {
+            window.step();
+            let now = place(window);
+
+            if now == last {
+                break;
+            }
+
+            assert!(start.elapsed() < Duration::from_secs(10), "{button:?} does not stand still");
+            last = now;
+        }
+
         window.get_by_role_and_label(Role::Button, button).click();
         window.step();
         window.step();
